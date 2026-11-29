@@ -312,6 +312,34 @@ export function AppGeometricIcon({
             <rect x="32" y="15" width="6" height="7" fill="#00b4ff" />
           </>
         );
+
+      case 'tawhid-futuhat-game':
+        return (
+          <>
+            <polygon
+              points="24,5 39,14 39,34 24,43 9,34 9,14"
+              fill="rgba(0, 180, 255, 0.08)"
+              stroke="#38bdf8"
+              strokeWidth="1.6"
+            />
+            <line
+              x1="17"
+              y1="9"
+              x2="17"
+              y2="41"
+              stroke="#f59e0b"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+            <circle cx="17" cy="8" r="1.8" fill="#f59e0b" />
+            <polygon
+              points="17,10 37,15 17,21"
+              fill="#ffffff"
+              stroke="#e2e8f0"
+              strokeWidth="0.8"
+            />
+          </>
+        );
     }
   };
 

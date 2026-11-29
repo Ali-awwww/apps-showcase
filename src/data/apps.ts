@@ -76,6 +76,13 @@ export const APPS_CATALOG: AppDefinition[] = [
     androidPackage: 'com.sibaqalmaalumat.app',
     androidScheme: 'sibaqalmaalumat',
   },
+  {
+    repo: 'tawhid-futuhat-game',
+    name: 'توحيد وفتوحات',
+    category: 'إسلامي',
+    iconId: 'tawhid-futuhat-game',
+    webUrl: 'https://tawhid-futuhat-game.pages.dev/',
+  },
 ];
 
 export function getRepoGithubUrl(repo: string): string {

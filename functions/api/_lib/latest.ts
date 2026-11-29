@@ -20,6 +20,7 @@ export const APPS: Array<{ repo: string; name: string; category: string }> = [
   { repo: 'adhan-reminder', name: 'مذكر الأذان', category: 'إسلامي' },
   { repo: 'sadiq-al-muslim', name: 'صديق المسلم', category: 'إسلامي' },
   { repo: 'sibaq-al-maalumat', name: 'سباق المعلومات', category: 'إسلامي' },
+  { repo: 'tawhid-futuhat-game', name: 'توحيد وفتوحات', category: 'إسلامي' },
 ];
 
 export interface LatestReleaseItem {

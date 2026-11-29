@@ -10,13 +10,16 @@ export type AppIconId =
   | '-AW'
   | 'adhan-reminder'
   | 'sadiq-al-muslim'
-  | 'sibaq-al-maalumat';
+  | 'sibaq-al-maalumat'
+  | 'tawhid-futuhat-game';
 
 export interface AppDefinition {
   repo: string;
   name: string;
   category: AppCategory;
   iconId: AppIconId;
+  /** Web URL for web-only apps/games (no APK). Opens in the browser via the "Play on the web" button. */
+  webUrl?: string;
   /** Android applicationId, when the app ships as an Android app. Used by the "Open the app" button (intent URL). Absent for web-only apps. */
   androidPackage?: string;
   /** Custom URL scheme the Android app declares (intent-filter). Required for the "Open the app" button to launch it. */

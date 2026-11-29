@@ -146,7 +146,9 @@ export function AppDetailPage({
                   <span className="text-amber-300">تعذر جلب الإصدار</span>
                 )}
                 {status === 'not_found' && (
-                  <span className="text-sky-300 font-semibold">قريباً</span>
+                  <span className="text-sky-300 font-semibold">
+                    {app.webUrl ? 'لعبة ويب' : 'قريباً'}
+                  </span>
                 )}
                 {hasRelease && (
                   <>
@@ -300,6 +302,21 @@ export function AppDetailPage({
                   )}
                 </div>
               </>
+            ) : app.webUrl ? (
+              <div className="space-y-2">
+                <a
+                  href={app.webUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cyber-btn-primary w-full sm:w-auto min-h-[54px] px-8 py-3.5 rounded-xl font-bold text-base inline-flex items-center justify-center gap-3"
+                >
+                  <Play className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>العب على الويب</span>
+                </a>
+                <p className="text-xs sm:text-sm text-slate-400">
+                  لعبة ويب — تُفتح مباشرة في المتصفح، بلا تحميل.
+                </p>
+              </div>
             ) : (
               <div className="space-y-2">
                 <button
@@ -393,7 +410,9 @@ export function AppDetailPage({
 
           {status === 'not_found' && (
             <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
-              قريباً — لا يوجد إصدار منشور بعد في مستودع التطبيق على GitHub.
+              {app.webUrl
+                ? 'لعبة ويب — تُحدَّث مباشرة على الموقع، بلا إصدارات APK.'
+                : 'قريباً — لا يوجد إصدار منشور بعد في مستودع التطبيق على GitHub.'}
             </p>
           )}
 

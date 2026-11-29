@@ -57,6 +57,10 @@ export function AppCard({
       return <span className="text-amber-300">تعذر جلب الإصدار</span>;
     }
     if (status === 'not_found' || !release) {
+      // Web-only apps/games have no GitHub release by design.
+      if (app.webUrl) {
+        return <span className="text-sky-300 font-semibold">لعبة ويب</span>;
+      }
       return <span className="text-sky-300 font-semibold">قريباً</span>;
     }
 
@@ -177,6 +181,16 @@ export function AppCard({
               <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
             )}
             <span>{showOpenApp ? 'تحديث' : 'تحميل APK'}</span>
+          </a>
+        ) : app.webUrl ? (
+          <a
+            href={app.webUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="cyber-btn-primary flex-1 min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>العب على الويب</span>
           </a>
         ) : (
           <button
