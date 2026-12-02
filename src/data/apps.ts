@@ -18,7 +18,10 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'إسلامي',
     iconId: 'muslim-assistant',
     androidPackage: 'com.aistudio.qabas.kxmpzq',
-    androidScheme: 'muslimassistant',
+    // No androidScheme: the app declares only the `qabas` scheme (OAuth
+    // hosts keys/auth) — `muslimassistant` was never declared, so an
+    // intent with it could never open the app. Without a scheme there is
+    // no "Open the app" button for it.
   },
   {
     repo: 'phone-agent',
@@ -34,7 +37,10 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'تسوق',
     iconId: 'abu-jrin-market',
     androidPackage: 'com.abujrin.market',
-    androidScheme: 'abujrinmarket',
+    // No androidScheme: the repo ships no AndroidManifest and its
+    // capacitor.config.ts only sets server.androidScheme "https" (the
+    // WebView serving scheme, not a deep link). No deep-link scheme is
+    // declared anywhere, so there is no "Open the app" button for it.
   },
   {
     repo: '-Vibe-coding',
@@ -42,7 +48,10 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'تطوير',
     iconId: '-Vibe-coding',
     androidPackage: 'com.aistudio.crashintelligence.vyfrip',
-    androidScheme: 'vibecoding',
+    // No androidScheme: the app declares no `vibecoding` scheme. Its only
+    // custom scheme is its own package id, bound to host `auth` and the
+    // fixed paths /recovery and /email-confirmation (OAuth callback) — a
+    // generic open intent could never match it. No "Open the app" button.
   },
   {
     repo: '-AW',
@@ -50,7 +59,8 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'أدوات',
     iconId: '-AW',
     androidPackage: 'com.aistudio.awplayer.kxmpzq',
-    androidScheme: 'awplayer',
+    // No androidScheme: the manifest declares no custom URL scheme at
+    // all (launcher + media session only). No "Open the app" button.
   },
   {
     repo: 'adhan-reminder',
@@ -58,7 +68,8 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'إسلامي',
     iconId: 'adhan-reminder',
     androidPackage: 'com.adhanreminder.app',
-    androidScheme: 'adhanreminder',
+    // No androidScheme: the manifest declares no custom URL scheme at
+    // all (launcher + boot/receiver only). No "Open the app" button.
   },
   {
     repo: 'sadiq-al-muslim',
@@ -77,11 +88,15 @@ export const APPS_CATALOG: AppDefinition[] = [
     androidScheme: 'sibaqalmaalumat',
   },
   {
-    repo: 'tawhid-futuhat-game',
-    name: 'توحيد وفتوحات',
-    category: 'إسلامي',
-    iconId: 'tawhid-futuhat-game',
-    webUrl: 'https://tawhid-futuhat-game.pages.dev/',
+    // Present in the live deployed bundle but missing from this checkout —
+    // restored here so a rebuild from this tree cannot silently drop it.
+    // No custom URL scheme: the app declares none, so there is no
+    // "Open the app" button for it (same as any app without androidScheme).
+    repo: 'crash-diagnoser',
+    name: 'مشخّص الكراش',
+    category: 'أدوات',
+    iconId: 'crash-diagnoser',
+    androidPackage: 'com.aistudio.crashdiagnoser',
   },
 ];
 
