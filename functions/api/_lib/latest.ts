@@ -20,7 +20,9 @@ export const APPS: Array<{ repo: string; name: string; category: string }> = [
   { repo: 'adhan-reminder', name: 'مذكر الأذان', category: 'إسلامي' },
   { repo: 'sadiq-al-muslim', name: 'صديق المسلم', category: 'إسلامي' },
   { repo: 'sibaq-al-maalumat', name: 'سباق المعلومات', category: 'إسلامي' },
-  { repo: 'tawhid-futuhat-game', name: 'توحيد وفتوحات', category: 'إسلامي' },
+  // Present in the live deployed /api/latest but missing from this checkout —
+  // restored here so a rebuild from this tree cannot silently drop it.
+  { repo: 'crash-diagnoser', name: 'مشخّص الكراش', category: 'أدوات' },
 ];
 
 export interface LatestReleaseItem {
