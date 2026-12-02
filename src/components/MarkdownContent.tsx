@@ -13,9 +13,11 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+export function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   const tokens: ReactNode[] = [];
-  const pattern = /(\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*)/g;
+  // [label](url) | `code` | **bold** | bare https:// URL (linkified)
+  const pattern =
+    /(\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>"')\]]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let partIdx = 0;
@@ -62,6 +64,33 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
           {match[5]}
         </strong>
       );
+    } else if (match[6] !== undefined) {
+      // Bare URL: trim trailing punctuation that is not part of the URL
+      // (e.g. a full stop ending a sentence, or a closing paren).
+      const raw = match[6];
+      const trimmedUrl = raw.replace(/[.,;:!?)\]]+$/, '');
+      const trailing = raw.slice(trimmedUrl.length);
+      if (isSafeHttpUrl(trimmedUrl)) {
+        tokens.push(
+          <a
+            key={`${keyPrefix}-url-${partIdx++}`}
+            href={trimmedUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            dir="ltr"
+            className="text-sky-300 underline decoration-sky-400/50 hover:text-white transition-colors break-words"
+          >
+            {trimmedUrl}
+          </a>
+        );
+      } else {
+        tokens.push(raw);
+        lastIndex = pattern.lastIndex;
+        continue;
+      }
+      if (trailing) {
+        tokens.push(trailing);
+      }
     }
 
     lastIndex = pattern.lastIndex;
