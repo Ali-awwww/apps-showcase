@@ -313,7 +313,7 @@ export function AppGeometricIcon({
           </>
         );
 
-      case 'tawhid-futuhat-game':
+      case 'crash-diagnoser':
         return (
           <>
             <polygon
@@ -322,21 +322,30 @@ export function AppGeometricIcon({
               stroke="#38bdf8"
               strokeWidth="1.6"
             />
-            <line
-              x1="17"
-              y1="9"
-              x2="17"
-              y2="41"
-              stroke="#f59e0b"
+            <circle
+              cx="21"
+              cy="21"
+              r="9"
+              fill="none"
+              stroke="#00b4ff"
               strokeWidth="2"
+            />
+            <line
+              x1="28"
+              y1="28"
+              x2="36"
+              y2="36"
+              stroke="#00b4ff"
+              strokeWidth="2.4"
               strokeLinecap="round"
             />
-            <circle cx="17" cy="8" r="1.8" fill="#f59e0b" />
-            <polygon
-              points="17,10 37,15 17,21"
-              fill="#ffffff"
-              stroke="#e2e8f0"
-              strokeWidth="0.8"
+            <path
+              d="M17 21 l2.5 2.5 4.5 -5"
+              fill="none"
+              stroke="#22c55e"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             />
           </>
         );
