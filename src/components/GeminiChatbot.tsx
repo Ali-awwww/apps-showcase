@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { APPS_CATALOG } from '../data/apps';
 import { buildAppsContextPayload } from '../services/chatContext';
 import { ReadmesMap, ReleasesMap } from '../types/app';
 
@@ -21,14 +22,29 @@ interface GeminiChatbotProps {
   readmes: ReadmesMap;
 }
 
-const WELCOME_MESSAGE: ChatMessage = {
-  id: 'welcome',
-  role: 'assistant',
-  text:
-    'أهلاً بك! أنا معاذ، المساعد الرسمي لمنصة عرض تطبيقات المطور أبو معاذ.\n' +
-    'تضم المنصة 6 تطبيقات: «مساعد المسلم»، «مذكر الأذان»، «سوق قرية أبو جرين»، «وكيل الهاتف»، «فيب كودينغ»، و«AW».\n' +
-    'أخبرني بما تبحث عنه لأرشّح لك التطبيق المناسب من بيانات GitHub وملفات README الحية، أو اسألني عن آخر الإصدارات وخطوات التحميل.',
-};
+function joinArabicList(items: string[]): string {
+  if (items.length === 0) return '';
+  if (items.length === 1) return items[0];
+  return `${items.slice(0, -1).join('، ')}، و${items[items.length - 1]}`;
+}
+
+// Built from APPS_CATALOG (not hardcoded) so the welcome can never go
+// stale when apps are added or removed. Web-only apps are marked as such.
+function buildWelcomeMessage(): ChatMessage {
+  const names = APPS_CATALOG.map((app) =>
+    app.webUrl ? `«${app.name}» (لعبة ويب)` : `«${app.name}»`
+  );
+  return {
+    id: 'welcome',
+    role: 'assistant',
+    text:
+      'أهلاً بك! أنا معاذ، المساعد الرسمي لمنصة عرض تطبيقات المطور أبو معاذ.\n' +
+      `تضم المنصة ${APPS_CATALOG.length} تطبيقات: ${joinArabicList(names)}.\n` +
+      'أخبرني بما تبحث عنه لأرشّح لك التطبيق المناسب من بيانات GitHub وملفات README الحية، أو اسألني عن آخر الإصدارات وخطوات التحميل.',
+  };
+}
+
+const WELCOME_MESSAGE: ChatMessage = buildWelcomeMessage();
 
 const QUICK_SUGGESTIONS = [
   'ما أفضل تطبيق للصلاة؟',
