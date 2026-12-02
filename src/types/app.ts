@@ -11,7 +11,7 @@ export type AppIconId =
   | 'adhan-reminder'
   | 'sadiq-al-muslim'
   | 'sibaq-al-maalumat'
-  | 'tawhid-futuhat-game';
+  | 'crash-diagnoser';
 
 export interface AppDefinition {
   repo: string;
