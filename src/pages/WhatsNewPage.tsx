@@ -65,6 +65,17 @@ export function WhatsNewPage({
             جميع التطبيقات التي لها إصدار منشور على GitHub، مرتبة من الأحدث إلى
             الأقدم.
           </p>
+          {APPS_CATALOG.filter((app) => app.webUrl && !app.androidPackage).map(
+            (app) => (
+              <p
+                key={app.repo}
+                className="text-xs sm:text-sm text-sky-300/85"
+              >
+                ملاحظة: «{app.name}» لعبة ويب تُلعب من المتصفح، وليست تطبيق
+                أندرويد — لذلك لا تظهر لها إصدارات APK في هذه الصفحة.
+              </p>
+            )
+          )}
           {latestAgeText && (
             <p className="text-xs sm:text-sm text-sky-300/85">{latestAgeText}</p>
           )}
