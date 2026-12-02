@@ -45,8 +45,11 @@ export function HomePage({
       }
 
       const readme = readmes[app.repo]?.readme;
+      // Match only the curated fields — never the full README body:
+      // rawMarkdown contains words (e.g. «الأذان» inside مساعد المسلم's
+      // features/body) that would wrongly match unrelated apps.
       const readmeText = readme
-        ? `${readme.description || ''} ${readme.features.join(' ')} ${readme.rawMarkdown}`.toLowerCase()
+        ? `${readme.description || ''} ${readme.features.join(' ')}`.toLowerCase()
         : '';
 
       return (
