@@ -76,13 +76,16 @@ function isIgnorableNonProseLine(trimmed: string): boolean {
   return false;
 }
 
-function truncateText(text: string, maxLength = 175): string {
+function truncateText(text: string, maxLength = 240): string {
   if (text.length <= maxLength) {
     return text;
   }
   const sliced = text.slice(0, maxLength);
+  // Always cut at a word boundary: the last space at or before the cap.
+  // Only a single unbroken word longer than the cap can still be cut
+  // mid-word (there is no boundary to cut at).
   const lastSpace = sliced.lastIndexOf(' ');
-  const cut = lastSpace > maxLength * 0.6 ? sliced.slice(0, lastSpace) : sliced;
+  const cut = lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced;
   return `${cut.trim()}...`;
 }
 
@@ -292,7 +295,7 @@ export function parseReadmeMarkdown(
     exists: true,
     rawMarkdown,
     description,
-    shortDescription: description ? truncateText(description, 175) : null,
+    shortDescription: description ? truncateText(description, 240) : null,
     features,
     installUsageMarkdown,
     htmlUrl,
