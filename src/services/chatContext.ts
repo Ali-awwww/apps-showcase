@@ -24,6 +24,8 @@ export interface AppContextPayload {
   // or opening an app from the site. Null means "this release/app has
   // none", never a broken link.
   apkSizeBytes: number | null;
+  // Cycle 8, (ح4) 335: GitHub download count for the APK asset.
+  apkDownloadCount: number | null;
   deltaUrl: string | null;
   deltaName: string | null;
   deltaSizeBytes: number | null;
@@ -61,6 +63,7 @@ export function buildAppsContextPayload(
       releaseBody: release?.body ?? null,
       apkUrl: release?.apkUrl ?? null,
       apkSizeBytes: release?.apkSizeBytes ?? null,
+      apkDownloadCount: release?.apkDownloadCount ?? null,
       deltaUrl: release?.deltaUrl ?? null,
       deltaName: release?.deltaName ?? null,
       deltaSizeBytes: release?.deltaSizeBytes ?? null,
