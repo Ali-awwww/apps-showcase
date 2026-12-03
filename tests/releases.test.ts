@@ -1,0 +1,192 @@
+// Cycle 7 — /api/releases (backlog 258): the previous-versions list,
+// same GitHub-fetch + KV-cache pattern as /api/latest.
+import { getRepoReleases } from '../functions/api/_lib/latest';
+import { fetchPreviousReleases } from '../src/services/releases';
+
+const MA_RELEASE = {
+  tag_name: 'v1.5.10',
+  published_at: '2026-12-03T11:56:00Z',
+  body: 'إصلاحات',
+  html_url: 'https://github.com/Ali-awwww/abu-jrin-market/releases/tag/v1.5.10',
+  assets: [
+    {
+      name: 'app-release.apk',
+      browser_download_url: 'https://example.invalid/market.apk',
+      size: 3525057,
+    },
+  ],
+};
+
+const MA_RELEASE_OLD = {
+  tag_name: 'v1.5.9',
+  published_at: '2026-11-20T10:00:00Z',
+  body: 'الإصدار السابق',
+  html_url: 'https://github.com/Ali-awwww/abu-jrin-market/releases/tag/v1.5.9',
+  assets: [
+    {
+      name: 'app-release.apk',
+      browser_download_url: 'https://example.invalid/market-old.apk',
+      size: 3400000,
+    },
+  ],
+};
+
+function fakeKv() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    kv: {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+    },
+  };
+}
+
+describe('getRepoReleases', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('parses the list newest-first with APK facts', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [MA_RELEASE, MA_RELEASE_OLD],
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(result.source).toBe('live');
+    expect(result.fetchError).toBe(false);
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.10', 'v1.5.9']);
+    expect(result.items[0].apkUrl).toBe('https://example.invalid/market.apk');
+    expect(result.items[0].apkSizeBytes).toBe(3525057);
+    expect(result.items[0].hasRelease).toBe(true);
+  });
+
+  test('a 404 is an absence, not a failure (empty list, fetchError false)', async () => {
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({ message: 'Not Found' }),
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(result.source).toBe('live');
+    expect(result.items).toEqual([]);
+    expect(result.fetchError).toBe(false);
+  });
+
+  test('a 500 is a failure (empty list, fetchError true)', async () => {
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({}),
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(result.items).toEqual([]);
+    expect(result.fetchError).toBe(true);
+  });
+
+  test('the second call within 5 minutes reads KV, not GitHub', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [MA_RELEASE, MA_RELEASE_OLD],
+      };
+    }) as any;
+    const { kv, store } = fakeKv();
+    const env = { VISITS_KV: kv };
+    const first = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(first.source).toBe('live');
+    expect(fetchCalls).toBe(1);
+    expect(store.has('releases:abu-jrin-market:v1')).toBe(true);
+    const second = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(second.source).toBe('cache');
+    expect(fetchCalls).toBe(1);
+    expect(second.items.map((i) => i.tag)).toEqual(['v1.5.10', 'v1.5.9']);
+  });
+
+  test('a malformed release entry is dropped, not fatal', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ tag_name: '', published_at: '' }, MA_RELEASE_OLD],
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.9']);
+    expect(result.fetchError).toBe(false);
+  });
+
+  // QA-7 F2: an entry with an unparseable date is a malformed entry —
+  // dropped like the others, never fatal to the whole list.
+  test('an entry with a garbage date is dropped, not fatal', async () => {
+    const garbage = {
+      tag_name: 'v9.9.9',
+      published_at: 'garbage-date',
+      body: 'x',
+      assets: [],
+    };
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [garbage, MA_RELEASE_OLD],
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.9']);
+    expect(result.fetchError).toBe(false);
+
+    // Even alone, the garbage entry yields an empty list, not a failure.
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [garbage],
+    })) as any;
+    const alone = await getRepoReleases({}, 'abu-jrin-market', 10);
+    expect(alone.items).toEqual([]);
+    expect(alone.fetchError).toBe(false);
+    expect(alone.source).toBe('live');
+  });
+});
+
+describe('fetchPreviousReleases (client)', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('excludes the current (latest) tag from the list', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fetchError: false,
+        releases: [
+          { tag: 'v1.5.10', publishedAt: '2026-12-03T11:56:00Z' },
+          { tag: 'v1.5.9', publishedAt: '2026-11-20T10:00:00Z' },
+        ],
+      }),
+    })) as any;
+    const result = await fetchPreviousReleases('abu-jrin-market', 'v1.5.10');
+    expect(result?.releases.map((r) => r.tag)).toEqual(['v1.5.9']);
+    expect(result?.fetchError).toBe(false);
+  });
+
+  test('a failed endpoint returns null (caller shows a retry)', async () => {
+    globalThis.fetch = (async () => ({ ok: false, json: async () => ({}) })) as any;
+    expect(
+      await fetchPreviousReleases('abu-jrin-market', 'v1.5.10')
+    ).toBeNull();
+    globalThis.fetch = (async () => {
+      throw new Error('offline');
+    }) as any;
+    expect(
+      await fetchPreviousReleases('abu-jrin-market', 'v1.5.10')
+    ).toBeNull();
+  });
+});
