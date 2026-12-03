@@ -18,6 +18,17 @@ export interface AppContextPayload {
   formattedDate: string | null;
   releaseBody: string | null;
   apkUrl: string | null;
+  // Cycle 6 (256/289/290): exact sizes, the delta file, and the web /
+  // open-app facts — without these the assistant answered "لا أعرف" to
+  // "كم حجم التطبيق؟" and knew nothing about delta links, web versions
+  // or opening an app from the site. Null means "this release/app has
+  // none", never a broken link.
+  apkSizeBytes: number | null;
+  deltaUrl: string | null;
+  deltaName: string | null;
+  deltaSizeBytes: number | null;
+  webUrl: string | null;
+  androidScheme: string | null;
   isNew: boolean;
 }
 
@@ -49,6 +60,12 @@ export function buildAppsContextPayload(
       formattedDate: release?.formattedDate ?? null,
       releaseBody: release?.body ?? null,
       apkUrl: release?.apkUrl ?? null,
+      apkSizeBytes: release?.apkSizeBytes ?? null,
+      deltaUrl: release?.deltaUrl ?? null,
+      deltaName: release?.deltaName ?? null,
+      deltaSizeBytes: release?.deltaSizeBytes ?? null,
+      webUrl: app.webUrl ?? null,
+      androidScheme: app.androidScheme ?? null,
       isNew: release?.isNew ?? false,
     };
   });
