@@ -45,7 +45,7 @@ export function AppDetailPage({
           <h1 className="font-display text-2xl font-bold text-white">
             التطبيق غير موجود
           </h1>
-          <p className="text-sm text-base text-slate-300">
+          <p className="text-sm sm:text-base text-slate-300">
             تعذر العثور على التطبيق المطلوب في قائمة المنصة.
           </p>
           <button
