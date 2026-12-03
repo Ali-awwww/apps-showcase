@@ -2,6 +2,7 @@
 // 289 (APK/delta sizes), 290 (web versions / open-from-site + the
 // «تحديث» button label). The tables are the only thing the model may
 // quote, so the tests assert on their parsed content, not on prose.
+import { readFileSync } from 'node:fs';
 import {
   buildLatestJsonTable,
   buildSnapshot,
@@ -12,7 +13,7 @@ import {
   buildSystemInstruction,
   formatAppsContextJson,
 } from '../functions/api/chat';
-import { buildAppsContextPayload } from '../src/services/chatContext';
+import { buildAppsContextPayload, parseChatResponse } from '../src/services/chatContext';
 import type { ReleasesMap, ReadmesMap } from '../src/types/app';
 
 type CtxItem = Parameters<typeof formatAppsContextJson>[0][number];
@@ -269,5 +270,80 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     const agent = payload.find((p) => p.repo === 'phone-agent');
     expect(agent?.androidScheme).toBe('phoneagent');
     expect(agent?.webUrl).toBeNull();
+  });
+});
+
+describe('401 — parseChatResponse (daily quota plumbing)', () => {
+  test('a normal reply parses with rateLimited false and remaining null', () => {
+    expect(
+      parseChatResponse({ reply: 'أهلاً بك!', model: 'gemini' })
+    ).toEqual({
+      reply: 'أهلاً بك!',
+      error: null,
+      rateLimited: false,
+      remaining: null,
+    });
+  });
+
+  test('the rate-limit reply parses with rateLimited true and remaining 0', () => {
+    // Exact server shape (functions/api/chat.ts): 200 + reply +
+    // rateLimited + remaining. Before cycle 9 the client never read
+    // `rateLimited` at all (grep in src/ = 0), so the visitor kept
+    // typing into a dead chat.
+    expect(
+      parseChatResponse({
+        reply: 'وصلتَ إلى حد الأسئلة اليومي (20 سؤالاً)…',
+        rateLimited: true,
+        remaining: 0,
+      })
+    ).toEqual({
+      reply: 'وصلتَ إلى حد الأسئلة اليومي (20 سؤالاً)…',
+      error: null,
+      rateLimited: true,
+      remaining: 0,
+    });
+  });
+
+  test('a malformed body never fakes a rate-limit', () => {
+    expect(parseChatResponse(null)).toEqual({
+      reply: null,
+      error: null,
+      rateLimited: false,
+      remaining: null,
+    });
+    expect(parseChatResponse({})).toEqual({
+      reply: null,
+      error: null,
+      rateLimited: false,
+      remaining: null,
+    });
+    expect(parseChatResponse({ rateLimited: 'yes', remaining: 'none' })).toEqual({
+      reply: null,
+      error: null,
+      rateLimited: false,
+      remaining: null,
+    });
+    expect(
+      parseChatResponse({ error: 'المساعد مشغول مؤقتاً' })
+    ).toEqual({
+      reply: null,
+      error: 'المساعد مشغول مؤقتاً',
+      rateLimited: false,
+      remaining: null,
+    });
+  });
+
+  test('the chatbot locks the input on rateLimited (source pin)', () => {
+    const source = readFileSync(
+      new URL('../src/components/GeminiChatbot.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(source.includes('parseChatResponse(')).toBe(true);
+    expect(source.includes('if (data.rateLimited)')).toBe(true);
+    expect(source.includes('setRateLimited(true)')).toBe(true);
+    expect(source.includes('disabled={isSending || rateLimited}')).toBe(true);
+    expect(
+      source.includes("'بلغت حد 20 سؤالاً اليوم — عُد غداً'")
+    ).toBe(true);
   });
 });
