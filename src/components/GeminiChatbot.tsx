@@ -29,10 +29,11 @@ function joinArabicList(items: string[]): string {
 }
 
 // Built from APPS_CATALOG (not hardcoded) so the welcome can never go
-// stale when apps are added or removed. Web-only apps are marked as such.
+// stale when apps are added or removed. Apps with a live web version are
+// marked "(نسخة ويب)" — the wording fits a game and a shop alike.
 function buildWelcomeMessage(): ChatMessage {
   const names = APPS_CATALOG.map((app) =>
-    app.webUrl ? `«${app.name}» (لعبة ويب)` : `«${app.name}»`
+    app.webUrl ? `«${app.name}» (نسخة ويب)` : `«${app.name}»`
   );
   return {
     id: 'welcome',
@@ -77,6 +78,30 @@ export function GeminiChatbot({ releases, readmes }: GeminiChatbotProps) {
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // The floating button is position:fixed, so on narrow viewports (where a
+  // card spans the full width) it sits on top of card content while the
+  // user scrolls. Hide it while scrolling down and bring it back on scroll
+  // up / when the page stops — the button is a launcher, not content, so
+  // it must never cover what the visitor is reading.
+  const [fabHidden, setFabHidden] = useState(false);
+  const lastScrollYRef = useRef(0);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      const y = window.scrollY;
+      const lastY = lastScrollYRef.current;
+      lastScrollYRef.current = y;
+      if (isOpen) {
+        return;
+      }
+      // Hide only on a real downward scroll past the top of the page;
+      // any upward scroll (or reaching the top) shows it again.
+      setFabHidden(y > lastY && y > 80);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [isOpen]);
 
   const appsContext = useMemo(
     () => buildAppsContextPayload(releases, readmes),
@@ -196,10 +221,19 @@ export function GeminiChatbot({ releases, readmes }: GeminiChatbotProps) {
           type="button"
           onClick={() => setIsOpen(true)}
           aria-label="افتح نافذة مساعد المنصة"
-          className="cyber-btn-primary fixed bottom-4 left-4 z-50 min-h-[48px] px-4 sm:px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center gap-2.5 whitespace-nowrap"
+          // Narrow screens: a 48px circular icon-only FAB — the labelled
+          // pill (~150px wide) covered card text and the QR box edge while
+          // scrolling. Wide screens keep the labelled pill (cards start
+          // well right of it there, so it covers nothing). Slides away
+          // while scrolling down, returns on scroll up.
+          className={`cyber-btn-primary fixed bottom-4 left-4 z-50 rounded-full sm:rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2.5 whitespace-nowrap transition-transform duration-300 w-12 h-12 p-0 sm:w-auto sm:min-h-[48px] sm:px-5 sm:py-2.5 ${
+            fabHidden
+              ? 'translate-y-24 opacity-0 pointer-events-none'
+              : 'translate-y-0 opacity-100'
+          }`}
         >
           <MessageSquareText className="w-5 h-5 shrink-0" aria-hidden="true" />
-          <span>اسأل المساعد</span>
+          <span className="hidden sm:inline">اسأل المساعد</span>
         </button>
       )}
 
