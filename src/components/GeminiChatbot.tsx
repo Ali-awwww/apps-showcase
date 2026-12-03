@@ -20,6 +20,10 @@ interface ChatMessage {
 interface GeminiChatbotProps {
   releases: ReleasesMap;
   readmes: ReadmesMap;
+  // Current hash route (from App). The chat window closes on every route
+  // change: an open window used to stay open across navigation and cover
+  // the new page's content (confirmed at 1920px).
+  route: string;
 }
 
 function joinArabicList(items: string[]): string {
@@ -54,7 +58,7 @@ const QUICK_SUGGESTIONS = [
   'هل التطبيقات مجانية؟',
 ];
 
-export function GeminiChatbot({ releases, readmes }: GeminiChatbotProps) {
+export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const [inputValue, setInputValue] = useState('');
@@ -78,6 +82,13 @@ export function GeminiChatbot({ releases, readmes }: GeminiChatbotProps) {
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Close the chat window on navigation (route change). The window is a
+  // floating overlay; leaving it open across pages covered the new page's
+  // cards. The conversation history is kept, so reopening resumes it.
+  useEffect(() => {
+    setIsOpen(false);
+  }, [route]);
 
   // The floating button is position:fixed, so on narrow viewports (where a
   // card spans the full width) it sits on top of card content while the
