@@ -56,6 +56,10 @@ interface QuotaCheck {
   allowed: boolean;
   unavailable: boolean;
   key: string | null;
+  // Cycle 9, (ح5) 401: how many questions the visitor already asked
+  // today — the rate-limit response reports `remaining` from it, so
+  // the client can say «0 left» instead of failing generically.
+  used: number;
 }
 
 async function checkDailyQuestionQuota(
@@ -64,23 +68,23 @@ async function checkDailyQuestionQuota(
 ): Promise<QuotaCheck> {
   try {
     if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
-      return { allowed: false, unavailable: true, key: null };
+      return { allowed: false, unavailable: true, key: null, used: 0 };
     }
     const ip = getClientIp(request);
     if (!ip) {
-      return { allowed: false, unavailable: true, key: null };
+      return { allowed: false, unavailable: true, key: null, used: 0 };
     }
     const today = new Date().toISOString().slice(0, 10);
     const key = `rate:${normalizeClientIp(ip)}:${today}`;
     const stored = await kv.get(key);
     const used = stored ? parseInt(stored, 10) || 0 : 0;
     if (used >= DAILY_QUESTIONS_PER_VISITOR) {
-      return { allowed: false, unavailable: false, key };
+      return { allowed: false, unavailable: false, key, used };
     }
-    return { allowed: true, unavailable: false, key };
+    return { allowed: true, unavailable: false, key, used };
   } catch (err) {
     console.warn('[Gemini Chat] Rate-limit check failed, failing closed:', err);
-    return { allowed: false, unavailable: true, key: null };
+    return { allowed: false, unavailable: true, key: null, used: 0 };
   }
 }
 
@@ -813,11 +817,21 @@ export async function onRequestPost(context: any): Promise<Response> {
     );
   }
   if (!quota.allowed) {
+    // Cycle 9, (ح5) 401: the client used to see this reply as a
+    // normal answer — `rateLimited` never reached src/ (grep = 0) —
+    // so a visitor at the limit saw a polite reply and could keep
+    // typing into a dead chat. The response now carries `rateLimited`
+    // + `remaining` (0 here), and the client disables the input with
+    // «بلغت حد 20 سؤالاً اليوم — عُد غداً» (see GeminiChatbot).
     return jsonResponse(
       {
         reply:
           'وصلتَ إلى حد الأسئلة اليومي (20 سؤالاً) في منصة أبو معاذ. يمكنك العودة غداً لمتابعة الأسئلة، وشكراً لتفهمك!',
         rateLimited: true,
+        remaining: Math.max(
+          0,
+          DAILY_QUESTIONS_PER_VISITOR - quota.used
+        ),
       },
       200
     );
