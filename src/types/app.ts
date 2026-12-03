@@ -29,6 +29,14 @@ export interface AppDefinition {
   androidPackage?: string;
   /** Custom URL scheme the Android app declares (intent-filter). Required for the "Open the app" button to launch it. */
   androidScheme?: string;
+  /** Real screenshots of the app, as site paths under
+   * public/screenshots/<repo>/ (e.g. "/screenshots/muslim-assistant/1.png").
+   * The detail page renders the screenshots section ONLY when this list
+   * is non-empty (cycle 6, backlog 257): with zero screenshots the
+   * section stays hidden instead of showing a permanent empty box, per
+   * the cycle-3 hide-empty-sections rule. Real screenshots come from
+   * Ali's phone — never invent or generate placeholder images here. */
+  screenshots?: string[];
 }
 
 export interface GitHubReleaseAsset {
