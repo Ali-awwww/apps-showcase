@@ -589,22 +589,43 @@ export interface RepoReleasesResult {
   ageSeconds: number;
   ageText: string;
   fetchError: boolean;
+  // Cycle 9, (ح5) 408: exact total release count for the repo, from
+  // GitHub's Link header (see below). null when it could not be
+  // determined — the caller then shows the loaded count instead.
+  totalReleases: number | null;
 }
 
 const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
 
-function releasesCacheKey(repo: string, limit: number): string {
+function releasesCacheKey(repo: string, limit: number, page: number): string {
   // Cycle 8, (ح4) 329: the key carries the limit — a cached 10-item
-  // list must never answer a 30-item «عرض المزيد» request.
-  return `releases:${repo}:v1:limit-${limit}`;
+  // list must never answer a 30-item «عرض المزيد» request. Cycle 9,
+  // (ح5) 398: it also carries the page — a cached page 1 must never
+  // answer a page 2 request.
+  return `releases:${repo}:v1:limit-${limit}:page-${page}`;
+}
+
+// One page number out of a GitHub `Link` header
+// (`<…?per_page=10&page=4>; rel="last", <…page=2>; rel="next"`), or
+// null when that relation is absent.
+function parseLinkPage(linkHeader: string | null, rel: string): number | null {
+  if (!linkHeader) return null;
+  const match = linkHeader.match(
+    new RegExp(`<[^>]*[?&]page=(\\d+)[^>]*>;\\s*rel="${rel}"`)
+  );
+  return match ? parseInt(match[1], 10) : null;
 }
 
 export async function getRepoReleases(
   env: any,
   repo: string,
-  limit = 10
+  limit = 10,
+  page = 1
 ): Promise<RepoReleasesResult> {
   const clampedLimit = Math.min(30, Math.max(1, Math.floor(limit) || 10));
+  // Cycle 9, (ح5) 398: real pagination — `page` is 1-based, clamped
+  // to >= 1 like `limit` (missing/garbage → 1, never 0 or negative).
+  const clampedPage = Math.max(1, Math.floor(page) || 1);
   const kv = env?.VISITS_KV as
     | {
         get(key: string): Promise<string | null>;
@@ -618,7 +639,8 @@ export async function getRepoReleases(
     items: LatestReleaseItem[],
     fetchedAtMs: number,
     source: RepoReleasesResult['source'],
-    fetchError: boolean
+    fetchError: boolean,
+    totalReleases: number | null = null
   ): RepoReleasesResult => {
     const ageSeconds = Math.max(0, Math.floor((Date.now() - fetchedAtMs) / 1000));
     return {
@@ -632,18 +654,22 @@ export async function getRepoReleases(
           ? 'البيانات محدثة الآن'
           : `البيانات محدثة ${formatAgo(ageSeconds * 1000, 'قبل')}`,
       fetchError,
+      totalReleases,
     };
   };
 
   // 1) Fresh KV cache (5 minutes).
   if (kv && typeof kv.get === 'function') {
     try {
-      const cachedRaw = await kv.get(releasesCacheKey(repo, clampedLimit));
+      const cachedRaw = await kv.get(
+        releasesCacheKey(repo, clampedLimit, clampedPage)
+      );
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
           fetchedAt: number;
           items: LatestReleaseItem[];
           fetchError: boolean;
+          totalReleases?: number | null;
         };
         if (
           cached &&
@@ -655,7 +681,8 @@ export async function getRepoReleases(
             cached.items,
             cached.fetchedAt,
             'cache',
-            cached.fetchError ?? false
+            cached.fetchError ?? false,
+            cached.totalReleases ?? null
           );
         }
       }
@@ -673,6 +700,18 @@ export async function getRepoReleases(
   };
   let liveItems: LatestReleaseItem[] | null = null;
   let liveFetchError = false;
+  // Cycle 9, (ح5) 408: exact total from the Link header. Rules:
+  // - rel="next" present + rel="last" present → fetch the last page
+  //   (one extra call per cache miss, only for multi-page repos) and
+  //   total = (lastPage − 1) × per_page + last-page items.
+  // - no rel="next" → this IS the last page → total =
+  //   (page − 1) × per_page + this page's items. (GitHub pages are
+  //   full except the last, so this is exact.)
+  // - empty page past the end (page > 1, 0 items) → unknown, not
+  //   (page − 1) × per_page: that would overstate the total.
+  // Any failure of the last-page fetch leaves the total null (the
+  // caller falls back to the loaded count) — it never fails the list.
+  let liveTotal: number | null = null;
   try {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
@@ -682,7 +721,7 @@ export async function getRepoReleases(
       headers.Authorization = `Bearer ${token}`;
     }
     const response = await fetch(
-      `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}`,
+      `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${clampedPage}`,
       { headers, signal: AbortSignal.timeout(15000) }
     );
     if (response.ok) {
@@ -691,6 +730,31 @@ export async function getRepoReleases(
         liveItems = raw
           .map((entry) => parseReleaseRaw(entry as GitHubReleaseRaw, meta))
           .filter((item): item is LatestReleaseItem => item !== null);
+        const linkHeader = response.headers?.get?.('link') ?? null;
+        const lastPage = parseLinkPage(linkHeader, 'last');
+        const hasNext = parseLinkPage(linkHeader, 'next') !== null;
+        if (hasNext && lastPage !== null && lastPage > clampedPage) {
+          try {
+            const lastResponse = await fetch(
+              `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${lastPage}`,
+              { headers, signal: AbortSignal.timeout(15000) }
+            );
+            if (lastResponse.ok) {
+              const lastRaw = (await lastResponse.json()) as unknown;
+              if (Array.isArray(lastRaw)) {
+                liveTotal =
+                  (lastPage - 1) * clampedLimit + lastRaw.length;
+              }
+            }
+          } catch {
+            // Last-page fetch failed — total stays unknown.
+          }
+        } else if (!hasNext) {
+          liveTotal =
+            liveItems.length === 0 && clampedPage > 1
+              ? null
+              : (clampedPage - 1) * clampedLimit + liveItems.length;
+        }
       } else {
         liveFetchError = true;
       }
@@ -698,6 +762,7 @@ export async function getRepoReleases(
       // No releases (or the repo itself is gone): an absence, not a
       // failure — the section simply reports "no previous versions".
       liveItems = [];
+      liveTotal = 0;
     } else {
       liveFetchError = true;
     }
@@ -710,11 +775,12 @@ export async function getRepoReleases(
     if (kv && typeof kv.put === 'function') {
       try {
         await kv.put(
-          releasesCacheKey(repo, clampedLimit),
+          releasesCacheKey(repo, clampedLimit, clampedPage),
           JSON.stringify({
             fetchedAt: fetchedAtMs,
             items: liveItems,
             fetchError: liveFetchError,
+            totalReleases: liveTotal,
           }),
           { expirationTtl: RELEASES_CACHE_TTL_SECONDS }
         );
@@ -722,21 +788,30 @@ export async function getRepoReleases(
         // Ignore KV write errors.
       }
     }
-    return toResult(liveItems, fetchedAtMs, 'live', liveFetchError);
+    return toResult(liveItems, fetchedAtMs, 'live', liveFetchError, liveTotal);
   }
 
   // 4) Total failure: fall back to any stale cache, however old.
   if (kv && typeof kv.get === 'function') {
     try {
-      const cachedRaw = await kv.get(releasesCacheKey(repo, clampedLimit));
+      const cachedRaw = await kv.get(
+        releasesCacheKey(repo, clampedLimit, clampedPage)
+      );
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
           fetchedAt: number;
           items: LatestReleaseItem[];
           fetchError: boolean;
+          totalReleases?: number | null;
         };
         if (cached && Array.isArray(cached.items)) {
-          return toResult(cached.items, cached.fetchedAt, 'stale-cache', true);
+          return toResult(
+            cached.items,
+            cached.fetchedAt,
+            'stale-cache',
+            true,
+            cached.totalReleases ?? null
+          );
         }
       }
     } catch {
