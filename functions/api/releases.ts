@@ -6,11 +6,23 @@
 // at most one live GitHub call per repo per 5 minutes.
 //
 // Response: { ok, repo, source, fetchedAt, ageText, fetchError,
-//   releases: [...] } — each release in the same LatestReleaseItem
-// shape as /api/latest. Unknown repos are rejected (400): only the
-// nine showcase apps are served. If GitHub cannot be reached at all
-// it still answers 200 with an empty list and fetchError:true, so the
-// page can show a retry instead of an empty section.
+//   limit, hasMore, releases: [...] } — each release in the same
+//   LatestReleaseItem shape as /api/latest. Unknown repos are rejected
+//   (400): only the nine showcase apps are served. If GitHub cannot be
+//   reached at all it still answers 200 with an empty list and
+//   fetchError:true, so the page can show a retry instead of an empty
+//   section.
+//
+// Cycle 8, (ح4) 329: `?limit=` (1–30, default 10) — the list used to
+// be silently capped at 10 fetched / 9 shown, and the visitor saw 9
+// rows and assumed that was the whole history. `hasMore` is true when
+// GitHub returned a FULL page (items.length === limit): there may be
+// older releases beyond it — a pagination heuristic, not a count,
+// because the list endpoint reports no total. The client answers it
+// with an «عرض المزيد» control (limit 30) and a link to the full
+// releases page on GitHub.
+export const RELEASES_DEFAULT_LIMIT = 10;
+export const RELEASES_MAX_LIMIT = 30;
 
 import { ALLOWED_REPOS, getRepoReleases } from './_lib/latest';
 
@@ -36,7 +48,20 @@ export async function onRequestGet(context: any): Promise<Response> {
         400
       );
     }
-    const result = await getRepoReleases(context?.env, repo, 10);
+    // NB: Number('') is 0, not NaN — a missing/empty ?limit= must fall
+    // through to the default, not clamp to 1.
+    const limitParam = url.searchParams.get('limit');
+    const limitRaw =
+      limitParam === null || limitParam.trim() === ''
+        ? NaN
+        : Number(limitParam);
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(
+          RELEASES_MAX_LIMIT,
+          Math.max(1, Math.floor(limitRaw))
+        )
+      : RELEASES_DEFAULT_LIMIT;
+    const result = await getRepoReleases(context?.env, repo, limit);
     return jsonResponse(
       {
         ok: true,
@@ -45,6 +70,9 @@ export async function onRequestGet(context: any): Promise<Response> {
         fetchedAt: result.fetchedAt,
         ageText: result.ageText,
         fetchError: result.fetchError,
+        limit,
+        // Full page returned — older releases may exist beyond it.
+        hasMore: result.items.length >= limit,
         releases: result.items,
       },
       200
