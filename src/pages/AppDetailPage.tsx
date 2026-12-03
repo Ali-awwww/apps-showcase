@@ -137,25 +137,23 @@ export function AppDetailPage({
             <AppGeometricIcon iconId={app.iconId} size="lg" />
             <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex items-center gap-3 flex-wrap min-w-0">
-                {/* text-xl sm:text-2xl (was text-2xl sm:text-3xl) + truncate:
-                    at 30px «مشخّص الكراش» is ~240–250px against ~249px
-                    available at 1920 and ~200px at 360, so it wrapped to
-                    two lines; at 24px it is ~173–200px and fits on desktop,
-                    and truncate (+ full title) is the safety net at 360
-                    for the longest name («سوق قرية أبو جرين» ~218–250px),
-                    so the title ellipsises instead of wrapping or
-                    overflowing. No whitespace-nowrap on its own. */}
+                {/* "جديد" badge lives in the metadata line below, not in
+                    this row (cycle 5, QA-4 D1+D2). Measured with real
+                    fonts (HarfBuzz, Cairo 800 shaped): the title column
+                    is ~199px on desktop (the old 249px estimate forgot
+                    the section p-8), so «سوق قرية أبو جرين» @24px
+                    (~209px) truncated ~10px, and with the badge (~46px
+                    + 12px gap) the badge wrapped to a second line for
+                    every app. Moving it frees ~58px (column ~257px):
+                    every current title fits on desktop and at 360
+                    (174.5px @20px vs 198px column). truncate + title
+                    stay as the safety net. */}
                 <h1
                   title={app.name}
                   className="font-display text-xl sm:text-2xl font-extrabold text-white truncate min-w-0"
                 >
                   {app.name}
                 </h1>
-                {hasRelease && release.isNew && (
-                  <span className="px-2.5 py-0.5 text-xs font-bold bg-[#00b4ff] text-[#030712] rounded-sm">
-                    جديد
-                  </span>
-                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-300">
@@ -180,11 +178,32 @@ export function AppDetailPage({
                     >
                       {release.tagName}
                     </span>
-                    {release.formattedDate && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{release.formattedDate}</span>
-                      </>
+                    {/* "جديد" badge (moved here from the title row in
+                        cycle 5, QA-4 D1+D2): date + "·" + badge are ONE
+                        unbreakable unit (single whitespace-nowrap span),
+                        so the badge can never wrap alone onto line 2 —
+                        QA-5 proved it could (short tag + short date left
+                        "· جديد" alone on line 2). The unit as a whole
+                        may still wrap to line 2 — together, never alone. */}
+                    {(release.formattedDate || release.isNew) && (
+                      <span className="inline-flex items-center gap-x-2.5 whitespace-nowrap">
+                        {release.formattedDate && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="whitespace-nowrap">
+                              {release.formattedDate}
+                            </span>
+                          </>
+                        )}
+                        {release.isNew && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="px-2.5 py-0.5 text-xs font-bold bg-[#00b4ff] text-[#030712] rounded-sm">
+                              جديد
+                            </span>
+                          </>
+                        )}
+                      </span>
                     )}
                   </>
                 )}
@@ -329,7 +348,7 @@ export function AppDetailPage({
                       href={release.deltaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                     >
                       <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>
@@ -343,7 +362,7 @@ export function AppDetailPage({
                       )}
                     </a>
                     <p className="text-xs sm:text-sm text-slate-400">
-                      ملف تحديث من الإصدار السابق فقط — يُثبَّت ويُطبَّق تلقائياً داخل التطبيق. إن لم يكن الإصدار السابق مثبّتاً لديك، حمّل APK الكامل أعلاه.
+                      ملف تحديث تفاضلي من الإصدار السابق فقط. إن لم يكن الإصدار السابق مثبّتاً لديك، حمّل APK الكامل أعلاه.
                     </p>
                   </div>
                 )}
