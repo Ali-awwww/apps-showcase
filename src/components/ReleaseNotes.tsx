@@ -37,54 +37,146 @@ export const COMPACT_BULLET_LIMIT = 3;
 // improvements, Keep a Changelog style). Put publish/deploy instructions
 // under a «للمطوّرين» heading of their own — everything under such a
 // heading is dropped from display wholesale. The keyword patterns below
-// are only a safety net for instructions that slip outside that heading;
-// they deliberately match narrow dev vocabulary (migration/SQL/
-// Supabase), not ordinary words, so a user bullet is very unlikely to
-// trip them — but «very unlikely» was proven wrong once: bare «ترحيل»
-// dropped a real user promise in AW Player v1.0.9 (cycle-8 fix round,
-// B1), so «ترحيل» now counts only next to a dev-instruction marker.
-// The residual risk is a user bullet that literally names SQL, which
-// would still be dropped (QA D2 — the SQL half stays open for cycle 9). If a body filters down to nothing, the
-// component says so («ملاحظات هذا الإصدار موجّهة للمطوّرين») instead of
-// showing an empty section or pretending there are no notes.
+// are only a safety net for instructions that slip outside that heading.
+// They deliberately match narrow dev vocabulary (migration/SQL/
+// Supabase), not ordinary words — and since cycle 9 (backlog 394/395)
+// a bare token NEVER drops on its own: every token only counts next to
+// a dev-instruction marker in the same bullet/paragraph, exactly as
+// «ترحيل» was narrowed in the cycle-8 fix round (B1). The old bare
+// tokens dropped real user text in the live archive (8 confirmed false
+// positives in 158 releases: Sibaq v1.5.2 login fix, 6× «أوضاع أونلاين
+// عبر Supabase Realtime», Vibe v1.0.3 «إزالة Supabase نهائياً…» —
+// RESEARCH-9 §أ-2). If a body filters down to nothing, the component
+// says so («ملاحظات هذا الإصدار موجّهة للمطوّرين») instead of showing
+// an empty section or pretending there are no notes.
 // ---------------------------------------------------------------------------
+
+// Tashkeel normalization (cycle 9, backlog 395, D8): diacritics between
+// letters break literal matches — «طُبِّقت» (damma between ط and ب)
+// never matched /طبّق/, so Sibaq v1.5.17/v1.5.16 leaked. Strip the
+// Arabic diacritics (U+064B–U+0652, incl. shadda, plus U+0670) from the
+// tested text AND write every pattern below diacritic-free, so «طُبِّقت»
+// → «طبقت» matches /طبق/ and «نَفِّذْ» → «نفذ» matches /نفذ/. Existing
+// tests use «نفّذ» with shadda — normalization handles both sides.
+export function stripTashkeel(text: string): string {
+  return text.replace(/[\u064B-\u0652\u0670]/g, '');
+}
 
 // A heading that opens a developer-only section: everything under it,
 // up to the next heading, is dropped from display.
-// Fix round (QA D1): the old pattern ended the singular forms with
-// `\b` — but in JavaScript `\b` is an ASCII-only word boundary
+// Fix round (QA D1, cycle 8): the old pattern ended the singular forms
+// with `\b` — but in JavaScript `\b` is an ASCII-only word boundary
 // ([A-Za-z0-9_]), Arabic letters are not `\w`, so there is never a
 // boundary after an Arabic letter and `للمطوّر\b` / `للمطور\b` were
 // dead: a singular «للمطوّر» heading never opened a dev section. The
 // `(ين)?` suffix covers singular and plural with one alternative.
-const DEV_HEADING_PATTERN = /للمطوّر(ين)?|للمطور(ين)?|developers?/i;
+// Cycle 9 (backlog 396, D6): «المطوّر»/«المطور» as a STANDALONE word
+// (no «لِـ» prefix) also opens a dev section — «ملاحظات المطوّر»,
+// «دليل المطور». Arabic has no `\b`, so the standalone alternative
+// uses Unicode-aware lookarounds: the word must be preceded/followed
+// by a non-letter, non-digit. «للمطوّرين» still matches via the first
+// alternative (its «ل» prefix fails the lookbehind, by design).
+// «مطوّر التطبيق يرحب بكم» does NOT match — it has «مطوّر» without
+// the «ال» — and neither do «تطوير التطبيق مستمر» / «خطة تطوير
+// الميزات». Residual risk (documented): a user heading that really is
+// «دليل المطور» for users is conceivable; zero live occurrences in the
+// 158 swept releases (RESEARCH-9 §أ-3). «المطورون» (nominative plural)
+// is covered via the `(ون)?` suffix.
+const DEV_HEADING_PATTERN =
+  /للمطور(ين)?|developers?|(?<![\p{L}\p{N}])المطور(ين|ون)?(?![\p{L}\p{N}])/iu;
 
-// Dev-facing vocabulary (the safety net). `migration` / `supabase` /
-// `.sql` / a standalone `sql` still match on their own — they are dev
-// vocabulary, not ordinary user words. But bare «ترحيل» does NOT:
-// AW Player v1.0.9 promises the user «أي تغيير فيها مستقبلاً يأتي مع
-// ترحيل يحفظ مكتبتك» — a user-facing guarantee, not an instruction —
-// and the old bare `/ترحيل/i` dropped it (cycle-8 fix round, B1).
-// So «ترحيل» only counts next to a dev-instruction marker: an
-// imperative verb (نفّذ/شغّل/طبّق, with or without hamza/shadda) or
-// one of the dev tokens above.
-const DEV_TEXT_PATTERNS: RegExp[] = [
+// Dev-facing vocabulary (the safety net). Since cycle 9 NONE of these
+// matches on its own — each only counts next to a dev-instruction
+// marker (DEV_INSTRUCTION_MARKERS below) in the same bullet/paragraph:
+// a bare «Supabase» is a user-visible feature name («أوضاع أونلاين عبر
+// Supabase Realtime»), a bare «.sql» is a filename in a user lesson,
+// and a bare «ترحيل» is a user promise («ترحيل يحفظ مكتبتك», AW v1.0.9).
+const DEV_TOKEN_PATTERNS: RegExp[] = [
+  /ترحيل/i,
   /migration/i,
   /supabase/i,
   /\.sql/i,
   /\bsql\b/i,
+  // The exact phrase «قاعدة البيانات» (WITH the «ال») is a token too —
+  // but ONLY next to a marker verb below. That is what catches «رحِّل
+  // قاعدة البيانات» (no «ترحيل» word in it at all) while keeping
+  // «حدّثنا قاعدة البيانات» / «إصلاح في قاعدة البيانات» (no verb) and
+  // «قاعدة بيانات المكتبة» / «ترحيل قاعدة بياناتك» (no «ال»). The
+  // phrase also stays a «ترحيل»-context marker (see below).
+  /قاعدة البيانات/,
 ];
 
-// A dev-instruction marker that must sit next to «ترحيل» for it to
-// count as dev-facing (see DEV_TEXT_PATTERNS).
-const DEV_MIGRATION_MARKERS: RegExp =
-  /نفّذ|نفذ|شغّل|شغل|طبّق|طبق|migration|supabase|\.sql|\bsql\b/i;
+// A dev-instruction marker that must sit next to a dev token for the
+// text to count as dev-facing (cycle 8 B1 for «ترحيل», cycle 9 D2/D5
+// for the rest). Imperative verbs (diacritic-free — normalization
+// strips the shadda, so «نفّذ» → «نفذ» matches) and dev-context
+// tokens. The verbs are substring-matched on purpose: «نفّذها» /
+// «طبّقها» (verb + pronoun suffix) are still instructions. The two
+// SHORT verbs need word boundaries instead — bare /قم/ and /رحل/
+// would match inside unrelated words («قمت», «المرحلة» has ر-ا-ح-ل
+// so it does NOT contain «رحل», but «رحّلت»/«مرحّل» would) — so they
+// use the same Unicode-aware lookarounds as the heading pattern.
+const DEV_VERB_PATTERN = /نفذ|شغل|طبق|انقل/i;
+const DEV_SHORT_VERB_PATTERN =
+  /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(?![\p{L}\p{N}])/u;
+
+// Dev-context tokens (cycle 9, N5/D2/D5): a «SQL Editor» instruction, a
+// GitHub PR/issue reference («…/pull/5» — the Vibe v1.0.9 «What's
+// Changed» line), secrets handling («أسرار GitHub», «secrets/
+// migration»), an env-var name («VITE_*» — market v1.5.4), a raw
+// conventional-commit prefix («feat: …» — MA v1.3.7+313), and English
+// dev verbs («ship …», «harden …», «remove deprecated …» — Vibe
+// v1.0.9). A migration file PATH («supabase/migration-v1515-*.sql»)
+// is a marker too, via the migration + .sql co-occurrence check in
+// isDevFacingText — a lone «.sql» filename («database.sql») is not.
+const DEV_CONTEXT_PATTERNS: RegExp[] = [
+  /sql\s*editor/i,
+  /\/pull\/\d+|\/issues\/\d+/i,
+  /secrets|أسرار/i,
+  /vite_/i,
+  /^\s*(feat|fix|chore|refactor|perf|build|ci|docs|test|style)(\([^)]*\))?:/i,
+  /\b(ship|harden|deprecat\w*)\b/i,
+];
+
+// Context markers scoped to «ترحيل» only (cycle 9, N5): the exact
+// phrase «قاعدة البيانات» (WITH the «ال» — «ترحيل قاعدة بياناتك»,
+// no «ال», stays) and a numbered schema migration («ترحيل 22←23» —
+// the digit is the schema version, dev vocabulary). Together they
+// catch the two Vibe v1.0.12 leaks, which carry no imperative verb.
+const DEV_MIGRATION_CONTEXT_PATTERNS: RegExp[] = [
+  /قاعدة البيانات/,
+  /ترحيل\s*\d/,
+];
+
+function hasDevInstructionMarker(normalized: string): boolean {
+  if (DEV_VERB_PATTERN.test(normalized)) return true;
+  if (DEV_SHORT_VERB_PATTERN.test(normalized)) return true;
+  if (DEV_CONTEXT_PATTERNS.some((re) => re.test(normalized))) return true;
+  // A migration file path: «migration» AND «.sql» in the same
+  // bullet/paragraph (Sibaq v1.5.15/v1.5.12 «supabase/migration-*.sql
+  // من SQL Editor»). Either word alone is not a marker.
+  if (/migration/i.test(normalized) && /\.sql/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
 
 export function isDevFacingText(text: string): boolean {
-  if (/ترحيل/i.test(text)) {
-    return DEV_MIGRATION_MARKERS.test(text);
+  const normalized = stripTashkeel(text);
+  if (!DEV_TOKEN_PATTERNS.some((re) => re.test(normalized))) {
+    return false;
   }
-  return DEV_TEXT_PATTERNS.some((re) => re.test(text));
+  if (hasDevInstructionMarker(normalized)) {
+    return true;
+  }
+  // «ترحيل»-only context: «ترحيل قاعدة البيانات 22←23» has no verb,
+  // but the exact phrase / the schema number mark it as dev-facing.
+  if (/ترحيل/i.test(normalized)) {
+    return DEV_MIGRATION_CONTEXT_PATTERNS.some((re) =>
+      re.test(normalized)
+    );
+  }
+  return false;
 }
 
 // Drop developer-facing blocks from parsed release notes, in both
@@ -96,8 +188,12 @@ export function filterDevBlocks(blocks: NoteBlock[]): NoteBlock[] {
   let inDevSection = false;
   for (const block of blocks) {
     if (block.kind === 'heading') {
+      // Cycle 9, D6/D8: the heading is tashkeel-normalized before
+      // matching («المطوّر» → «المطور»), so a vowelled heading still
+      // opens a dev section.
       inDevSection =
-        DEV_HEADING_PATTERN.test(block.text) || isDevFacingText(block.text);
+        DEV_HEADING_PATTERN.test(stripTashkeel(block.text)) ||
+        isDevFacingText(block.text);
       if (inDevSection) {
         continue;
       }
@@ -169,6 +265,14 @@ export function parseBlocks(body: string): NoteBlock[] {
   const lines = body.trim().split(/\r?\n/);
   const blocks: NoteBlock[] = [];
   let listItems: string[] = [];
+  // Cycle 9, D7: an indented continuation line directly after a bullet
+  // (no blank line between) belongs to that bullet — a dev instruction
+  // wrapped over two lines («- نفّذ» + «  ترحيلات قاعدة البيانات») used
+  // to parse as two harmless-looking blocks and leak past the filter.
+  // Track whether the previous raw line was a bullet/continuation, so
+  // a blank line (which flushes the list) breaks the join, and an
+  // indented SUB-BULLET («  - …») still parses as its own bullet.
+  let prevWasListLine = false;
 
   const flushList = () => {
     if (listItems.length === 0) return;
@@ -181,6 +285,7 @@ export function parseBlocks(body: string): NoteBlock[] {
 
     if (!line) {
       flushList();
+      prevWasListLine = false;
       continue;
     }
 
@@ -188,8 +293,25 @@ export function parseBlocks(body: string): NoteBlock[] {
     const numberedMatch = line.match(/^\d+[.)]\s+(.*)$/);
     if (bulletMatch || numberedMatch) {
       listItems.push((bulletMatch?.[1] || numberedMatch?.[1] || '').trim());
+      prevWasListLine = true;
       continue;
     }
+
+    // Indented continuation of the preceding bullet: join it (with a
+    // space) instead of starting a new paragraph. Only while a list is
+    // open and the previous line was a list line — never after a blank
+    // line, a heading, or a paragraph. A line that looks like a heading
+    // («  ## …») is not a continuation.
+    if (
+      prevWasListLine &&
+      listItems.length > 0 &&
+      /^[\t ]/.test(rawLine) &&
+      !/^#{1,4}\s/.test(line)
+    ) {
+      listItems[listItems.length - 1] += ` ${line}`;
+      continue;
+    }
+    prevWasListLine = false;
 
     flushList();
 
