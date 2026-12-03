@@ -204,7 +204,9 @@ interface AppContextSnapshot {
   // open-app facts — the client payload (src/services/chatContext.ts)
   // carries them; the server formats them into the table below. All
   // nullable: null means "this release/app has none", never a broken link.
+  // Cycle 8, (ح4) 335: the APK download count joins them the same way.
   apkSizeBytes: number | null;
+  apkDownloadCount: number | null;
   deltaUrl: string | null;
   deltaName: string | null;
   deltaSizeBytes: number | null;
@@ -277,6 +279,7 @@ export function formatAppsContextJson(
     let releaseAgo: string;
     let releaseApk: string;
     let releaseApkSize: string;
+    let releaseApkDownloads: number | string;
     let releaseDeltaUrl: string;
     let releaseDeltaSize: string;
     let releaseNotes: string;
@@ -287,6 +290,10 @@ export function formatAppsContextJson(
       releaseAgo = server.relative ?? '—';
       releaseApk = server.apkUrl ?? 'غير مرفق';
       releaseApkSize = formatSizeBytes(server.apkSizeBytes) ?? 'غير مرفق';
+      releaseApkDownloads =
+        server.apkDownloadCount != null
+          ? server.apkDownloadCount
+          : 'غير متوفر';
       releaseDeltaUrl = server.deltaUrl ?? 'غير مرفق';
       releaseDeltaSize =
         formatSizeBytes(server.deltaSizeBytes) ?? 'غير مرفق';
@@ -298,6 +305,7 @@ export function formatAppsContextJson(
       releaseAgo = '—';
       releaseApk = 'غير مرفق';
       releaseApkSize = 'غير مرفق';
+      releaseApkDownloads = 'غير متوفر';
       releaseDeltaUrl = 'غير مرفق';
       releaseDeltaSize = 'غير مرفق';
       releaseNotes = 'لا توجد ملاحظات تغيير مرفقة';
@@ -308,6 +316,8 @@ export function formatAppsContextJson(
       releaseAgo = '—';
       releaseApk = item.apkUrl ?? 'غير مرفق';
       releaseApkSize = formatSizeBytes(item.apkSizeBytes) ?? 'غير مرفق';
+      releaseApkDownloads =
+        item.apkDownloadCount != null ? item.apkDownloadCount : 'غير متوفر';
       releaseDeltaUrl = item.deltaUrl ?? 'غير مرفق';
       releaseDeltaSize =
         formatSizeBytes(item.deltaSizeBytes) ?? 'غير مرفق';
@@ -324,6 +334,7 @@ export function formatAppsContextJson(
       releaseAgo = '—';
       releaseApk = 'غير مرفق';
       releaseApkSize = 'غير مرفق';
+      releaseApkDownloads = 'غير متوفر';
       releaseDeltaUrl = 'غير مرفق';
       releaseDeltaSize = 'غير مرفق';
       releaseNotes = 'لا توجد ملاحظات تغيير مرفقة';
@@ -356,6 +367,8 @@ export function formatAppsContextJson(
       جديد: releaseIsNew,
       'رابط APK': releaseApk,
       'حجم APK': releaseApkSize,
+      // Cycle 8, (ح4) 335: GitHub download count for the APK asset.
+      'تنزيلات APK': releaseApkDownloads,
       'رابط التحديث التفاضلي': releaseDeltaUrl,
       'حجم التحديث التفاضلي': releaseDeltaSize,
       'نسخة ويب': webVersion,
@@ -748,6 +761,12 @@ export async function onRequestPost(context: any): Promise<Response> {
           Number.isFinite(c.apkSizeBytes) &&
           c.apkSizeBytes >= 0
             ? c.apkSizeBytes
+            : null,
+        apkDownloadCount:
+          typeof c.apkDownloadCount === 'number' &&
+          Number.isFinite(c.apkDownloadCount) &&
+          c.apkDownloadCount >= 0
+            ? c.apkDownloadCount
             : null,
         deltaUrl:
           typeof c.deltaUrl === 'string' &&
