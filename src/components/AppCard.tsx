@@ -35,6 +35,26 @@ export function AppCard({
   // not installed or its installed version predates the scheme.
   const showOpenApp =
     isAndroid() && hasApk && Boolean(app.androidPackage) && Boolean(app.androidScheme);
+  // Five-button rows (Android + APK + web button + "open" button: Sibaq
+  // only today) wrap to 3 lines at 360 with Share alone on row 3
+  // (RESEARCH-4 C3). Below 434px viewport the download button takes its
+  // own full-width row, leaving two balanced rows (web + open,
+  // details + share). Scoped this tightly on purpose: a blanket
+  // below-sm rule would REGRESS the 4-button cards (phone-agent,
+  // sadiq, market: 2 balanced rows today → 3 rows with Share orphaned)
+  // and the 5-button card itself just above the crossover, where the
+  // pre-fix layout is already 2 clean rows ([download, web] +
+  // [open, details, share]: at inner width ≥360px row 2 fits its
+  // 3rd button, 120 + 110 + 110 + 2×10 gaps = 360). Worse, the rule
+  // itself would CREATE an orphan at viewport 444–481: with download
+  // alone, the remaining 4 reflow as [web, open, details] + [share
+  // alone] whenever inner ≥370px (120 + 120 + 110 + 2×10 gaps).
+  // Inner width = viewport − 74 (32 main px-4 + 40 card p-5 + 2 card
+  // border, 1px each side — the border was missing from the old
+  // arithmetic), so the true crossover is viewport 434px (inner
+  // 360px) and the rule applies only below 434px.
+  const primaryFullRow =
+    showOpenApp && app.webUrl ? ' max-[434px]:basis-full' : '';
   const openAppUrl = showOpenApp
     ? buildOpenAppIntentUrl(
         app.androidScheme as string,
@@ -218,7 +238,7 @@ export function AppCard({
             href={release.apkUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className={`cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap${primaryFullRow}`}
           >
             {showOpenApp ? (
               <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
