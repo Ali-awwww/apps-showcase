@@ -65,17 +65,6 @@ export function WhatsNewPage({
             جميع التطبيقات التي لها إصدار منشور على GitHub، مرتبة من الأحدث إلى
             الأقدم.
           </p>
-          {APPS_CATALOG.filter((app) => app.webUrl && !app.androidPackage).map(
-            (app) => (
-              <p
-                key={app.repo}
-                className="text-xs sm:text-sm text-sky-300/85"
-              >
-                ملاحظة: «{app.name}» نسخة ويب تُفتح من المتصفح، وليست تطبيق
-                أندرويد — لذلك لا تظهر لها إصدارات APK في هذه الصفحة.
-              </p>
-            )
-          )}
           {latestAgeText && (
             <p className="text-xs sm:text-sm text-sky-300/85">{latestAgeText}</p>
           )}
@@ -174,7 +163,10 @@ export function WhatsNewPage({
                       {release.formattedDate && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{release.formattedDate}</span>
+                          {/* nowrap (cycle 7, backlog 296): the date used
+                              to wrap mid-date; the detail page was fixed
+                              in cycle 5, this one was missed. */}
+                          <span className="whitespace-nowrap">{release.formattedDate}</span>
                         </>
                       )}
                     </div>
