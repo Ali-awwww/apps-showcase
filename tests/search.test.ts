@@ -1,6 +1,10 @@
 // Cycle 7 — search covers version + changelog, with a result count
 // (backlog 261).
-import { formatSearchResultCount, matchesAppSearch } from '../src/lib/appSearch';
+import {
+  formatSearchResultCount,
+  matchesAppSearch,
+  rankAppSearch,
+} from '../src/lib/appSearch';
 import type { AppDefinition, ParsedReadme, ParsedRelease } from '../src/types/app';
 
 const APP: AppDefinition = {
@@ -64,6 +68,43 @@ describe('matchesAppSearch', () => {
     expect(matchesAppSearch(APP, README, RELEASE, '  ')).toBe(true);
     expect(matchesAppSearch(APP, README, null, 'سوق')).toBe(true);
     expect(matchesAppSearch(APP, README, null, '1.5.10')).toBe(false);
+  });
+});
+
+describe('rankAppSearch (cycle 9, (ح5) 406 — relevance first)', () => {
+  test('name matches rank 0, tag/body rank 1, description/category rank 2, no match −1', () => {
+    expect(rankAppSearch(APP, README, RELEASE, 'سوق')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'abu-jrin')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, '1.5.10')).toBe(1);
+    expect(rankAppSearch(APP, README, RELEASE, 'الخريطة')).toBe(1);
+    expect(rankAppSearch(APP, README, RELEASE, 'البائع')).toBe(2);
+    expect(rankAppSearch(APP, README, RELEASE, 'تسوق')).toBe(2);
+    expect(rankAppSearch(APP, README, RELEASE, 'كلمة غائبة')).toBe(-1);
+    expect(rankAppSearch(APP, README, RELEASE, '  ')).toBe(0);
+  });
+
+  test('a name match outranks a body match for the same query', () => {
+    // «سباق» in the name of Sibaq vs «سباق» in another app's body:
+    // the name match must sort first even if the body match is newer.
+    const sibaq: AppDefinition = {
+      repo: 'sibaq-al-maalumat',
+      name: 'سباق المعلومات',
+      category: 'إسلامي',
+      iconId: 'sibaq-al-maalumat',
+    };
+    const other: AppDefinition = {
+      repo: 'phone-agent',
+      name: 'تطبيق آخر',
+      category: 'أدوات',
+      iconId: 'phone-agent',
+    };
+    const otherRelease: ParsedRelease = {
+      ...RELEASE,
+      tagName: 'v1.0.0',
+      body: '- أضفنا وضع سباق جديد',
+    };
+    expect(rankAppSearch(sibaq, null, null, 'سباق')).toBe(0);
+    expect(rankAppSearch(other, null, otherRelease, 'سباق')).toBe(1);
   });
 });
 
