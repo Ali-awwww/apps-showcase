@@ -51,6 +51,23 @@ export function AppCard({
     onOpenDetails(app.repo);
   };
 
+  // Keyboard access: the whole card opens the details on click, so it
+  // must also open them from the keyboard (Enter/Space). Same guard as
+  // the click handler — a keypress on an inner link/button belongs to
+  // that control, not to the card. Space needs preventDefault so the
+  // page does not scroll when the card is activated.
+  const handleCardKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Enter' && e.key !== ' ') {
+      return;
+    }
+    const target = e.target as HTMLElement;
+    if (target.closest('a, button')) {
+      return;
+    }
+    e.preventDefault();
+    onOpenDetails(app.repo);
+  };
+
   const renderReleaseMeta = () => {
     if (status === 'loading') {
       return <span className="text-sky-300/80">جاري جلب الإصدار...</span>;
@@ -143,7 +160,11 @@ export function AppCard({
   return (
     <article
       onClick={handleCardClick}
-      className="cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden"
+      onKeyDown={handleCardKeyDown}
+      tabIndex={0}
+      role="link"
+      aria-label={`عرض تفاصيل ${app.name}`}
+      className="cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
     >
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
