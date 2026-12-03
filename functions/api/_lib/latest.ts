@@ -11,15 +11,46 @@
 
 export const GITHUB_OWNER = 'Ali-awwww';
 
-export const APPS: Array<{ repo: string; name: string; category: string }> = [
+export const APPS: Array<{
+  repo: string;
+  name: string;
+  category: string;
+  // Live web version / Android deep-link scheme, when the app has one.
+  // Server-side mirror of src/data/apps.ts (the Functions bundle cannot
+  // import src/ — keep the two in sync). Used for the assistant's context
+  // tables (cycle 6, backlog 290) and to normalise old KV cache entries.
+  webUrl?: string;
+  androidScheme?: string;
+}> = [
   { repo: 'muslim-assistant', name: 'مساعد المسلم', category: 'إسلامي' },
-  { repo: 'phone-agent', name: 'وكيل الهاتف', category: 'أدوات' },
-  { repo: 'abu-jrin-market', name: 'سوق قرية أبو جرين', category: 'تسوق' },
+  {
+    repo: 'phone-agent',
+    name: 'وكيل الهاتف',
+    category: 'أدوات',
+    androidScheme: 'phoneagent',
+  },
+  {
+    repo: 'abu-jrin-market',
+    name: 'سوق قرية أبو جرين',
+    category: 'تسوق',
+    webUrl: 'https://ali-awwww.github.io/abu-jrin-market/',
+  },
   { repo: '-Vibe-coding', name: 'فيب كودينغ', category: 'تطوير' },
   { repo: '-AW', name: 'AW', category: 'أدوات' },
   { repo: 'adhan-reminder', name: 'مذكر الأذان', category: 'إسلامي' },
-  { repo: 'sadiq-al-muslim', name: 'صديق المسلم', category: 'إسلامي' },
-  { repo: 'sibaq-al-maalumat', name: 'سباق المعلومات', category: 'إسلامي' },
+  {
+    repo: 'sadiq-al-muslim',
+    name: 'صديق المسلم',
+    category: 'إسلامي',
+    androidScheme: 'sadiqalmuslim',
+  },
+  {
+    repo: 'sibaq-al-maalumat',
+    name: 'سباق المعلومات',
+    category: 'إسلامي',
+    webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
+    androidScheme: 'sibaqalmaalumat',
+  },
   // Present in the live deployed /api/latest but missing from this checkout —
   // restored here so a rebuild from this tree cannot silently drop it.
   { repo: 'crash-diagnoser', name: 'مشخّص الكراش', category: 'أدوات' },
@@ -47,6 +78,11 @@ export interface LatestReleaseItem {
   deltaUrl: string | null;
   deltaName: string | null;
   deltaSizeBytes: number | null;
+  // Live web version / Android deep-link scheme, when the app has one
+  // (mirrored from src/data/apps.ts — see APPS above). Null when absent;
+  // never undefined (buildSnapshot normalises old KV cache entries).
+  webUrl: string | null;
+  androidScheme: string | null;
   htmlUrl: string | null;
   body: string | null;
   isNew: boolean;
@@ -101,6 +137,25 @@ function pluralForm(
   return `${n} ${many}`;
 }
 
+// Human-readable file size, mirroring formatFileSize in
+// src/services/github.ts (the server bundle cannot import src/ — keep the
+// two in sync). Used by the assistant's context tables (cycle 6, 289).
+export function formatSizeBytes(bytes: number | null): string | null {
+  if (!bytes || bytes <= 0) {
+    return null;
+  }
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) {
+    return `${gb.toFixed(1)} GB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  const kb = bytes / 1024;
+  return `${Math.max(1, Math.round(kb))} KB`;
+}
+
 // Arabic "ago" text, e.g. "منذ ساعتين" / "قبل دقيقتين".
 export function formatAgo(ms: number, prefix: 'منذ' | 'قبل'): string {
   if (ms < 45 * 1000) {
@@ -145,7 +200,13 @@ async function fetchOneRelease(
   repo: string,
   token: string
 ): Promise<LatestReleaseItem> {
-  const meta = APPS.find((a) => a.repo === repo) ?? {
+  const meta: {
+    repo: string;
+    name: string;
+    category: string;
+    webUrl?: string;
+    androidScheme?: string;
+  } = APPS.find((a) => a.repo === repo) ?? {
     repo,
     name: repo,
     category: '',
@@ -166,6 +227,8 @@ async function fetchOneRelease(
     deltaUrl: null,
     deltaName: null,
     deltaSizeBytes: null,
+    webUrl: meta.webUrl ?? null,
+    androidScheme: meta.androidScheme ?? null,
     htmlUrl: null,
     body: null,
     isNew: false,
@@ -248,14 +311,33 @@ function sortItems(items: LatestReleaseItem[]): LatestReleaseItem[] {
   });
 }
 
-function buildSnapshot(
+// Exported for tests (cycle 6). Normalises every item so the absent
+// value is exactly ONE thing — null — everywhere downstream (cycle 6,
+// QA-5 §6): old KV cache entries (key v1) predate the delta fields and
+// arrive with deltaUrl/deltaName/deltaSizeBytes undefined, and they also
+// predate webUrl/androidScheme; without this, the same "no delta" state
+// is null for live items but undefined for cached ones. The web/scheme
+// values are filled from the APPS mirror when the entry lacks them.
+export function buildSnapshot(
   items: LatestReleaseItem[],
   fetchedAtMs: number,
   source: LatestSnapshot['source'],
   githubAuthenticated: boolean,
   partialFailure: boolean
 ): LatestSnapshot {
-  const sorted = sortItems(items);
+  const metaByRepo = new Map(APPS.map((a) => [a.repo, a]));
+  const normalised = items.map((item) => {
+    const meta = metaByRepo.get(item.repo);
+    return {
+      ...item,
+      deltaUrl: item.deltaUrl ?? null,
+      deltaName: item.deltaName ?? null,
+      deltaSizeBytes: item.deltaSizeBytes ?? null,
+      webUrl: item.webUrl ?? meta?.webUrl ?? null,
+      androidScheme: item.androidScheme ?? meta?.androidScheme ?? null,
+    };
+  });
+  const sorted = sortItems(normalised);
   const ageSeconds = Math.max(0, Math.floor((Date.now() - fetchedAtMs) / 1000));
   const ageText =
     ageSeconds < 45
@@ -342,6 +424,8 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           deltaUrl: null,
           deltaName: null,
           deltaSizeBytes: null,
+          webUrl: APPS[idx].webUrl ?? null,
+          androidScheme: APPS[idx].androidScheme ?? null,
           htmlUrl: null,
           body: null,
           isNew: false,
@@ -442,6 +526,13 @@ export function buildLatestFactsBlock(snapshot: LatestSnapshot): string {
 }
 
 // Compact JSON table of the releases (structured data, not prose).
+// Cycle 6 (256/289/290): the delta file, both sizes and the web/open-app
+// facts — the assistant used to answer "لا أعرف" to "كم حجم التطبيق؟"
+// and knew nothing about delta links, web versions or opening an app
+// from the site, because this table (and the client context) never
+// carried them. A delta is a small patch from the previous version, not
+// a full APK (the instruction line in chat.ts says so); «غير مرفق» means
+// the release has no such file, never a broken link.
 export function buildLatestJsonTable(snapshot: LatestSnapshot): string {
   const rows = snapshot.items.map((item, idx) => ({
     الترتيب: idx + 1,
@@ -453,6 +544,12 @@ export function buildLatestJsonTable(snapshot: LatestSnapshot): string {
     منذ: item.relative ?? '—',
     جديد: item.isNew,
     'رابط APK': item.apkUrl ?? 'غير مرفق',
+    'حجم APK': formatSizeBytes(item.apkSizeBytes) ?? 'غير مرفق',
+    'رابط التحديث التفاضلي': item.deltaUrl ?? 'غير مرفق',
+    'حجم التحديث التفاضلي':
+      formatSizeBytes(item.deltaSizeBytes) ?? 'غير مرفق',
+    'نسخة ويب': item.webUrl ?? 'لا توجد',
+    'فتح من الموقع': item.androidScheme ? 'نعم (على أندرويد)' : 'لا',
   }));
   return JSON.stringify(rows);
 }
