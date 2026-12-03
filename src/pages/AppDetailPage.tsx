@@ -22,6 +22,7 @@ import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { formatFileSize } from '../services/github';
 import {
   fetchPreviousReleases,
+  formatReleaseCount,
   type PreviousReleasesResponse,
 } from '../services/releases';
 import type { ServerLatestApp } from '../services/latest';
@@ -55,6 +56,10 @@ export function AppDetailPage({
         releases: ServerLatestApp[];
         hasMore: boolean;
         limit: number;
+        // Cycle 9, (ح5) 398/408: the last page loaded (1-based) and the
+        // repo's exact total release count when known (null otherwise).
+        page: number;
+        totalReleases: number | null;
         loadingMore: boolean;
         moreFailed: boolean;
       }
@@ -172,6 +177,8 @@ export function AppDetailPage({
                 releases: result.releases,
                 hasMore: result.hasMore,
                 limit: result.limit,
+                page: result.page,
+                totalReleases: result.totalReleases,
                 loadingMore: false,
                 moreFailed: false,
               }
@@ -180,11 +187,14 @@ export function AppDetailPage({
     );
   };
 
-  // Cycle 8, (ح4) 329 «عرض المزيد»: the first page is 10 fetched / 9
-  // shown; when the server returned a full page (hasMore) there may be
-  // older releases beyond it. Reload with limit 30, keeping the list
-  // on screen while it loads; a failed reload keeps the list and shows
-  // an inline retry instead of dropping to the error state.
+  // Cycle 9, (ح5) 398 «عرض المزيد» — real pagination: each click
+  // fetches the NEXT page (10 at a time) and APPENDS it to the list
+  // already on screen, tracking the page number. The cycle-8 version
+  // re-fetched limit 30 and REPLACED the list, so for a repo with >
+  // 30 releases (Muslim Assistant) the button looped forever with
+  // hasMore=true and no older release ever appeared; the old jump to
+  // 30 is gone — the list now grows 10 at a time until hasMore is
+  // false and the button hides itself.
   const loadMorePreviousReleases = () => {
     if (
       prevState.status !== 'ready' ||
@@ -194,26 +204,36 @@ export function AppDetailPage({
       return;
     }
     setPrevState({ ...prevState, loadingMore: true, moreFailed: false });
-    void fetchPreviousReleases(app.repo, release?.tagName ?? null, 30).then(
-      (result: PreviousReleasesResponse | null) => {
-        setPrevState((prev) => {
-          if (prev.status !== 'ready') {
-            return prev;
-          }
-          if (result === null) {
-            return { ...prev, loadingMore: false, moreFailed: true };
-          }
-          return {
-            status: 'ready',
-            releases: result.releases,
-            hasMore: result.hasMore,
-            limit: result.limit,
-            loadingMore: false,
-            moreFailed: false,
-          };
-        });
-      }
-    );
+    const nextPage = prevState.page + 1;
+    void fetchPreviousReleases(
+      app.repo,
+      release?.tagName ?? null,
+      prevState.limit,
+      nextPage
+    ).then((result: PreviousReleasesResponse | null) => {
+      setPrevState((prev) => {
+        if (prev.status !== 'ready') {
+          return prev;
+        }
+        if (result === null) {
+          return { ...prev, loadingMore: false, moreFailed: true };
+        }
+        // Append, de-duplicated by tag (a re-fetch must never show
+        // the same release twice if the server page shifts).
+        const seen = new Set(prev.releases.map((r) => r.tag));
+        const appended = result.releases.filter((r) => !seen.has(r.tag));
+        return {
+          status: 'ready',
+          releases: [...prev.releases, ...appended],
+          hasMore: result.hasMore,
+          limit: result.limit,
+          page: result.page,
+          totalReleases: result.totalReleases,
+          loadingMore: false,
+          moreFailed: false,
+        };
+      });
+    });
   };
 
   return (
@@ -321,6 +341,23 @@ export function AppDetailPage({
                         )}
                       </span>
                     )}
+                    {/* Cycle 9, (ح5) 399: the latest release's GitHub
+                        download count, shown honestly as-is (live counts
+                        are 2–14 — small, never hidden or beautified).
+                        The CARD meta line does NOT carry it: measured
+                        with the real fonts, «· 14 تنزيل» grows the
+                        longest loaded meta from 308.0px to 363.3px
+                        @13px, past the 430px reserve threshold, so the
+                        card would jump again (see BUILD-9). */}
+                    {release.apkDownloadCount != null && (
+                      <span className="inline-flex items-center gap-x-2.5 whitespace-nowrap">
+                        <span aria-hidden="true">·</span>
+                        <span className="whitespace-nowrap" dir="ltr">
+                          {release.apkDownloadCount.toLocaleString('en-US')}{' '}
+                          تنزيل
+                        </span>
+                      </span>
+                    )}
                   </>
                 )}
               </div>
@@ -401,6 +438,14 @@ export function AppDetailPage({
             </p>
           )}
         </div>
+
+        {/* Cycle 9, (ح5) 409: trust line — the platform's competitive
+            edge users praise elsewhere (no ads, no tracking, open
+            source) is stated nowhere on the site today. One line, next
+            to the description where the install decision is made. */}
+        <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
+          مفتوح المصدر على GitHub — بلا إعلانات وبلا تتبّع.
+        </p>
 
         {hasAnyError && (
           <div
@@ -712,15 +757,13 @@ export function AppDetailPage({
                   <span className="text-xs sm:text-sm font-semibold text-sky-300">
                     {prevState.releases.length === 0
                       ? 'لا توجد'
-                      : `${prevState.releases.length} ${
-                          prevState.releases.length === 1
-                            ? 'إصدار'
-                            : prevState.releases.length === 2
-                              ? 'إصداران'
-                              : prevState.releases.length <= 10
-                                ? 'إصدارات'
-                                : 'إصداراً'
-                        }`}
+                      : formatReleaseCount(
+                          // Cycle 9, (ح5) 408: the TOTAL when GitHub's
+                          // Link header supplied it, else the loaded
+                          // count (the old behaviour).
+                          prevState.totalReleases ??
+                            prevState.releases.length
+                        )}
                   </span>
                 )}
                 <ChevronDown
@@ -764,13 +807,33 @@ export function AppDetailPage({
                   </p>
                 ) : (
                   <div className="space-y-3">
+                    {/* Cycle 9, (ح5) 408: how much of the history is
+                        actually on screen. When the total is known and
+                        more pages remain, say so («عُرض 10 من أصل 34») —
+                        the summary count above already shows the total.
+                        When the total is unknown, the loaded count in
+                        the summary + the «عرض المزيد» button below are
+                        the honest state (the cycle-8 fallback). */}
+                    {prevState.totalReleases != null &&
+                      prevState.releases.length <
+                        prevState.totalReleases && (
+                        <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
+                          عُرض{' '}
+                          {formatReleaseCount(prevState.releases.length)}{' '}
+                          من أصل{' '}
+                          {formatReleaseCount(prevState.totalReleases)}
+                        </p>
+                      )}
                     {/* Cycle 8, (ح4) 329 (Uptodown pattern): rolling back
                         to an older build can require removing the
                         current install first — warn before the visitor
-                        downloads, not after. */}
+                        downloads, not after. Cycle 9, (ح5) 409: the
+                        security half of the same warning — old builds
+                        may miss later security fixes. */}
                     <p className="text-xs sm:text-[13px] text-amber-200/90 leading-relaxed">
                       تنبيه: تثبيت نسخة أقدم قد يتطلب إزالة النسخة الحالية
                       أولاً — احفظ بياناتك قبل الرجوع إلى إصدار سابق.
+                      والنسخ القديمة قد تفتقد إصلاحات أمان لاحقة.
                     </p>
                     <ul className="space-y-3">
                       {prevState.releases.map((prev) => {
@@ -939,6 +1002,21 @@ export function AppDetailPage({
                         </p>
                       </div>
                     )}
+                    {/* Cycle 9, (ح5) 407 (Obtainium pattern): a per-app
+                        JSON feed the visitor can follow — the same
+                        endpoint this section reads. Always visible,
+                        not gated on hasMore: even a fully-loaded
+                        history is worth following. */}
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      <a
+                        href={`/api/releases?repo=${encodeURIComponent(app.repo)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sky-300 hover:text-white hover:underline font-semibold"
+                      >
+                        خلاصة إصدارات هذا التطبيق (JSON)
+                      </a>
+                    </p>
                   </div>
                 ))}
             </div>
