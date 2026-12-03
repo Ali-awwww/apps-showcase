@@ -4,6 +4,12 @@
 // any failure returns null and the caller shows a retry instead of an
 // empty section. The latest release is excluded: it already has its
 // own section above, and this list is the OLDER versions.
+//
+// Cycle 9, (ح5) 398: real pagination — `page` is 1-based (default 1)
+// and is passed to GitHub as `page=` alongside `per_page=limit`. The
+// cycle-8 client re-fetched limit 30 and REPLACED the list, so the
+// «عرض المزيد» button looped forever for repos with > 30 releases;
+// callers now APPEND each new page (see AppDetailPage).
 
 import type { ServerLatestApp } from './latest';
 
@@ -11,20 +17,45 @@ export interface PreviousReleasesResponse {
   releases: ServerLatestApp[];
   fetchError: boolean;
   // Cycle 8, (ح4) 329: true when the server returned a full page
-  // (releases.length === limit) — older releases may exist beyond it.
+  // (releases.length >= limit) — older releases may exist beyond it.
   hasMore: boolean;
   limit: number;
+  // Cycle 9, (ح5) 398/408: the page just fetched (echoed by the
+  // server), and the repo's exact total release count when GitHub's
+  // Link header supplied it — null when it could not be determined.
+  page: number;
+  totalReleases: number | null;
+}
+
+// Arabic plural for a release count: 1 «إصدار واحد», 2 «إصداران»,
+// 3–10 «N إصدارات», 11+ «N إصداراً». Used for the «عُرض N» / total
+// line above «إصدارات سابقة» (cycle 9, (ح5) 408).
+export function formatReleaseCount(count: number): string {
+  if (count <= 0) {
+    return 'لا توجد إصدارات';
+  }
+  if (count === 1) {
+    return 'إصدار واحد';
+  }
+  if (count === 2) {
+    return 'إصداران';
+  }
+  if (count <= 10) {
+    return `${count} إصدارات`;
+  }
+  return `${count} إصداراً`;
 }
 
 export async function fetchPreviousReleases(
   repo: string,
   currentTag: string | null,
   limit = 10,
+  page = 1,
   signal?: AbortSignal
 ): Promise<PreviousReleasesResponse | null> {
   try {
     const response = await fetch(
-      `/api/releases?repo=${encodeURIComponent(repo)}&limit=${encodeURIComponent(String(limit))}`,
+      `/api/releases?repo=${encodeURIComponent(repo)}&limit=${encodeURIComponent(String(limit))}&page=${encodeURIComponent(String(page))}`,
       {
         method: 'GET',
         headers: { Accept: 'application/json' },
@@ -39,6 +70,8 @@ export async function fetchPreviousReleases(
       fetchError?: unknown;
       hasMore?: unknown;
       limit?: unknown;
+      page?: unknown;
+      totalReleases?: unknown;
       releases?: unknown;
     };
     if (!data || data.ok !== true || !Array.isArray(data.releases)) {
@@ -55,6 +88,15 @@ export async function fetchPreviousReleases(
         typeof data.limit === 'number' && Number.isFinite(data.limit)
           ? data.limit
           : limit,
+      page:
+        typeof data.page === 'number' && Number.isFinite(data.page)
+          ? data.page
+          : page,
+      totalReleases:
+        typeof data.totalReleases === 'number' &&
+        Number.isFinite(data.totalReleases)
+          ? data.totalReleases
+          : null,
     };
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
