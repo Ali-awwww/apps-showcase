@@ -36,6 +36,11 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'سوق قرية أبو جرين',
     category: 'تسوق',
     iconId: 'abu-jrin-market',
+    // Live web version (verified 200, 2026-12-03): the repo deploys it via
+    // the "نشر الموقع على GitHub Pages" workflow (deploy-pages.yml).
+    webUrl: 'https://ali-awwww.github.io/abu-jrin-market/',
+    // Not a game: the button reads "افتح نسخة الويب", not "العب على الويب".
+    webLabel: 'افتح نسخة الويب',
     androidPackage: 'com.abujrin.market',
     // No androidScheme: the repo ships no AndroidManifest and its
     // capacitor.config.ts only sets server.androidScheme "https" (the
@@ -78,12 +83,20 @@ export const APPS_CATALOG: AppDefinition[] = [
     iconId: 'sadiq-al-muslim',
     androidPackage: 'com.sadiqalmuslim.app',
     androidScheme: 'sadiqalmuslim',
+    // No webUrl: the app is a Capacitor web build, but no public web
+    // deployment exists (https://ali-awwww.github.io/sadiq-al-muslim/
+    // is 404; the repo has Android-only workflows). Do not add one until
+    // a live deployment is verified.
   },
   {
     repo: 'sibaq-al-maalumat',
     name: 'سباق المعلومات',
     category: 'إسلامي',
     iconId: 'sibaq-al-maalumat',
+    // Live web version (verified 200, 2026-12-03): the README publishes
+    // this URL ("متوفرة كلعبة ويب تلعب من المتصفح") and the repo has a
+    // pages-build-deployment workflow.
+    webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
     androidPackage: 'com.sibaqalmaalumat.app',
     androidScheme: 'sibaqalmaalumat',
   },
@@ -102,4 +115,10 @@ export const APPS_CATALOG: AppDefinition[] = [
 
 export function getRepoGithubUrl(repo: string): string {
   return `${GITHUB_PROFILE_URL}/${repo}`;
+}
+
+/** Label of the web-version button: «العب على الويب» for games, or the
+ * app's own webLabel when its web version is not a game (the market). */
+export function getWebButtonLabel(app: AppDefinition): string {
+  return app.webLabel ?? 'العب على الويب';
 }
