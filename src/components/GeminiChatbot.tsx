@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ChevronDown,
   MessageSquareText,
   RotateCcw,
   RotateCw,
@@ -10,9 +11,11 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { APPS_CATALOG } from '../data/apps';
 import { buildAppsContextPayload } from '../services/chatContext';
 import {
+  clearServerSession,
   clearStoredMessages,
   loadOrCreateSessionId,
   loadStoredMessages,
+  rotateSessionId,
   saveStoredMessages,
   type ChatMessage,
 } from '../services/chatHistory';
@@ -56,6 +59,9 @@ function buildWelcomeMessage(): ChatMessage {
   return {
     id: 'welcome',
     role: 'assistant',
+    // ts: stamped at creation (cycle 7, QA M4a follow-up a) so the
+    // 24h transcript TTL can age this turn like any other.
+    ts: Date.now(),
     text:
       'أهلاً بك! أنا معاذ، المساعد الرسمي لمنصة عرض تطبيقات المطور أبو معاذ.\n' +
       `تضم المنصة ${APPS_CATALOG.length} تطبيقات: ${joinArabicList(names)}.\n` +
@@ -72,8 +78,137 @@ const QUICK_SUGGESTIONS = [
   'هل التطبيقات مجانية؟',
 ];
 
+// ---------------------------------------------------------------------------
+// Cycle 7, fix round 2 (backlog item 322): the open chat window covered a
+// whole app card at every width and the QR code on the detail page.
+// Geometry of the fix, kept as pure functions so tests can assert the exact
+// arithmetic (no visual check is possible here). These numbers MUST match
+// the Tailwind classes on the <section> below and on the floating button:
+//   open window:  left 12px, width min(viewport − 64px, 312px) below `sm`;
+//                 left 16px, width 312px at `sm` and up (was 420px,
+//                 then 340px in fix round 2 — 340px still covered a whole
+//                 card at 1024–1085, so fix round 3 caps it at 312px).
+//   folded:       the floating button — 48px circle below `sm`, ~150px
+//                 labelled pill at `sm` and up (the pre-existing FAB).
+//   home grid:    main max-w-7xl, padding 16/24/32px; 1 col < md, 2 cols
+//                 md–lg, 3 cols lg+; gap 20px < sm, 24px sm+.
+//   detail QR:    QrCodeBox is 180px wide, its white square 144px, offset
+//                 18px into the box; centred in the section below `md`,
+//                 at the far (left) end of the row at `md` and up.
+//                 (Box width: the label «امسح الرمز للتحميل مباشرة على
+//                 الهاتف» measures 173.4px unwrapped — HarfBuzz, IBM Plex
+//                 Sans Arabic 400 @12px, the body font — so it is capped
+//                 by max-w-[150px] and is the widest child: 150 + 2×14
+//                 padding + 2×1 border = 180. Offset = 1 + 14 + (150−144)/2
+//                 = 18. Fix round 2 modelled 174/15 — it used the 144px
+//                 square as the widest child and missed the label.)
+// Why minimise is the real fix for the QR: at 360px the QR square spans
+// x 108–252 while any usable chat window starts at x 12 — a window would
+// have to be < 96px wide to miss it; at 768px the QR spans x 74–218 and
+// the window starts at x 16, so it would have to be < 58px wide; at
+// 1280px the QR spans x 82–226, so it would have to be < 66px wide. No
+// usable open width avoids the QR, so the QR is made ONE TAP away instead
+// (fold → 48px button, QR fully clear), while narrowing guarantees the
+// open window never covers a WHOLE card at any width.
+// ---------------------------------------------------------------------------
+
+// Width of the open window at a viewport width (px). Capped at 312px:
+// at 1024 the leftmost 3-col card is [32, 336], so 16 + 312 = 328 leaves
+// an 8px strip — the binding width of the whole 320–1920 sweep.
+export function chatWindowOpenWidth(viewportWidth: number): number {
+  if (viewportWidth < 640) {
+    return Math.min(viewportWidth - 64, 312);
+  }
+  return 312;
+}
+
+// Width of the folded reopen control at a viewport width (px).
+export function chatWindowFoldedWidth(viewportWidth: number): number {
+  return viewportWidth < 640 ? 48 : 150;
+}
+
+// Left edge of the open window (px): `left-3` below `sm`, `sm:left-4`.
+export function chatWindowOpenLeft(viewportWidth: number): number {
+  return viewportWidth < 640 ? 12 : 16;
+}
+
+// Content width of the home page (main max-w-7xl minus its padding).
+export function homeContentWidth(viewportWidth: number): number {
+  const pad = viewportWidth < 640 ? 16 : viewportWidth < 1024 ? 24 : 32;
+  return Math.min(viewportWidth, 1280) - 2 * pad;
+}
+
+// Width of one home-grid card at a viewport width (px).
+export function homeCardWidth(viewportWidth: number): number {
+  const cols = viewportWidth < 768 ? 1 : viewportWidth < 1024 ? 2 : 3;
+  const gap = viewportWidth < 640 ? 20 : 24;
+  return (homeContentWidth(viewportWidth) - gap * (cols - 1)) / cols;
+}
+
+// Horizontal range [x0, x1] of the LEFTMOST home card (px from viewport
+// left). The leftmost column always starts at the main padding.
+export function leftmostHomeCardRange(viewportWidth: number): [number, number] {
+  const pad = viewportWidth < 640 ? 16 : viewportWidth < 1024 ? 24 : 32;
+  const w = homeCardWidth(viewportWidth);
+  return [pad, pad + w];
+}
+
+// Horizontal range [x0, x1] of the QR white square on the detail page.
+// The QR row is `flex flex-col md:flex-row … justify-between`
+// (AppDetailPage.tsx:346) in an RTL document, and the QR box is the
+// row's second child — so below `md` (768px) the box stretches full
+// width and the square is centred in the section, while at `md` and up
+// the box sits at the far (left) end: boxX = mainPad + sectionPad.
+// Box 180px, square offset 18px — see the geometry note above.
+export function detailQrRange(viewportWidth: number): [number, number] {
+  const mainPad = viewportWidth < 640 ? 16 : viewportWidth < 1024 ? 24 : 32;
+  const sectionPad = viewportWidth < 640 ? 24 : 32;
+  const innerWidth =
+    Math.min(viewportWidth, 1024) - 2 * mainPad - 2 * sectionPad;
+  const boxX =
+    viewportWidth < 768
+      ? mainPad + sectionPad + (innerWidth - 180) / 2
+      : mainPad + sectionPad;
+  return [boxX + 18, boxX + 18 + 144];
+}
+
+function rangeOverlap(a: [number, number], b: [number, number]): number {
+  return Math.max(0, Math.min(a[1], b[1]) - Math.max(a[0], b[0]));
+}
+
+// Does the OPEN window cover a whole home card at this width?
+export function chatWindowCoversWholeCard(viewportWidth: number): boolean {
+  const left = chatWindowOpenLeft(viewportWidth);
+  const win: [number, number] = [left, left + chatWindowOpenWidth(viewportWidth)];
+  const card = leftmostHomeCardRange(viewportWidth);
+  return rangeOverlap(win, card) >= card[1] - card[0] - 0.5;
+}
+
+// How many px of the QR white square the OPEN window covers (0–144).
+export function chatWindowQrOverlap(viewportWidth: number): number {
+  const left = chatWindowOpenLeft(viewportWidth);
+  const win: [number, number] = [left, left + chatWindowOpenWidth(viewportWidth)];
+  return rangeOverlap(win, detailQrRange(viewportWidth));
+}
+
+// How many px of the QR white square the FOLDED button covers
+// horizontally (0–144). Vertical separation is NOT modelled here: the
+// button sits at the viewport bottom and auto-hides on scroll down, so
+// it only meets the QR when the QR is scrolled into the bottom strip.
+export function foldedButtonQrOverlap(viewportWidth: number): number {
+  const btn: [number, number] = [16, 16 + chatWindowFoldedWidth(viewportWidth)];
+  return rangeOverlap(btn, detailQrRange(viewportWidth));
+}
+
 export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) {
   const [isOpen, setIsOpen] = useState(false);
+  // Cycle 7, fix round 2 (item 322): minimise/fold. A boolean only —
+  // folding hides the window body and shows the compact floating button
+  // again (one tap reopens). Folding touches NO other state: the
+  // transcript, session id, input and error are all kept, so folding is
+  // never «محادثة جديدة» and never clears a message. Not persisted:
+  // the window starts closed on every load anyway.
+  const [isMinimized, setIsMinimized] = useState(false);
   // Conversation history survives reload (cycle 6, backlog 279/297):
   // the displayed transcript is restored from localStorage, and the
   // session id is stable per browser instead of regenerated on every
@@ -94,8 +229,11 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   // Server-side chat session: the client sends only its new message plus
   // this id; the server alone builds the conversation history (stored in
   // KV), so a forged 'assistant' turn can never be injected from the
-  // browser. The message list above is display-only.
-  const [sessionId] = useState<string>(() =>
+  // browser. The message list above is display-only. The id is state,
+  // not a constant, because «محادثة جديدة» rotates it (cycle 7): the
+  // next message can then never see the old turns, even if the server
+  // delete below has not landed yet.
+  const [sessionId, setSessionId] = useState<string>(() =>
     loadOrCreateSessionId(safeLocalStorage())
   );
 
@@ -114,6 +252,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   // cards. The conversation history is kept, so reopening resumes it.
   useEffect(() => {
     setIsOpen(false);
+    setIsMinimized(false);
   }, [route]);
 
   // The floating button is position:fixed, so on narrow viewports (where a
@@ -129,7 +268,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       const y = window.scrollY;
       const lastY = lastScrollYRef.current;
       lastScrollYRef.current = y;
-      if (isOpen) {
+      if (isOpen && !isMinimized) {
         return;
       }
       // Hide only on a real downward scroll past the top of the page;
@@ -138,7 +277,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
-  }, [isOpen]);
+  }, [isOpen, isMinimized]);
 
   const appsContext = useMemo(
     () => buildAppsContextPayload(releases, readmes),
@@ -146,19 +285,19 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   );
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !isMinimized) {
       threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, isSending, errorMsg, isOpen]);
+  }, [messages, isSending, errorMsg, isOpen, isMinimized]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !isMinimized) {
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 80);
       return () => clearTimeout(timer);
     }
-  }, [isOpen]);
+  }, [isOpen, isMinimized]);
 
   const sendMessageToAssistant = async (textToSend: string) => {
     setIsSending(true);
@@ -192,6 +331,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       const assistantReply: ChatMessage = {
         id: `assistant-${Date.now()}`,
         role: 'assistant',
+        ts: Date.now(),
         text: data.reply,
       };
 
@@ -217,6 +357,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
+      ts: Date.now(),
       text: trimmed,
     };
 
@@ -239,12 +380,23 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
     void sendMessageToAssistant(failedMessageText);
   };
 
+  // «محادثة جديدة» (cycle 7): clears the LOCAL transcript AND the
+  // server-side KV session. Rotation first (the new id guarantees the
+  // next message starts a fresh server thread), then a best-effort
+  // delete of the old KV entry (see rotateSessionId /
+  // clearServerSession in chatHistory.ts). Fire-and-forget: the UI
+  // must not wait on the network to show a fresh conversation.
   const handleResetChat = () => {
     if (isSending) {
       return;
     }
+    const oldSessionId = sessionId;
+    setSessionId(rotateSessionId(safeLocalStorage()));
+    void clearServerSession(oldSessionId);
     clearStoredMessages(safeLocalStorage());
-    setMessages([WELCOME_MESSAGE]);
+    // Fresh welcome (not the module-level one): its ts is stamped now,
+    // so the 24h transcript TTL does not drop it on the next load.
+    setMessages([buildWelcomeMessage()]);
     setErrorMsg(null);
     setFailedMessageText(null);
     setInputValue('');
@@ -254,11 +406,20 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
 
   return (
     <>
-      {!isOpen && (
+      {(!isOpen || isMinimized) && (
         <button
           type="button"
-          onClick={() => setIsOpen(true)}
-          aria-label="افتح نافذة مساعد المنصة"
+          onClick={() => {
+            // Reopening from the folded state only unfolds — it never
+            // resets the conversation (see isMinimized above).
+            setIsOpen(true);
+            setIsMinimized(false);
+          }}
+          aria-label={
+            isMinimized
+              ? 'إعادة فتح نافذة المساعد'
+              : 'افتح نافذة مساعد المنصة'
+          }
           // Narrow screens: a 48px circular icon-only FAB — the labelled
           // pill (~150px wide) covered card text and the QR box edge while
           // scrolling. Wide screens keep the labelled pill (cards start
@@ -275,12 +436,23 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
         </button>
       )}
 
-      {isOpen && (
+      {isOpen && !isMinimized && (
         <section
           role="dialog"
           aria-label="معاذ — مساعد منصة عرض تطبيقات المطور أبو معاذ"
           dir="rtl"
-          className="fixed bottom-5 left-3 right-3 sm:right-auto sm:bottom-4 sm:left-4 z-50 sm:w-[420px] h-[min(82vh,620px)] flex flex-col rounded-2xl border border-sky-400/40 bg-[#050d20]/98 shadow-[0_12px_48px_-8px_rgba(0,180,255,0.4)] overflow-hidden backdrop-blur-md"
+          // Cycle 7, fix round 2 (item 322): below `sm` the window is
+          // `min(viewport − 64px, 312px)` wide, so a 36px strip of the
+          // card stays visible at 360 instead of the whole card being
+          // covered (was `left-3 right-3` = viewport − 24px); at `sm`
+          // and up it is 312px, not 420px. Fix round 3: the round-2 cap
+          // of 340px still covered a whole card at 1024–1085 (the 3-col
+          // card there is only 304px wide), so the cap is 312px — an 8px
+          // strip at 1024, the tightest width of the sweep. The QR stays
+          // covered while OPEN at every width (see the geometry note
+          // above — no usable width avoids it); folding is what frees
+          // it, one tap on the header chevron below.
+          className="fixed bottom-5 left-3 sm:bottom-4 sm:left-4 z-50 w-[calc(100vw-64px)] max-w-[312px] h-[min(82dvh,620px)] flex flex-col rounded-2xl border border-sky-400/40 bg-[#050d20]/98 shadow-[0_12px_48px_-8px_rgba(0,180,255,0.4)] overflow-hidden backdrop-blur-md"
         >
           <div
             className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
@@ -318,6 +490,23 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
                   <RotateCcw className="w-4 h-4" aria-hidden="true" />
                 </button>
               )}
+              {/* Minimise (item 322): folds the window to the floating
+                  button; the transcript and session are untouched —
+                  this is NOT «محادثة جديدة». The scroll-hide flag is
+                  cleared too, or the reopen button could come back
+                  hidden (it hides while scrolling down when closed). */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMinimized(true);
+                  setFabHidden(false);
+                }}
+                aria-label="تصغير نافذة المساعد"
+                title="تصغير"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#0d1f47] transition-colors"
+              >
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
@@ -420,8 +609,14 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
               the viewport edge and wrapped to two lines at 360, looking
               glued to the edge. Now 16px + 20px = 36px below sm; on
               desktop the window stays at sm:bottom-4 and only the footer
-              gains 4px (16px + 16px = 32px). */}
-          <div className="border-t border-sky-400/20 bg-[#060f24] px-3 pt-3 pb-4 space-y-2 shrink-0">
+              gains 4px (16px + 16px = 32px).
+              Cycle 7 (backlog 295): the window height is dvh now (the
+              mobile browser chrome no longer eats the thread), and on a
+              short landscape screen (below sm AND height ≤ 500px) the
+              footer paddings shrink (pt-3/pb-4/px-3 → pt-2/pb-2/px-2,
+              −8px): at 360px height the thread grows from ~120px to
+              ~128px after the ~65px header and ~102px footer. */}
+          <div className="border-t border-sky-400/20 bg-[#060f24] px-3 pt-3 pb-4 [@media(max-width:639px)_and_(max-height:500px)]:px-2 [@media(max-width:639px)_and_(max-height:500px)]:pt-2 [@media(max-width:639px)_and_(max-height:500px)]:pb-2 space-y-2 shrink-0">
             <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
               <label htmlFor="gemini-chat-input" className="sr-only">
                 اكتب سؤالك هنا
@@ -452,9 +647,13 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
                 — it fit by measurement, but with only ~36px of margin,
                 so any wider fallback font pushed it to two lines. The
                 new text measures ~189px, so the footer stays one line
-                at 360 with a comfortable margin. Same meaning. */}
+                at 360 with a comfortable margin. Same meaning.
+                Cycle 7 (backlog 299): «صفحة التطبيق» is back as a
+                verification source — the rephrased text measures
+                262.4px with the real font (@11px), still one line at
+                360 with ~50px of margin. */}
             <p className="text-[11px] text-slate-400 text-center leading-snug">
-              قد يخطئ المساعد أحياناً — تحقّق من GitHub
+              قد يخطئ المساعد أحياناً — تحقّق من GitHub أو صفحة التطبيق
             </p>
           </div>
         </section>
