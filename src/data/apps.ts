@@ -131,3 +131,16 @@ export function getAppRouteSlug(repo: string): string {
 export function getWebButtonLabel(app: AppDefinition): string {
   return app.webLabel ?? 'العب على الويب';
 }
+
+/** Short label of the web-version button, used ONLY in the card's button
+ * row (AppCard). Measured with the real font (IBM Plex Sans Arabic 600
+ * @14px, HarfBuzz-shaped): the full labels are 136.0px («العب على الويب»)
+ * and 142.1px («افتح نسخة الويب») as natural button widths, but the row
+ * grants the web button only 138px at 360 (two flex-1 buttons in a 286px
+ * inner row) and 130px at viewport 484–537 on Android (three flex-1
+ * buttons in a 410px inner row) — so the full text overflowed its
+ * background by up to ~12px (cycle 6, backlog 293 + the QA-5 "web-button
+ * zero margin at 360" note). The short label is 79.7px natural, so it
+ * fits every grant with 50px+ of margin. The detail page keeps the full
+ * labels — its buttons have room. */
+export const WEB_BUTTON_SHORT_LABEL = 'الويب';
