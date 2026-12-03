@@ -42,6 +42,10 @@ const QR_BOX_SOURCE = readFileSync(
   new URL('../src/components/QrCodeBox.tsx', import.meta.url),
   'utf8'
 );
+const HOME_SOURCE = readFileSync(
+  new URL('../src/pages/HomePage.tsx', import.meta.url),
+  'utf8'
+);
 
 describe('chatWindowOpenWidth (item 322b — narrowing)', () => {
   test('below sm it is viewport − 64px, capped at 312px', () => {
@@ -198,20 +202,24 @@ describe('QR code reachability (item 322 — detail page)', () => {
   });
 
   test('FOLDED pill at 768 and up overlaps the QR only horizontally', () => {
-    // The 150px pill spans x 16–166; the QR is x 74–218 at 768 (overlap
-    // 92px) and x 82–226 at 1024 and up (overlap 84px). Vertically the
-    // pill sits at the viewport bottom and auto-hides on scroll down,
-    // while the QR lives in the hero at the top — they meet only when
-    // the QR is scrolled into the bottom strip and the user scrolls
-    // up; scrolling down hides the pill and frees the QR entirely.
-    // (The pill constant is 150px; the real rendered pill is ~147.3px,
-    // so the real overlaps are ~89px at 768 and ~81px at 1024+.)
-    expect(chatWindowFoldedWidth(768)).toBe(150);
-    expect(foldedButtonQrOverlap(768)).toBe(92);
-    expect(chatWindowFoldedWidth(1024)).toBe(150);
-    expect(foldedButtonQrOverlap(1024)).toBe(84);
-    expect(chatWindowFoldedWidth(1280)).toBe(150);
-    expect(foldedButtonQrOverlap(1280)).toBe(84);
+    // Cycle 8, (ح4) 325 (QA-7 O1, RESEARCH-8 §ج): the pill is 157.0px,
+    // not 150px — the label «اسأل المساعد» is 87.0px @14px Cairo 700
+    // (font-display font-bold), so 40 + 10 + 20 + 87.0 = 157.0px. The
+    // pill spans x 16–173; the QR is x 74–218 at 768 (overlap 99px)
+    // and x 82–226 at 1024 and up (overlap 91px). The old test comment
+    // had this BACKWARDS («real pill ~147.3px, real overlaps ~89/81px»)
+    // because it measured the label in Plex 600 (77.3px) — the wrong
+    // font for this element. Vertically the pill sits at the viewport
+    // bottom and auto-hides on scroll down, while the QR lives in the
+    // hero at the top — they meet only when the QR is scrolled into the
+    // bottom strip and the user scrolls up; scrolling down hides the
+    // pill and frees the QR entirely.
+    expect(chatWindowFoldedWidth(768)).toBe(157);
+    expect(foldedButtonQrOverlap(768)).toBe(99);
+    expect(chatWindowFoldedWidth(1024)).toBe(157);
+    expect(foldedButtonQrOverlap(1024)).toBe(91);
+    expect(chatWindowFoldedWidth(1280)).toBe(157);
+    expect(foldedButtonQrOverlap(1280)).toBe(91);
   });
 });
 
@@ -248,6 +256,71 @@ describe('minimise toggle wiring (item 322a — fold, not new chat)', () => {
 
   test('navigation resets both open and minimised', () => {
     expect(SOURCE.includes('setIsOpen(false);\n    setIsMinimized(false);')).toBe(
+      true
+    );
+  });
+});
+
+describe('home grid source pin (item 327 — REVIEW-7 N1)', () => {
+  test('the main element carries max-w-7xl with the pinned padding', () => {
+    // homeContentWidth/homeCardWidth restate these classes as constants
+    // (GeminiChatbot.tsx: home grid note). Cycle 7 pinned the QR row and
+    // the QR box from source but NOT the grid — if the grid changed, the
+    // 320–1920 sweep stayed green on stale functions (B1's failure mode,
+    // one layer down). The main line must carry max-w-7xl and
+    // px-4 sm:px-6 lg:px-8 together.
+    const mains = HOME_SOURCE.split('\n').filter((l) =>
+      l.includes('max-w-7xl')
+    );
+    expect(mains.length).toBe(1);
+    expect(mains[0].includes('px-4 sm:px-6 lg:px-8')).toBe(true);
+  });
+
+  test('the grid line carries the pinned columns and gaps', () => {
+    const grids = HOME_SOURCE.split('\n').filter((l) =>
+      l.includes('grid-cols-1')
+    );
+    expect(grids.length).toBe(1);
+    expect(
+      grids[0].includes('grid-cols-1 md:grid-cols-2 lg:grid-cols-3')
+    ).toBe(true);
+    expect(grids[0].includes('gap-5 sm:gap-6')).toBe(true);
+  });
+
+  test('the geometry functions agree with the pinned grid classes', () => {
+    // Spot values derived from the classes above, not from the functions:
+    // at 1024 the content is 1024 − 2×32 = 960 and the 3-col card is
+    // (960 − 2×24) / 3 = 304; at 768 the content is 768 − 2×24 = 720
+    // and the 2-col card is (720 − 24) / 2 = 348.
+    expect(homeContentWidth(1024)).toBe(960);
+    expect(homeCardWidth(1024)).toBe(304);
+    expect(homeContentWidth(768)).toBe(720);
+    expect(homeCardWidth(768)).toBe(348);
+  });
+});
+
+describe('new-chat button + FAB reachability (cycle 8, items 323/324)', () => {
+  test('«محادثة جديدة» is always rendered, disabled while empty (323)', () => {
+    // The old code hid the button behind `{messages.length > 1 && (` —
+    // a visitor with only the welcome message could not find the action
+    // at all. It is now always rendered and disabled while there is
+    // nothing to clear (messages.length <= 1).
+    expect(SOURCE.includes('{messages.length > 1 && (')).toBe(false);
+    expect(
+      SOURCE.includes('disabled={isSending || messages.length <= 1}')
+    ).toBe(true);
+    expect(SOURCE.includes('aria-label="بدء محادثة جديدة"')).toBe(true);
+  });
+
+  test('the FAB comes back shortly after scrolling stops (324)', () => {
+    // The button used to stay hidden after any downward scroll until the
+    // user scrolled back UP — unreachable at the bottom of a long page.
+    // A timer now shows it again 400ms after scrolling stops, so it is
+    // clickable at any scroll position once the page is still.
+    expect(
+      SOURCE.includes('window.setTimeout(\n          () => setFabHidden(false),')
+    ).toBe(true);
+    expect(SOURCE.includes('clearTimeout(fabShowTimerRef.current)')).toBe(
       true
     );
   });
