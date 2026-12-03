@@ -6,8 +6,6 @@ import { Navbar } from './components/Navbar';
 import { APPS_CATALOG } from './data/apps';
 import { AppDetailPage } from './pages/AppDetailPage';
 import { HomePage } from './pages/HomePage';
-import { TutorialDetailPage } from './pages/TutorialDetailPage';
-import { TutorialsPage } from './pages/TutorialsPage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
 import {
   createInitialLoadingState,
@@ -31,7 +29,15 @@ function parseHashRoute(): string {
     return '/';
   }
   const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
-  return normalized.startsWith('/') ? normalized : `/${normalized}`;
+  const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
+  // Alias: #/whats-new is not a real route of its own — it renders the
+  // "ما الجديد" page (#/new). The hash itself is rewritten to #/new by
+  // the hashchange handler below so bookmarks and shared links land on
+  // the canonical route.
+  if (path === '/whats-new') {
+    return '/new';
+  }
+  return path;
 }
 
 export default function App() {
@@ -128,7 +134,26 @@ export default function App() {
   }, [loadAllData]);
 
   useEffect(() => {
+    // Canonicalise the #/whats-new alias on first load too.
+    if (
+      window.location.hash === '#/whats-new' ||
+      window.location.hash === '#whats-new'
+    ) {
+      window.location.hash = '#/new';
+    }
+  }, []);
+
+  useEffect(() => {
     const handleHashChange = () => {
+      if (
+        window.location.hash === '#/whats-new' ||
+        window.location.hash === '#whats-new'
+      ) {
+        // Redirect the alias to the canonical route; the hashchange
+        // this triggers re-renders with route '/new'.
+        window.location.hash = '#/new';
+        return;
+      }
       setRoute(parseHashRoute());
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
@@ -201,28 +226,20 @@ export default function App() {
       );
     }
 
-    if (route === '/tutorials') {
+    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
+      // The tutorials page was removed (cycle 2): its only entry was an
+      // irrelevant third-party VPN tutorial, and there is no real tutorial
+      // content for the showcase apps. A stale #/tutorials link lands on
+      // the home page instead of a dead route.
       return (
-        <TutorialsPage
-          onOpenTutorial={(id) => navigate(`/tutorials/${id}`)}
-          onBackHome={() => navigate('/')}
-        />
-      );
-    }
-
-    if (route.startsWith('/tutorials/')) {
-      const tutorialId = route.slice('/tutorials/'.length);
-      let decodedId = tutorialId;
-      try {
-        decodedId = decodeURIComponent(tutorialId);
-      } catch {
-        decodedId = tutorialId;
-      }
-
-      return (
-        <TutorialDetailPage
-          tutorialId={decodedId}
-          onBack={() => navigate('/tutorials')}
+        <HomePage
+          releases={releases}
+          readmes={readmes}
+          isAnyLoading={statusSummary.isAnyLoading}
+          hasAnyError={statusSummary.hasAnyError}
+          errorBannerMessage={statusSummary.errorBannerMessage}
+          onRetry={loadAllData}
+          onOpenDetails={openDetails}
         />
       );
     }
