@@ -1,6 +1,5 @@
 import { ExternalLink } from 'lucide-react';
 import { GITHUB_PROFILE_URL } from '../data/apps';
-import { VisitorCounter } from './VisitorCounter';
 
 interface NavbarProps {
   currentPath: string;
@@ -25,7 +24,11 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           >
             منصة أبو معاذ
           </a>
-          <VisitorCounter />
+          {/* No visitor counter: the old one (Cloudflare KV + one-time
+              tokens, once per browser session, max 5 tokens per IP/day)
+              could not count live visits reliably — 145 → 146 across a
+              whole QA session of many reloads — and a number that does
+              not move is worse than no number. Removed, not faked. */}
         </div>
 
         <nav
