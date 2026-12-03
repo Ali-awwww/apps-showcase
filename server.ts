@@ -4,29 +4,19 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { ALLOWED_REPOS } from './functions/api/_lib/latest';
+import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_FALLBACK_CHAIN = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-] as const;
+// Model chain + repo list: the shared constants (cycle 7, backlog 262).
+// This dev server used to carry its own copies — 6 models (vs 2 in
+// production) and only 6 repos (missing sadiq-al-muslim, sibaq and
+// crash-diagnoser) — so local behaviour could never match production.
+// Both now come from the same source as functions/api/chat.ts.
 const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
-
-const ALLOWED_REPOS = new Set([
-  'muslim-assistant',
-  'phone-agent',
-  'abu-jrin-market',
-  '-Vibe-coding',
-  '-AW',
-  'adhan-reminder',
-]);
 
 interface ClientChatMessage {
   role: 'user' | 'assistant';
@@ -138,13 +128,13 @@ function buildSystemInstruction(appsContext: AppContextSnapshot[]): string {
 4. الإجابة عن أسئلة الزوار حول آخر الإصدارات وتواريخها وملاحظات التغيير بالاعتماد حصرياً على البيانات الحية أدناه.
 
 القواعد الصارمة (يجب الالتزام بها حرفياً دون أي استثناء):
-- لا تُجِب إلا عن تطبيقات المطور أبو معاذ الستة المذكورة أدناه فقط، ولا تُجِب عن مواضيع عامة أو تطبيقات أو موضوعات خارج هذه المنصة. إذا سألك الزائر عن موضوع خارج تطبيقات المطور الستة، اعتذر بلطف ووضّح أن دورك يقتصر على مساعدة زوار منصة تطبيقات المطور أبو معاذ.
+- لا تُجِب إلا عن تطبيقات المطور أبو معاذ التسعة المذكورة أدناه فقط، ولا تُجِب عن مواضيع عامة أو تطبيقات أو موضوعات خارج هذه المنصة. إذا سألك الزائر عن موضوع خارج تطبيقات المطور التسعة، اعتذر بلطف ووضّح أن دورك يقتصر على مساعدة زوار منصة تطبيقات المطور أبو معاذ.
 - التزم التزاماً تاماً بالبيانات الحية المرفقة أدناه فقط. يُمنع منعاً باتاً اختراع أو تخمين أي مزايا إضافية، أو أوصاف، أو أرقام إصدارات، أو تواريخ، أو روابط، أو أسعار، أو أحجام ملفات، أو دعم العمل دون إنترنت، أو أذونات، أو لقطات شاشة، أو أي معلومة غير موجودة نصاً في البيانات أدناه.
 - إذا كان التطبيق بلا ملف README (مثال: «فيب كودينغ» -Vibe-coding) أو بلا إصدار منشور على GitHub، اذكر بوضوح أنه «قريباً» ولا تخترع له أي وصف أو مزايا أو رقم إصدار.
 - إذا كان أحد الأقسام في README (مثل المزايا أو التثبيت والاستخدام) «غير مذكور في README»، أخبر الزائر بذلك صراحة ولا تخترع له محتوى.
 - إذا سألك الزائر عن معلومة غير موجودة في البيانات المرفقة (مثل: هل التطبيقات مجانية أم مدفوعة؟ أو هل تعمل دون إنترنت؟ أو متى موعد صدور تطبيق حالته قريباً؟ أو تفاصيل تقنية غير مذكورة)، قل بصراحة: «لا أعرف، لا توجد معلومات عن ذلك في بيانات المنصة ومستودعات GitHub الحالية» واقترح عليه مراجعة صفحة التطبيق داخل المنصة أو زيارة مستودع التطبيق على GitHub.
 
-البيانات الحية الحالية للتطبيقات الستة (من ملفات README.md و GitHub Releases API):
+البيانات الحية الحالية للتطبيقات التسعة (من ملفات README.md و GitHub Releases API):
 ${liveDataBlock}`;
 }
 
