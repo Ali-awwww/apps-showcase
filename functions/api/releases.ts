@@ -6,7 +6,7 @@
 // at most one live GitHub call per repo per 5 minutes.
 //
 // Response: { ok, repo, source, fetchedAt, ageText, fetchError,
-//   limit, hasMore, releases: [...] } — each release in the same
+//   limit, page, totalReleases, hasMore, releases: [...] } — each release in the same
 //   LatestReleaseItem shape as /api/latest. Unknown repos are rejected
 //   (400): only the nine showcase apps are served. If GitHub cannot be
 //   reached at all it still answers 200 with an empty list and
@@ -16,13 +16,21 @@
 // Cycle 8, (ح4) 329: `?limit=` (1–30, default 10) — the list used to
 // be silently capped at 10 fetched / 9 shown, and the visitor saw 9
 // rows and assumed that was the whole history. `hasMore` is true when
-// GitHub returned a FULL page (items.length === limit): there may be
+// GitHub returned a FULL page (items.length >= limit): there may be
 // older releases beyond it — a pagination heuristic, not a count,
 // because the list endpoint reports no total. The client answers it
 // with an «عرض المزيد» control (limit 30) and a link to the full
 // releases page on GitHub.
+// Cycle 9, (ح5) 398: `?page=` (1-based, default 1) — real pagination.
+// The cycle-8 «عرض المزيد» re-fetched limit 30 and REPLACED the list,
+// so for a repo with > 30 releases (Muslim Assistant) the button looped
+// forever with hasMore=true and no older release ever appeared. The
+// client now appends page 2, 3… (see AppDetailPage). `totalReleases`
+// (cycle 9, (ح5) 408) is the exact count from GitHub's Link header,
+// or null when it could not be determined.
 export const RELEASES_DEFAULT_LIMIT = 10;
 export const RELEASES_MAX_LIMIT = 30;
+export const RELEASES_DEFAULT_PAGE = 1;
 
 import { ALLOWED_REPOS, getRepoReleases } from './_lib/latest';
 
@@ -61,7 +69,18 @@ export async function onRequestGet(context: any): Promise<Response> {
           Math.max(1, Math.floor(limitRaw))
         )
       : RELEASES_DEFAULT_LIMIT;
-    const result = await getRepoReleases(context?.env, repo, limit);
+    // Same missing/empty → default rule as `limit` above (Number('')
+    // is 0, not NaN): a missing/empty/garbage ?page= is page 1, and
+    // pages are 1-based — 0 or negative clamps to 1, never to 0.
+    const pageParam = url.searchParams.get('page');
+    const pageRaw =
+      pageParam === null || pageParam.trim() === ''
+        ? NaN
+        : Number(pageParam);
+    const page = Number.isFinite(pageRaw)
+      ? Math.max(1, Math.floor(pageRaw))
+      : RELEASES_DEFAULT_PAGE;
+    const result = await getRepoReleases(context?.env, repo, limit, page);
     return jsonResponse(
       {
         ok: true,
@@ -71,6 +90,8 @@ export async function onRequestGet(context: any): Promise<Response> {
         ageText: result.ageText,
         fetchError: result.fetchError,
         limit,
+        page,
+        totalReleases: result.totalReleases,
         // Full page returned — older releases may exist beyond it.
         hasMore: result.items.length >= limit,
         releases: result.items,
