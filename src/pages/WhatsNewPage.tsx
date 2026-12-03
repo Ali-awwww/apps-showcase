@@ -8,7 +8,7 @@ import {
 import { useMemo } from 'react';
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
 import { ReleaseNotes } from '../components/ReleaseNotes';
-import { APPS_CATALOG } from '../data/apps';
+import { APPS_CATALOG, getAppRouteSlug } from '../data/apps';
 import { AppDefinition, ParsedRelease, ReleasesMap } from '../types/app';
 
 interface WhatsNewPageProps {
@@ -145,7 +145,7 @@ export function WhatsNewPage({
                     <div className="flex items-center gap-2.5 flex-wrap">
                       <h2 className="font-display text-xl font-bold text-white">
                         <a
-                          href={`#/app/${encodeURIComponent(app.repo)}`}
+                          href={`#/app/${encodeURIComponent(getAppRouteSlug(app.repo))}`}
                           onClick={(e) => {
                             e.preventDefault();
                             onOpenDetails(app.repo);
