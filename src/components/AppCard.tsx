@@ -1,4 +1,5 @@
 import { ArrowLeft, Download, Play, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AppDefinition,
   RepoReadmeState,
@@ -142,6 +143,66 @@ export function AppCard({
   // cards with ≤ 3-line descriptions no longer move at all, longer ones
   // move by 1–3 lines instead of 2–5. Residual: a 2-line description
   // (Vibe at viewport ~480–639) sits in a 3-line box with one dead line.
+  //
+  // Cycle 7 (QA M4a follow-up b): descriptions longer than 3 lines are
+  // now clamped to 3 lines with an «عرض المزيد» toggle — the card
+  // settles at exactly the reserved height instead of growing by 1–3
+  // lines, and the full text is one tap away (or on the detail page,
+  // where it was never clamped). Whether the text actually overflows is
+  // measured on the real element (scrollHeight vs clientHeight, after
+  // fonts load and on resize), so the toggle only appears when there is
+  // genuinely more to show; expanding is a deliberate tap, never a
+  // surprise shift. The toggle appears together with the loaded text
+  // during the same load settle — the card's height after load is then
+  // stable across visits at a given width.
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [descOverflows, setDescOverflows] = useState(false);
+  const descRef = useRef<HTMLParagraphElement | null>(null);
+
+  const summaryForMeasure =
+    readmeState.status === 'ready' &&
+    readmeState.exists &&
+    readmeState.readme
+      ? readmeState.readme.shortDescription || readmeState.readme.description
+      : null;
+
+  useEffect(() => {
+    setDescExpanded(false);
+    setDescOverflows(false);
+  }, [summaryForMeasure]);
+
+  useEffect(() => {
+    if (!summaryForMeasure || descExpanded) {
+      return;
+    }
+    const measure = () => {
+      const el = descRef.current;
+      if (!el) {
+        return;
+      }
+      setDescOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    // Fonts change the wrap: re-measure once they arrive, or the toggle
+    // would be decided on fallback-font metrics.
+    const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
+    let cancelled = false;
+    fonts
+      ?.ready.then(() => {
+        if (!cancelled) {
+          measure();
+        }
+      })
+      .catch(() => {
+        // Ignore: the first measurement already ran.
+      });
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', measure);
+    };
+  }, [summaryForMeasure, descExpanded]);
+
   const renderCardDescription = () => {
     if (readmeState.status === 'loading') {
       return (
@@ -167,24 +228,41 @@ export function AppCard({
       );
     }
 
-    const summary =
-      readmeState.readme.shortDescription || readmeState.readme.description;
+    const summary = summaryForMeasure;
 
     if (!summary) {
-      return (
-        <p className="text-sm text-slate-400 leading-relaxed min-h-[3lh]">
-          غير مذكور في README
-        </p>
-      );
+      // Cycle 7 (backlog 298): no description line at all when there is
+      // no summary — printing «غير مذكور في README» as description text
+      // contradicted the hide-empty-sections rule the detail page
+      // follows. Cost, stated honestly: for a description-less app the
+      // card settles from the 3-line loading placeholder to no
+      // description line once on load (none of the nine apps is in
+      // this state today).
+      return null;
     }
 
     return (
-      <p
-        dir="auto"
-        className="text-sm sm:text-[15px] text-slate-300 leading-relaxed min-h-[3lh]"
-      >
-        {summary}
-      </p>
+      <div>
+        <p
+          ref={descRef}
+          dir="auto"
+          className={`text-sm sm:text-[15px] text-slate-300 leading-relaxed min-h-[3lh] ${
+            descExpanded ? '' : 'line-clamp-3'
+          }`}
+        >
+          {summary}
+        </p>
+        {descOverflows && (
+          <button
+            type="button"
+            onClick={() => setDescExpanded((v) => !v)}
+            aria-expanded={descExpanded}
+            className="mt-1 min-h-[32px] px-2 py-1 rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 text-xs font-semibold transition-colors"
+          >
+            {descExpanded ? 'عرض أقل' : 'عرض المزيد'}
+          </button>
+        )}
+      </div>
     );
   };
 
