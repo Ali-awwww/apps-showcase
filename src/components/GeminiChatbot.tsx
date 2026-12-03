@@ -427,5 +427,4 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       )}
     </>
   );
-  
-}
+  }
