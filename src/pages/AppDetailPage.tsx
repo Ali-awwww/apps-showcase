@@ -16,7 +16,7 @@ import { QrCodeBox } from '../components/QrCodeBox';
 import { ReleaseNotes } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
-import { APPS_CATALOG, getRepoGithubUrl } from '../data/apps';
+import { APPS_CATALOG, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { formatFileSize } from '../services/github';
 import { ReadmesMap, ReleasesMap } from '../types/app';
@@ -147,7 +147,7 @@ export function AppDetailPage({
                 )}
                 {status === 'not_found' && (
                   <span className="text-sky-300 font-semibold">
-                    {app.webUrl ? 'لعبة ويب' : 'قريباً'}
+                    {app.webUrl ? 'نسخة ويب' : 'قريباً'}
                   </span>
                 )}
                 {hasRelease && (
@@ -280,10 +280,29 @@ export function AppDetailPage({
                       <span>افتح التطبيق</span>
                     </a>
                   )}
+                  {/* An app with BOTH an APK and a live web version gets
+                      both buttons (see the card: the old code showed the
+                      web button only when there was no APK). */}
+                  {app.webUrl && (
+                    <a
+                      href={app.webUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto min-h-[54px] px-7 py-3.5 rounded-xl font-bold text-base text-sky-200 bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-3"
+                    >
+                      <Play className="w-5 h-5 shrink-0" aria-hidden="true" />
+                      <span>{getWebButtonLabel(app)}</span>
+                    </a>
+                  )}
                 </div>
                 {showOpenApp && openAppUrl && (
                   <p className="text-xs sm:text-sm text-slate-400">
                     يفتح التطبيق مباشرة إن كان مثبّتاً على هاتفك، وإلا ينقلك إلى تحميله. وزر «تحديث» ينزّل أحدث نسخة؛ ثبّتها فوق نسختك الحالية لتحديث التطبيق.
+                  </p>
+                )}
+                {app.webUrl && (
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    نسخة الويب — تُفتح مباشرة في المتصفح، بلا تحميل.
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-slate-400">
@@ -311,10 +330,10 @@ export function AppDetailPage({
                   className="cyber-btn-primary w-full sm:w-auto min-h-[54px] px-8 py-3.5 rounded-xl font-bold text-base inline-flex items-center justify-center gap-3"
                 >
                   <Play className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  <span>العب على الويب</span>
+                  <span>{getWebButtonLabel(app)}</span>
                 </a>
                 <p className="text-xs sm:text-sm text-slate-400">
-                  لعبة ويب — تُفتح مباشرة في المتصفح، بلا تحميل.
+                  نسخة ويب — تُفتح مباشرة في المتصفح، بلا تحميل.
                 </p>
               </div>
             ) : (
@@ -411,7 +430,7 @@ export function AppDetailPage({
           {status === 'not_found' && (
             <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
               {app.webUrl
-                ? 'لعبة ويب — تُحدَّث مباشرة على الموقع، بلا إصدارات APK.'
+                ? 'نسخة ويب — تُحدَّث مباشرة على الموقع، بلا إصدارات APK.'
                 : 'قريباً — لا يوجد إصدار منشور بعد في مستودع التطبيق على GitHub.'}
             </p>
           )}
