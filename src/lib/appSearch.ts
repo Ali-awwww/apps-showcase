@@ -13,23 +13,49 @@ export function matchesAppSearch(
   release: ParsedRelease | null,
   query: string
 ): boolean {
+  return rankAppSearch(app, readme, release, query) >= 0;
+}
+
+// Search relevance (cycle 9, (ح5) 406 — F-Droid 2017: «Could we sort
+// the apps in search first by relevance? Maybe show the ones that
+// have the keyword in their name first»): a name match used to be
+// buried among description matches, because the home page showed
+// matches in sort order only. Rank: 0 = name/repo, 1 = release tag or
+// changelog body, 2 = category or README description/features; -1 =
+// no match at all. An empty query ranks 0 (no ranking). The full
+// README body (rawMarkdown) is still never matched — it contains
+// words that would wrongly match unrelated apps (see HomePage).
+// HomePage sorts by rank first (stable), then by the chosen sort mode
+// within each rank, so «سباق» puts سباق المعلومات first.
+export function rankAppSearch(
+  app: AppDefinition,
+  readme: ParsedReadme | null,
+  release: ParsedRelease | null,
+  query: string
+): number {
   const q = query.trim().toLowerCase();
   if (!q) {
-    return true;
+    return 0;
+  }
+  if (
+    app.name.toLowerCase().includes(q) ||
+    app.repo.toLowerCase().includes(q)
+  ) {
+    return 0;
+  }
+  const releaseText = release
+    ? `${release.tagName || ''} ${release.body || ''}`.toLowerCase()
+    : '';
+  if (releaseText.includes(q)) {
+    return 1;
   }
   const readmeText = readme
     ? `${readme.description || ''} ${readme.features.join(' ')}`.toLowerCase()
     : '';
-  const releaseText = release
-    ? `${release.tagName || ''} ${release.body || ''}`.toLowerCase()
-    : '';
-  return (
-    app.name.toLowerCase().includes(q) ||
-    app.repo.toLowerCase().includes(q) ||
-    app.category.toLowerCase().includes(q) ||
-    readmeText.includes(q) ||
-    releaseText.includes(q)
-  );
+  if (readmeText.includes(q) || app.category.toLowerCase().includes(q)) {
+    return 2;
+  }
+  return -1;
 }
 
 // «N نتيجة» line, with correct Arabic plurals.
