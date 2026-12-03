@@ -19,14 +19,19 @@ interface ShareButtonProps {
   url: string;
   label?: string;
   size?: 'md' | 'lg';
+  // 'solid' (default): the bordered button. 'ghost': a borderless
+  // full-width text row — used on cards (cycle 6, backlog 292), where
+  // the solid button used to sit in the wrapping button row and orphan
+  // alone on its own line. Same share sheet/menu either way.
+  variant?: 'solid' | 'ghost';
   // Extra classes on the root wrapper (e.g. flex sizing when the button
   // sits in a wrapping button row). Defaults to shrink-0.
   className?: string;
 }
 
 const sizeClasses: Record<NonNullable<ShareButtonProps['size']>, string> = {
-  md: 'min-h-[48px] px-4 py-2.5 rounded-lg text-sm',
-  lg: 'min-h-[54px] px-7 py-3.5 rounded-xl text-base',
+  md: 'min-h-[48px] py-2.5 rounded-lg text-sm',
+  lg: 'min-h-[54px] py-3.5 rounded-xl text-base',
 };
 
 // «مشاركة» button in the Cyber Dark style. Tries the native share sheet
@@ -38,6 +43,7 @@ export function ShareButton({
   url,
   label = 'مشاركة',
   size = 'md',
+  variant = 'solid',
   className,
 }: ShareButtonProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -140,7 +146,11 @@ export function ShareButton({
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        className={`${sizeClasses[size]} font-semibold text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap w-full`}
+        className={
+          variant === 'ghost'
+            ? 'min-h-[44px] px-3 py-2 rounded-lg text-[13px] font-semibold text-sky-300/80 hover:text-white hover:bg-sky-400/5 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap w-full'
+            : `${sizeClasses[size]} ${size === 'lg' ? 'px-7' : 'px-4'} font-semibold text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap w-full`
+        }
       >
         <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>{label}</span>
