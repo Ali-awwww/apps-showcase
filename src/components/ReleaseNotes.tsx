@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 import { renderInlineMarkdown } from './MarkdownContent';
 
 interface ReleaseNotesProps {
@@ -6,10 +6,45 @@ interface ReleaseNotesProps {
   compact?: boolean;
 }
 
-type NoteBlock =
+export type NoteBlock =
   | { kind: 'heading'; text: string }
   | { kind: 'list'; items: string[] }
   | { kind: 'paragraph'; text: string };
+
+// Compact truncation (cycle 7, backlog 263): «ما الجديد» used to show
+// full changelogs. In compact mode only the first `limit` bullets
+// (across all lists) are shown, with a «عرض الكامل» toggle for the
+// rest. Headings and paragraphs pass through untouched — they are short
+// structural text in practice; a paragraph-heavy body is not truncated
+// (not observed in the nine apps' releases). Exported for tests.
+export const COMPACT_BULLET_LIMIT = 3;
+
+export function truncateCompactBlocks(
+  blocks: NoteBlock[],
+  limit: number = COMPACT_BULLET_LIMIT
+): { visible: NoteBlock[]; totalBullets: number; hiddenBullets: number } {
+  let totalBullets = 0;
+  let keptBullets = 0;
+  const visible: NoteBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== 'list') {
+      visible.push(block);
+      continue;
+    }
+    totalBullets += block.items.length;
+    const remaining = limit - keptBullets;
+    const kept = block.items.slice(0, Math.max(0, remaining));
+    keptBullets += kept.length;
+    if (kept.length > 0) {
+      visible.push({ kind: 'list', items: kept });
+    }
+  }
+  return {
+    visible,
+    totalBullets,
+    hiddenBullets: totalBullets - keptBullets,
+  };
+}
 
 function serializeBlock(block: NoteBlock): string {
   if (block.kind === 'list') {
@@ -112,6 +147,9 @@ function parseBlocks(body: string): NoteBlock[] {
 
 export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
   const trimmed = body.trim();
+  // Compact toggle (cycle 7, backlog 263): collapsed to the first 3
+  // bullets until the visitor asks for the full notes.
+  const [expanded, setExpanded] = useState(false);
 
   if (!trimmed) {
     return (
@@ -122,10 +160,14 @@ export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
   }
 
   const blocks = parseBlocks(trimmed);
+  const truncation = compact ? truncateCompactBlocks(blocks) : null;
+  const shownBlocks =
+    truncation && !expanded ? truncation.visible : blocks;
+  const hiddenBullets = truncation ? truncation.hiddenBullets : 0;
 
   return (
     <div className={compact ? 'space-y-2' : 'space-y-2.5'} dir="auto">
-      {blocks.map((block, index) => {
+      {shownBlocks.map((block, index) => {
         if (block.kind === 'list') {
           return (
             <ul
@@ -159,6 +201,16 @@ export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
           </p>
         );
       })}
+      {compact && hiddenBullets > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="min-h-[40px] px-3 py-1.5 rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 text-xs sm:text-[13px] font-semibold transition-colors"
+        >
+          {expanded ? 'عرض أقل' : `عرض الكامل (+${hiddenBullets})`}
+        </button>
+      )}
     </div>
   );
 }
