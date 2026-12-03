@@ -22,6 +22,19 @@ export function Footer() {
           <span className="font-mono-tabular">github.com/Ali-awwww</span>
           <ExternalLink className="w-4 h-4" aria-hidden="true" />
         </a>
+
+        {/* Cycle 9, (ح5) 404/407 (backlog 281): the general releases
+            feed — /api/latest is a ready JSON feed, but the footer
+            linked nowhere. Per-app feeds live on the detail pages. */}
+        <a
+          href="/api/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-sky-300 hover:text-white border border-sky-400/25 hover:border-[#00b4ff] rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>خلاصة الإصدارات (JSON)</span>
+          <ExternalLink className="w-4 h-4" aria-hidden="true" />
+        </a>
       </div>
     </footer>
   );
