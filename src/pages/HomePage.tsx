@@ -178,18 +178,21 @@ export function HomePage({
             {/* The count element is always rendered: while loading it
                 shows a same-width placeholder ("… إصدار متاح") instead
                 of being hidden, so the line never jumps when the data
-                arrives (layout shift). */}
-            {isAnyLoading ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span aria-live="polite">… إصدار متاح</span>
-              </>
-            ) : (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{`${releasedCount} إصدار متاح`}</span>
-              </>
-            )}
+                arrives (layout shift). The aria-live region is a STABLE
+                wrapper around both states (cycle 5, REVIEW-4 N1): it
+                used to sit on the placeholder span itself, which is
+                replaced when the data arrives — so the final count was
+                never announced and the placeholder itself could be
+                announced as noise. Now the placeholder is aria-hidden
+                and only the real count is announced. */}
+            <span aria-hidden="true">·</span>
+            <span aria-live="polite">
+              {isAnyLoading ? (
+                <span aria-hidden="true">… إصدار متاح</span>
+              ) : (
+                `${releasedCount} إصدار متاح`
+              )}
+            </span>
           </div>
 
           <h1 className="font-display text-2xl sm:text-4xl lg:text-[42px] font-extrabold text-white leading-tight [text-wrap:balance]">
