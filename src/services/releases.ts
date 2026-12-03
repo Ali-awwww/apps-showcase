@@ -10,16 +10,21 @@ import type { ServerLatestApp } from './latest';
 export interface PreviousReleasesResponse {
   releases: ServerLatestApp[];
   fetchError: boolean;
+  // Cycle 8, (ح4) 329: true when the server returned a full page
+  // (releases.length === limit) — older releases may exist beyond it.
+  hasMore: boolean;
+  limit: number;
 }
 
 export async function fetchPreviousReleases(
   repo: string,
   currentTag: string | null,
+  limit = 10,
   signal?: AbortSignal
 ): Promise<PreviousReleasesResponse | null> {
   try {
     const response = await fetch(
-      `/api/releases?repo=${encodeURIComponent(repo)}`,
+      `/api/releases?repo=${encodeURIComponent(repo)}&limit=${encodeURIComponent(String(limit))}`,
       {
         method: 'GET',
         headers: { Accept: 'application/json' },
@@ -32,6 +37,8 @@ export async function fetchPreviousReleases(
     const data = (await response.json()) as {
       ok?: unknown;
       fetchError?: unknown;
+      hasMore?: unknown;
+      limit?: unknown;
       releases?: unknown;
     };
     if (!data || data.ok !== true || !Array.isArray(data.releases)) {
@@ -43,6 +50,11 @@ export async function fetchPreviousReleases(
     return {
       releases,
       fetchError: data.fetchError === true,
+      hasMore: data.hasMore === true,
+      limit:
+        typeof data.limit === 'number' && Number.isFinite(data.limit)
+          ? data.limit
+          : limit,
     };
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
