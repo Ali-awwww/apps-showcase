@@ -14,7 +14,7 @@
     --text-secondary: #94a3b8;
     --font-display: "Cairo", "IBM Plex Sans Arabic", sans-serif;
     --font-body: "IBM Plex Sans Arabic", "Cairo", sans-serif;
-    --font-mono: "JetBrains Mono", monospace;
+    --font-mono: "JetBrains Mono", "IBM Plex Sans Arabic", "Cairo", monospace;
   }
 
   html {
