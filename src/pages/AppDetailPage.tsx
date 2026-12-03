@@ -80,6 +80,8 @@ export function AppDetailPage({
   const hasRelease = status === 'ready' && release !== null;
   const hasApk = hasRelease && Boolean(release.apkUrl);
   const apkSizeLabel = hasRelease ? formatFileSize(release.apkSizeBytes) : null;
+  const hasDelta = hasRelease && Boolean(release.deltaUrl);
+  const deltaSizeLabel = hasRelease ? formatFileSize(release.deltaSizeBytes) : null;
   const githubRepoUrl = getRepoGithubUrl(app.repo);
 
   // "Open the app" button: only on Android, only for apps shipped as Android
@@ -133,9 +135,20 @@ export function AppDetailPage({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 sm:gap-5">
             <AppGeometricIcon iconId={app.iconId} size="lg" />
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-3 flex-wrap">
-                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+            <div className="space-y-1.5 min-w-0 flex-1">
+              <div className="flex items-center gap-3 flex-wrap min-w-0">
+                {/* text-xl sm:text-2xl (was text-2xl sm:text-3xl) + truncate:
+                    at 30px «مشخّص الكراش» is ~240–250px against ~249px
+                    available at 1920 and ~200px at 360, so it wrapped to
+                    two lines; at 24px it is ~173–200px and fits on desktop,
+                    and truncate (+ full title) is the safety net at 360
+                    for the longest name («سوق قرية أبو جرين» ~218–250px),
+                    so the title ellipsises instead of wrapping or
+                    overflowing. No whitespace-nowrap on its own. */}
+                <h1
+                  title={app.name}
+                  className="font-display text-xl sm:text-2xl font-extrabold text-white truncate min-w-0"
+                >
                   {app.name}
                 </h1>
                 {hasRelease && release.isNew && (
@@ -304,6 +317,36 @@ export function AppDetailPage({
                     </a>
                   )}
                 </div>
+                {/* Differential update (xdelta) — shown ONLY when the
+                    release actually attaches a `.delta` file (deltaUrl
+                    present). It updates from the previous version only;
+                    it never replaces the full APK above. When the field
+                    is absent (no delta asset, or an old KV cache entry
+                    that predates it) nothing renders here — no dead link. */}
+                {hasDelta && release?.deltaUrl && (
+                  <div className="space-y-1">
+                    <a
+                      href={release.deltaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                    >
+                      <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        تحديث تفاضلي
+                        {deltaSizeLabel ? ` (${deltaSizeLabel})` : ''}
+                      </span>
+                      {release.deltaName && (
+                        <span className="font-mono-tabular font-normal text-slate-400" dir="ltr">
+                          {release.deltaName}
+                        </span>
+                      )}
+                    </a>
+                    <p className="text-xs sm:text-sm text-slate-400">
+                      ملف تحديث من الإصدار السابق فقط — يُثبَّت ويُطبَّق تلقائياً داخل التطبيق. إن لم يكن الإصدار السابق مثبّتاً لديك، حمّل APK الكامل أعلاه.
+                    </p>
+                  </div>
+                )}
                 {showOpenApp && openAppUrl && (
                   <p className="text-xs sm:text-sm text-slate-400">
                     يفتح التطبيق مباشرة إن كان مثبّتاً على هاتفك، وإلا ينقلك إلى تحميله. وزر «تحديث» ينزّل أحدث نسخة؛ ثبّتها فوق نسختك الحالية لتحديث التطبيق.
@@ -383,9 +426,12 @@ export function AppDetailPage({
 
       {/* Two-column grid only when both sections exist; with the features
           section hidden (empty), the changelog spans the full width
-          instead of leaving a blank column beside it. */}
+          instead of leaving a blank column beside it. items-start: the
+          grid's default stretch made the shorter of the two cards grow
+          to the taller one's height, leaving empty space — each card
+          now keeps its own height. */}
       <div
-        className={`grid grid-cols-1 gap-6 ${showFeaturesSection ? 'lg:grid-cols-2' : ''}`}
+        className={`grid grid-cols-1 items-start gap-6 ${showFeaturesSection ? 'lg:grid-cols-2' : ''}`}
       >
         {showFeaturesSection && (
         <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
@@ -452,7 +498,7 @@ export function AppDetailPage({
             </p>
           )}
 
-          {status === 'not_found' && (
+                    {status === 'not_found' && (
             <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
               {app.webUrl
                 ? 'نسخة ويب — تُحدَّث مباشرة على الموقع، بلا إصدارات APK.'
