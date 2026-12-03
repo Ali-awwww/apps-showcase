@@ -184,9 +184,24 @@ export function HomePage({
                 replaced when the data arrives — so the final count was
                 never announced and the placeholder itself could be
                 announced as noise. Now the placeholder is aria-hidden
-                and only the real count is announced. */}
+                and only the real count is announced.
+                Cycle 6 (R17 header-stats jump): the placeholder is NOT
+                exactly the same width as the final text — measured with
+                the real font (IBM Plex Sans Arabic 500, HarfBuzz-shaped):
+                "… إصدار متاح" is 62.4px vs "9 إصدار متاح" 59.4px at
+                12px, and 72.8px vs 69.3px at 14px — so the row narrowed
+                by ~3px when the data arrived. The min-width below pins
+                the span to the wider (placeholder) width in both states,
+                so the row is byte-identical in width before and after
+                load. The row itself fits on one line in both states at
+                360 (223.9px vs 280px of content, same in the Noto Naskh
+                fallback font), so this pin — not a wrap change — is the
+                whole fix. */}
             <span aria-hidden="true">·</span>
-            <span aria-live="polite">
+            <span
+              aria-live="polite"
+              className="inline-block min-w-[63px] sm:min-w-[73px]"
+            >
               {isAnyLoading ? (
                 <span aria-hidden="true">… إصدار متاح</span>
               ) : (
