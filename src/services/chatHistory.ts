@@ -14,18 +14,30 @@
 // injected). All storage access is guarded: private mode, disabled
 // storage or a corrupt entry just falls back to a fresh conversation.
 //
-// Honest limit: the server session still expires after 24h while the
-// local transcript can live longer — after expiry the model no longer
-// sees the old turns, though the visitor still sees them on screen.
+// Cycle 7 (QA M4a follow-up): the server session expires after 24h
+// (CHAT_SESSION_TTL_SECONDS in functions/api/chat.ts) while the local
+// transcript used to live forever — after expiry the model no longer saw
+// the old turns, though the visitor still saw them on screen. Each turn
+// now carries a timestamp (ts, epoch ms, stamped when the message is
+// created); loadStoredMessages drops turns older than 24h, so the two
+// TTLs agree. Turns saved before this change have no ts and are kept
+// once (they predate the feature by days at most); the next save stamps
+// them, so from then on they age normally.
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  // Epoch ms when the turn was created. Present on turns created after
+  // cycle 7; older stored turns have none (kept once — see the header).
+  ts?: number;
 }
 
 export const CHAT_SESSION_STORAGE_KEY = 'muadh-chat-session-v1';
 export const CHAT_HISTORY_STORAGE_KEY = 'muadh-chat-history-v1';
+// Same 24h as the server-side KV session (CHAT_SESSION_TTL_SECONDS in
+// functions/api/chat.ts) — the local transcript must not outlive it.
+export const CHAT_TRANSCRIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const SESSION_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 const MAX_STORED_MESSAGES = 20;
@@ -85,7 +97,11 @@ function isStoredMessage(value: unknown): value is ChatMessage {
 
 // The displayed transcript, or null when there is nothing valid stored
 // (first visit, cleared storage, corrupt JSON). Only well-formed turns
-// survive; anything else is dropped, never rendered.
+// survive; anything else is dropped, never rendered. Turns older than
+// the 24h transcript TTL are dropped too (cycle 7, QA M4a follow-up):
+// the server session is gone by then, so showing them would pretend the
+// model still remembers them. Turns without a timestamp predate the TTL
+// feature and are kept once (the next save stamps them).
 export function loadStoredMessages(storage: ChatStorage): ChatMessage[] | null {
   try {
     const raw = storage?.getItem(CHAT_HISTORY_STORAGE_KEY);
@@ -96,13 +112,21 @@ export function loadStoredMessages(storage: ChatStorage): ChatMessage[] | null {
     if (!Array.isArray(parsed) || parsed.length === 0) {
       return null;
     }
+    const now = Date.now();
     const messages = parsed
       .filter(isStoredMessage)
       .map((m) => ({
         id: m.id.slice(0, MAX_STORED_ID_CHARS),
         role: m.role,
         text: m.text.slice(0, MAX_STORED_TEXT_CHARS),
+        ...(typeof m.ts === 'number' && Number.isFinite(m.ts)
+          ? { ts: m.ts }
+          : {}),
       }))
+      .filter(
+        (m) =>
+          typeof m.ts !== 'number' || now - m.ts <= CHAT_TRANSCRIPT_TTL_MS
+      )
       .slice(-MAX_STORED_MESSAGES);
     return messages.length > 0 ? messages : null;
   } catch {
@@ -118,10 +142,14 @@ export function saveStoredMessages(
     return;
   }
   try {
+    const now = Date.now();
     const trimmed = messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
       id: m.id.slice(0, MAX_STORED_ID_CHARS),
       role: m.role,
       text: m.text.slice(0, MAX_STORED_TEXT_CHARS),
+      // Turns created before cycle 7 have no timestamp; stamp them now
+      // so they start ageing instead of living forever.
+      ts: typeof m.ts === 'number' && Number.isFinite(m.ts) ? m.ts : now,
     }));
     storage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
@@ -134,5 +162,41 @@ export function clearStoredMessages(storage: ChatStorage): void {
     storage?.removeItem(CHAT_HISTORY_STORAGE_KEY);
   } catch {
     // Ignore: the in-memory conversation is cleared by the caller anyway.
+  }
+}
+
+// "محادثة جديدة" (cycle 7): rotate to a fresh session id and delete the
+// old server-side KV session. Rotation alone guarantees the next message
+// can never see the old turns (the server has no session under the new
+// id); the delete is cleanup of the orphaned KV entry. Best-effort and
+// never throws: if the endpoint is unreachable the rotation still gives
+// the visitor a fresh conversation, and the old KV entry simply expires
+// on its own after 24h.
+export function rotateSessionId(storage: ChatStorage): string {
+  const id = freshSessionId();
+  try {
+    storage?.setItem(CHAT_SESSION_STORAGE_KEY, id);
+  } catch {
+    // Storage unavailable: the id is used for this visit only.
+  }
+  return id;
+}
+
+export async function clearServerSession(sessionId: string): Promise<boolean> {
+  try {
+    const response = await fetch('/api/chat-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    });
+    if (!response.ok) {
+      return false;
+    }
+    const data = (await response.json().catch(() => null)) as {
+      ok?: unknown;
+    } | null;
+    return data?.ok === true;
+  } catch {
+    return false;
   }
 }
