@@ -50,9 +50,35 @@ export function AppDetailPage({
   const [prevState, setPrevState] = useState<
     | { status: 'idle' }
     | { status: 'loading' }
-    | { status: 'ready'; releases: ServerLatestApp[] }
+    | {
+        status: 'ready';
+        releases: ServerLatestApp[];
+        hasMore: boolean;
+        limit: number;
+        loadingMore: boolean;
+        moreFailed: boolean;
+      }
     | { status: 'error' }
   >({ status: 'idle' });
+
+  // Cycle 8, (ح4) 336: which old-release rows are expanded to show
+  // their notes (collapsed by default — the row alone cannot say what
+  // changed in that version, and the visitor deciding on a rollback
+  // needs the notes before downloading).
+  const [expandedPrev, setExpandedPrev] = useState<ReadonlySet<string>>(
+    new Set()
+  );
+  const togglePrevExpanded = (key: string) => {
+    setExpandedPrev((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
 
   const app = APPS_CATALOG.find((item) => item.repo === repo);
 
@@ -141,8 +167,51 @@ export function AppDetailPage({
         setPrevState(
           result === null
             ? { status: 'error' }
-            : { status: 'ready', releases: result.releases }
+            : {
+                status: 'ready',
+                releases: result.releases,
+                hasMore: result.hasMore,
+                limit: result.limit,
+                loadingMore: false,
+                moreFailed: false,
+              }
         );
+      }
+    );
+  };
+
+  // Cycle 8, (ح4) 329 «عرض المزيد»: the first page is 10 fetched / 9
+  // shown; when the server returned a full page (hasMore) there may be
+  // older releases beyond it. Reload with limit 30, keeping the list
+  // on screen while it loads; a failed reload keeps the list and shows
+  // an inline retry instead of dropping to the error state.
+  const loadMorePreviousReleases = () => {
+    if (
+      prevState.status !== 'ready' ||
+      !prevState.hasMore ||
+      prevState.loadingMore
+    ) {
+      return;
+    }
+    setPrevState({ ...prevState, loadingMore: true, moreFailed: false });
+    void fetchPreviousReleases(app.repo, release?.tagName ?? null, 30).then(
+      (result: PreviousReleasesResponse | null) => {
+        setPrevState((prev) => {
+          if (prev.status !== 'ready') {
+            return prev;
+          }
+          if (result === null) {
+            return { ...prev, loadingMore: false, moreFailed: true };
+          }
+          return {
+            status: 'ready',
+            releases: result.releases,
+            hasMore: result.hasMore,
+            limit: result.limit,
+            loadingMore: false,
+            moreFailed: false,
+          };
+        });
       }
     );
   };
@@ -206,12 +275,25 @@ export function AppDetailPage({
                 )}
                 {hasRelease && (
                   <>
-                    <span
-                      className="font-mono-tabular text-sky-300 font-semibold"
-                      dir="ltr"
-                    >
-                      {release.tagName}
-                    </span>
+                    {release.htmlUrl ? (
+                      <a
+                        href={release.htmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="عرض هذا الإصدار على GitHub"
+                        className="font-mono-tabular text-sky-300 font-semibold hover:text-white hover:underline"
+                        dir="ltr"
+                      >
+                        {release.tagName}
+                      </a>
+                    ) : (
+                      <span
+                        className="font-mono-tabular text-sky-300 font-semibold"
+                        dir="ltr"
+                      >
+                        {release.tagName}
+                      </span>
+                    )}
                     {/* "جديد" badge (moved here from the title row in
                         cycle 5, QA-4 D1+D2): date + "·" + badge are ONE
                         unbreakable unit (single whitespace-nowrap span),
@@ -560,13 +642,26 @@ export function AppDetailPage({
             <h2 className="font-display text-lg sm:text-xl font-bold text-white">
               ملاحظات الإصدار الأخير
             </h2>
-            {hasRelease && (
-              <span
-                className="font-mono-tabular text-xs sm:text-sm text-sky-300 font-semibold"
+            {hasRelease && release.htmlUrl ? (
+              <a
+                href={release.htmlUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="عرض هذا الإصدار على GitHub"
+                className="font-mono-tabular text-xs sm:text-sm text-sky-300 font-semibold hover:text-white hover:underline"
                 dir="ltr"
               >
                 {release.tagName}
-              </span>
+              </a>
+            ) : (
+              hasRelease && (
+                <span
+                  className="font-mono-tabular text-xs sm:text-sm text-sky-300 font-semibold"
+                  dir="ltr"
+                >
+                  {release.tagName}
+                </span>
+              )
             )}
           </div>
 
@@ -668,72 +763,183 @@ export function AppDetailPage({
                     لهذا التطبيق حتى الآن.
                   </p>
                 ) : (
-                  <ul className="space-y-3">
-                    {prevState.releases.map((prev) => (
-                      <li
-                        key={prev.tag ?? prev.publishedAt ?? prev.repo}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-sky-400/15 bg-[#060f24]/70 px-4 py-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm min-w-0">
-                          <span
-                            className="font-mono-tabular text-sky-300 font-semibold"
-                            dir="ltr"
+                  <div className="space-y-3">
+                    {/* Cycle 8, (ح4) 329 (Uptodown pattern): rolling back
+                        to an older build can require removing the
+                        current install first — warn before the visitor
+                        downloads, not after. */}
+                    <p className="text-xs sm:text-[13px] text-amber-200/90 leading-relaxed">
+                      تنبيه: تثبيت نسخة أقدم قد يتطلب إزالة النسخة الحالية
+                      أولاً — احفظ بياناتك قبل الرجوع إلى إصدار سابق.
+                    </p>
+                    <ul className="space-y-3">
+                      {prevState.releases.map((prev) => {
+                        const rowKey =
+                          prev.tag ?? prev.publishedAt ?? prev.repo;
+                        const isExpanded = expandedPrev.has(rowKey);
+                        return (
+                          <li
+                            key={rowKey}
+                            className="rounded-xl border border-sky-400/15 bg-[#060f24]/70 px-4 py-3 space-y-3"
                           >
-                            {prev.tag}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm min-w-0">
+                                <span
+                                  className="font-mono-tabular text-sky-300 font-semibold"
+                                  dir="ltr"
+                                >
+                                  {prev.tag}
+                                </span>
+                                {prev.damascusDate && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-slate-300 whitespace-nowrap">
+                                      {prev.damascusDate}
+                                    </span>
+                                  </>
+                                )}
+                                {prev.apkSizeBytes ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className="font-mono-tabular text-slate-300"
+                                      dir="ltr"
+                                    >
+                                      {formatFileSize(prev.apkSizeBytes)}
+                                    </span>
+                                  </>
+                                ) : null}
+                                {/* Cycle 8, (ح4) 335: GitHub download
+                                    count for the APK asset — the
+                                    popularity signal, with no tracking. */}
+                                {prev.apkDownloadCount != null && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span
+                                      className="text-slate-300 whitespace-nowrap"
+                                      dir="ltr"
+                                    >
+                                      {prev.apkDownloadCount.toLocaleString(
+                                        'en-US'
+                                      )}{' '}
+                                      تنزيل
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {prev.body && prev.body.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      togglePrevExpanded(rowKey)
+                                    }
+                                    aria-expanded={isExpanded}
+                                    className="min-h-[40px] px-3 py-1.5 rounded-lg text-sky-300 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                                  >
+                                    <span>
+                                      {isExpanded
+                                        ? 'إخفاء الملاحظات'
+                                        : 'ملاحظات الإصدار'}
+                                    </span>
+                                    <ChevronDown
+                                      className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                                        isExpanded ? 'rotate-180' : ''
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                )}
+                                {prev.apkUrl && (
+                                  <a
+                                    href={prev.apkUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                                  >
+                                    <Download
+                                      className="w-3.5 h-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>تحميل APK</span>
+                                  </a>
+                                )}
+                                {prev.htmlUrl && (
+                                  <a
+                                    href={prev.htmlUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[40px] px-3 py-1.5 rounded-lg text-sky-300 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                                  >
+                                    <span>عرض على GitHub</span>
+                                    <ExternalLink
+                                      className="w-3.5 h-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                            {/* Cycle 8, (ح4) 336: expandable row notes —
+                                the notes come from the already-fetched
+                                list item (no extra request), filtered
+                                like every other ReleaseNotes (331), so
+                                a rollback decision can see what changed
+                                before downloading. */}
+                            {isExpanded && (
+                              <div className="pt-3 border-t border-sky-400/15">
+                                <ReleaseNotes body={prev.body ?? ''} />
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {/* Cycle 8, (ح4) 329: the list used to end silently
+                        at 9 older versions. When the server returned a
+                        full page, offer more (limit 30) plus the full
+                        history on GitHub (APKPure «see all historical
+                        versions» pattern). */}
+                    {prevState.hasMore && (
+                      <div className="pt-1 space-y-2">
+                        <button
+                          type="button"
+                          onClick={loadMorePreviousReleases}
+                          disabled={prevState.loadingMore}
+                          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                        >
+                          <span>
+                            {prevState.loadingMore
+                              ? 'جاري جلب المزيد...'
+                              : 'عرض المزيد'}
                           </span>
-                          {prev.damascusDate && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-slate-300 whitespace-nowrap">
-                                {prev.damascusDate}
-                              </span>
-                            </>
-                          )}
-                          {prev.apkSizeBytes ? (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                className="font-mono-tabular text-slate-300"
-                                dir="ltr"
-                              >
-                                {formatFileSize(prev.apkSizeBytes)}
-                              </span>
-                            </>
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {prev.apkUrl && (
-                            <a
-                              href={prev.apkUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                        </button>
+                        {prevState.moreFailed && (
+                          <p className="text-sm text-amber-200/90">
+                            تعذّر جلب المزيد من الإصدارات —{' '}
+                            <button
+                              type="button"
+                              onClick={loadMorePreviousReleases}
+                              className="font-bold underline hover:text-white"
                             >
-                              <Download
-                                className="w-3.5 h-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>تحميل APK</span>
-                            </a>
-                          )}
-                          {prev.htmlUrl && (
-                            <a
-                              href={prev.htmlUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[40px] px-3 py-1.5 rounded-lg text-sky-300 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                            >
-                              <span>عرض على GitHub</span>
-                              <ExternalLink
-                                className="w-3.5 h-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                            </a>
-                          )}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
+                              إعادة المحاولة
+                            </button>
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          قد توجد إصدارات أقدم من المعروضة —{' '}
+                          <a
+                            href={`${githubRepoUrl}/releases`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-sky-300 hover:text-white hover:underline font-semibold"
+                          >
+                            عرض كل الإصدارات على GitHub
+                          </a>
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 ))}
             </div>
           </details>
