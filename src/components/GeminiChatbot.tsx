@@ -419,8 +419,15 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
               </button>
             </form>
 
+            {/* Shortened in cycle 5 (RESEARCH-4 C5): the old text measured
+                ~276px with the real font (IBM Plex Sans Arabic @11px,
+                HarfBuzz-shaped) against 312px of footer content at 360
+                — it fit by measurement, but with only ~36px of margin,
+                so any wider fallback font pushed it to two lines. The
+                new text measures ~189px, so the footer stays one line
+                at 360 with a comfortable margin. Same meaning. */}
             <p className="text-[11px] text-slate-400 text-center leading-snug">
-              تنبيه: قد يخطئ المساعد أحياناً، تحقّق من صفحة التطبيق و GitHub
+              قد يخطئ المساعد أحياناً — تحقّق من GitHub
             </p>
           </div>
         </section>
