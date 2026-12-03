@@ -7,6 +7,7 @@ import {
   filterDevBlocks,
   isDevFacingText,
   parseBlocks,
+  stripTashkeel,
   truncateCompactBlocks,
   type NoteBlock,
 } from '../src/components/ReleaseNotes';
@@ -263,5 +264,195 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     expect(source.includes('filterDevBlocks(parseBlocks(trimmed))')).toBe(
       true
     );
+  });
+});
+
+describe('filterDevBlocks (cycle 9 — backlog 394/395/396/397, D2/D5/D6/D7/D8/N5)', () => {
+  test('live false positives restored (RESEARCH-9 §أ-2): user text with a bare token stays', () => {
+    // Exact live strings from the 158-release sweep (2026-12-03):
+    // the cycle-8 filter dropped all of these — 8 confirmed errors.
+    expect(
+      isDevFacingText(
+        'إصلاح حفظ تسجيل الدخول عبر Supabase والتعامل مع روابط وتوكنز الجلسة وتوجيه Capacitor.'
+      )
+    ).toBe(false); // Sibaq v1.5.2 — a login fix the user sees
+    expect(
+      isDevFacingText(
+        'أوضاع أونلاين عبر Supabase Realtime: مطابقة عشوائية، غرف أصدقاء برابط/رمز، تحدٍّ يومي، بطولات.'
+      )
+    ).toBe(false); // Sibaq v1.0–v1.4.1 (6×) — the online modes themselves
+    expect(
+      isDevFacingText(
+        'سباق 10 أسئلة ضد الكمبيوتر (15 ثانية لكل سؤال)، مع قدرات خاصة (تخطّي، تجميد الخصم، مضاعفة النقاط) وسؤال فاصل عند التعادل، وأوضاع أونلاين عبر Supabase Realtime، وتقدّم وألقاب وإنجازات ولوحة صدارة، وزر «شارك النتيجة» كصورة'
+      )
+    ).toBe(false); // Sibaq v1.4 — the long variant of the same bullet
+    expect(
+      isDevFacingText(
+        'إزالة Supabase نهائياً من التطبيق: المصادقة عبر Firebase Auth (بريد وكلمة مرور + Google + استعادة كلمة المرور + تأكيد البريد)، والبيانات عبر Cloud Firestore.'
+      )
+    ).toBe(false); // Vibe v1.0.3 — the login method itself changed
+    // Borderline (RESEARCH-9 §أ-2, BUILD-9 decision): MA v1.3.7+322 is
+    // the release's own summary paragraph, not an instruction — the
+    // filter cannot tell a summary from an instruction, and deleting a
+    // release's summary is worse than showing technical wording. Kept.
+    expect(
+      isDevFacingText(
+        'إصلاح العيوب التقنية في قبس (المراحل 1–3): أمان Supabase، بناء وهوية «مساعد المسلم»، وتجريد Gemini تمهيداً للنقل من Firebase'
+      )
+    ).toBe(false);
+  });
+
+  test('live dev instructions still drop (RESEARCH-9 §أ-2 — the 5 correct drops)', () => {
+    expect(
+      isDevFacingText(
+        'ملاحظة: قبل النشر نفّذ ترحيلات قاعدة البيانات الأربعة supabase/migration-v1515-async-claim-expiry.sql و supabase/migration-v1515-async-bump.sql من SQL Editor (بالترتيب، وبعد ترحيلات الإصدارات السابقة إن لم تكن قد طُبِّقت بعد)'
+      )
+    ).toBe(true); // Sibaq v1.5.15
+    expect(
+      isDevFacingText(
+        'ملاحظة: قبل النشر نفّذ ترحيل قاعدة البيانات supabase/migration-v1512-async-matches.sql من SQL Editor (أعمدة المهلة والإجابات + قيد الجولة الواحدة + سياسات RLS).'
+      )
+    ).toBe(true); // Sibaq v1.5.12
+    expect(
+      isDevFacingText(
+        'v1.0.9: ship unpublished main fixes + remove deprecated AI SDK + harden secrets/migration by @Ali-awwww in https://github.com/Ali-awwww/-Vibe-coding/pull/5'
+      )
+    ).toBe(true); // Vibe v1.0.9 — generated «What's Changed» PR line
+    expect(
+      isDevFacingText(
+        'v1.5.4 — إصلاح سطر مفتاح Supabase المشوّه ونقل VITE_* إلى أسرار GitHub'
+      )
+    ).toBe(true); // Market v1.5.4 — key/secrets fix
+    expect(
+      isDevFacingText('feat: unify Muslim Assistant design and harden Supabase')
+    ).toBe(true); // MA v1.3.7+313 — raw commit message
+  });
+
+  test('live latest leaks now drop (RESEARCH-9 §أ-1 — Sibaq 17/16 + Vibe 12)', () => {
+    expect(
+      isDevFacingText(
+        'ملاحظة: قبل النشر طُبِّقت ترحيلات قاعدة البيانات الخاصة بهذا الإصدار (حد إنشاء الغرف، حارس مدة النتائج، ونظام Elo).'
+      )
+    ).toBe(true); // Sibaq v1.5.17 — passive «طُبِّقت» (D8)
+    expect(
+      isDevFacingText(
+        'ملاحظة: قبل النشر طُبِّق ترحيل قاعدة البيانات الخاص بهذا الإصدار (حارس المطالبة يشمل الآن أسئلة المباراة المحفوظة).'
+      )
+    ).toBe(true); // Sibaq v1.5.16 — passive «طُبِّق» (D8)
+    expect(
+      isDevFacingText(
+        'ترحيل قاعدة البيانات 22←23: عمود جديد `firstAidStepsTried` في سجل الأعطال لحفظ خطوات الإسعافات المجرّبة.'
+      )
+    ).toBe(true); // Vibe v1.0.12 — bare «ترحيل قاعدة البيانات» (N5)
+    expect(
+      isDevFacingText(
+        'اختبارات جديدة لترحيل 22←23 ولحارس `Bearer` في GitHub ولتعديل مفتاح المزود (المستودع + ViewModel) ولفحص التحديث الصادق.'
+      )
+    ).toBe(true); // Vibe v1.0.12 — numbered schema migration (N5)
+  });
+
+  test('D8: tashkeel is stripped before matching, on both sides', () => {
+    expect(stripTashkeel('طُبِّقت')).toBe('طبقت');
+    expect(stripTashkeel('نَفِّذْ')).toBe('نفذ');
+    expect(stripTashkeel('تَرْحِيل')).toBe('ترحيل');
+    // Fully-vowelled dev instruction drops; fully-vowelled user
+    // promise stays — the old literal patterns missed both.
+    expect(isDevFacingText('نَفِّذْ تَرْحِيل قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('تَرْحِيل يحفظ مكتبتك')).toBe(false);
+    // Existing expectations use «نفّذ» WITH shadda — normalization
+    // must handle both sides, not just the vowelled input.
+    expect(isDevFacingText('نفّذ ترحيلات قاعدة البيانات')).toBe(true);
+  });
+
+  test('N5: widened markers catch «قم» / «رحِّل» / «انقل» — with boundaries', () => {
+    expect(isDevFacingText('قم بترحيل قاعدة البيانات قبل النشر')).toBe(true);
+    expect(isDevFacingText('رحِّل قاعدة البيانات إلى الإصدار الجديد')).toBe(true);
+    expect(isDevFacingText('انقل ترحيلات قاعدة البيانات قبل النشر')).toBe(true);
+    // Boundaries: «ترحيل بياناتك القديمة يتم تلقائياً» stays (no
+    // marker), and «ترحيل قاعدة بياناتك» stays — the phrase needs
+    // the «ال» («قاعدة البيانات», not «قاعدة بياناتك»).
+    expect(
+      isDevFacingText('ترحيل بياناتك القديمة إلى الإصدار الجديد يتم تلقائياً')
+    ).toBe(false);
+    expect(isDevFacingText('ترحيل قاعدة بياناتك يتم تلقائياً')).toBe(false);
+    expect(isDevFacingText('حدّثنا قاعدة البيانات')).toBe(false);
+    expect(isDevFacingText('إصلاح في قاعدة البيانات')).toBe(false);
+  });
+
+  test('D2/D5: bare migration/supabase/.sql/sql tokens no longer drop user text', () => {
+    expect(
+      isDevFacingText('أضفنا شرحاً مبسطاً عن قواعد البيانات ولغة SQL للمبتدئين')
+    ).toBe(false);
+    expect(isDevFacingText('شرح عن SQL للمبتدئين')).toBe(false);
+    expect(isDevFacingText('تعلّم أساسيات migration في هذا الدرس')).toBe(false);
+    expect(isDevFacingText('نقلنا بياناتك عبر supabase بأمان')).toBe(false);
+    expect(isDevFacingText('ملف الإعدادات database.sql جاهز')).toBe(false);
+    expect(isDevFacingText('افتح ملف config.sql لتعديل الإعدادات')).toBe(false);
+    // …but the same tokens WITH a marker still drop.
+    expect(isDevFacingText('ترحيل migration-v2.sql')).toBe(true);
+    expect(isDevFacingText('supabase/migration-v1515-async.sql')).toBe(true);
+    expect(isDevFacingText('run the migration from SQL Editor')).toBe(true);
+    expect(isDevFacingText('شغّل migration-v1515.sql من SQL Editor')).toBe(true);
+  });
+
+  test('D6: a «المطوّر» heading without the «لِـ» prefix drops its section', () => {
+    const withHeading = (heading: string): NoteBlock[] => [
+      { kind: 'heading', text: 'ما الجديد' },
+      { kind: 'list', items: ['ميزة جديدة للمستخدم'] },
+      { kind: 'heading', text: heading },
+      { kind: 'paragraph', text: 'خطوة نشر بلا أي كلمة مفتاحية.' },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ];
+    const kept = [
+      { kind: 'heading', text: 'ما الجديد' },
+      { kind: 'list', items: ['ميزة جديدة للمستخدم'] },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ];
+    expect(filterDevBlocks(withHeading('ملاحظات المطوّر'))).toEqual(kept);
+    expect(filterDevBlocks(withHeading('دليل المطور'))).toEqual(kept);
+    expect(filterDevBlocks(withHeading('ملاحظات المطوّرين'))).toEqual(kept);
+    // …but a user heading that merely mentions a developer stays.
+    const userHeading = withHeading('مطوّر التطبيق يرحب بكم');
+    expect(JSON.stringify(filterDevBlocks(userHeading))).toContain(
+      'خطوة نشر بلا أي كلمة مفتاحية.'
+    );
+    expect(
+      JSON.stringify(
+        filterDevBlocks(withHeading('تطوير التطبيق مستمر'))
+      )
+    ).toContain('خطوة نشر بلا أي كلمة مفتاحية.');
+  });
+
+  test('D7: an indented continuation joins its bullet, then the filter sees the whole instruction', () => {
+    expect(parseBlocks('- نفّذ\n  ترحيلات قاعدة البيانات')).toEqual([
+      { kind: 'list', items: ['نفّذ ترحيلات قاعدة البيانات'] },
+    ]);
+    expect(
+      filterDevBlocks(parseBlocks('- نفّذ\n  ترحيلات قاعدة البيانات'))
+    ).toEqual([]);
+    // A user continuation stays as ONE kept item, not two blocks.
+    expect(parseBlocks('- أصلحنا الخطأ\n  في الشاشة الرئيسية')).toEqual([
+      { kind: 'list', items: ['أصلحنا الخطأ في الشاشة الرئيسية'] },
+    ]);
+    expect(
+      filterDevBlocks(parseBlocks('- أصلحنا الخطأ\n  في الشاشة الرئيسية'))
+    ).toEqual([
+      { kind: 'list', items: ['أصلحنا الخطأ في الشاشة الرئيسية'] },
+    ]);
+    // A blank line breaks the join; a sub-bullet stays its own bullet.
+    expect(
+      parseBlocks('- نفّذ\n\n  ترحيلات قاعدة البيانات')
+    ).toEqual([
+      { kind: 'list', items: ['نفّذ'] },
+      { kind: 'paragraph', text: 'ترحيلات قاعدة البيانات' },
+    ]);
+    expect(parseBlocks('- ميزة أولى\n  - نقطة فرعية\n- ميزة ثانية')).toEqual([
+      {
+        kind: 'list',
+        items: ['ميزة أولى', 'نقطة فرعية', 'ميزة ثانية'],
+      },
+    ]);
   });
 });
