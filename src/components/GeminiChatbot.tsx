@@ -88,8 +88,15 @@ const QUICK_SUGGESTIONS = [
 //                 left 16px, width 312px at `sm` and up (was 420px,
 //                 then 340px in fix round 2 — 340px still covered a whole
 //                 card at 1024–1085, so fix round 3 caps it at 312px).
-//   folded:       the floating button — 48px circle below `sm`, ~150px
+//   folded:       the floating button — 48px circle below `sm`, ~157px
 //                 labelled pill at `sm` and up (the pre-existing FAB).
+//                 (Cycle 8, (ح4) 325: the pill is 157.0px, not ~150px —
+//                 the label «اسأل المساعد» measures 87.0px @14px Cairo
+//                 700 (font-display font-bold), so 40px px-5 padding +
+//                 10px gap + 20px icon + 87.0px label = 157.0px.
+//                 HarfBuzz, repo fonts, RESEARCH-8 §ج + QA-7 O1. The
+//                 old 150px constant UNDERSTATED the real QR overlap by
+//                 ~7px: 99px at 768–1023 and 91px at 1024+, not 92/84.)
 //   home grid:    main max-w-7xl, padding 16/24/32px; 1 col < md, 2 cols
 //                 md–lg, 3 cols lg+; gap 20px < sm, 24px sm+.
 //   detail QR:    QrCodeBox is 180px wide, its white square 144px, offset
@@ -123,8 +130,10 @@ export function chatWindowOpenWidth(viewportWidth: number): number {
 }
 
 // Width of the folded reopen control at a viewport width (px).
+// Cycle 8, (ح4) 325: 157 above `sm` (measured 157.0px — see the
+// geometry note above), not the old 150 estimate.
 export function chatWindowFoldedWidth(viewportWidth: number): number {
-  return viewportWidth < 640 ? 48 : 150;
+  return viewportWidth < 640 ? 48 : 157;
 }
 
 // Left edge of the open window (px): `left-3` below `sm`, `sm:left-4`.
@@ -262,6 +271,15 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   // it must never cover what the visitor is reading.
   const [fabHidden, setFabHidden] = useState(false);
   const lastScrollYRef = useRef(0);
+  // Cycle 8, (ح4) 324: the button used to stay hidden after any downward
+  // scroll until the user scrolled back UP — at the bottom of a long page
+  // (e.g. the detail page) it was unreachable, not just hidden. The timer
+  // below shows it again shortly after scrolling STOPS, so it is clickable
+  // at any scroll position once the page is still. Trade-off, stated
+  // honestly: 400ms after a downward scroll stops, the button reappears
+  // over content the visitor may be reading — clickability was judged
+  // worth that; it still hides while scrolling is actually in motion.
+  const fabShowTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -273,10 +291,27 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       }
       // Hide only on a real downward scroll past the top of the page;
       // any upward scroll (or reaching the top) shows it again.
-      setFabHidden(y > lastY && y > 80);
+      const hiding = y > lastY && y > 80;
+      setFabHidden(hiding);
+      if (fabShowTimerRef.current !== null) {
+        window.clearTimeout(fabShowTimerRef.current);
+        fabShowTimerRef.current = null;
+      }
+      if (hiding) {
+        fabShowTimerRef.current = window.setTimeout(
+          () => setFabHidden(false),
+          400
+        );
+      }
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (fabShowTimerRef.current !== null) {
+        window.clearTimeout(fabShowTimerRef.current);
+        fabShowTimerRef.current = null;
+      }
+    };
   }, [isOpen, isMinimized]);
 
   const appsContext = useMemo(
@@ -421,7 +456,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
               : 'افتح نافذة مساعد المنصة'
           }
           // Narrow screens: a 48px circular icon-only FAB — the labelled
-          // pill (~150px wide) covered card text and the QR box edge while
+          // pill (~157px wide) covered card text and the QR box edge while
           // scrolling. Wide screens keep the labelled pill (cards start
           // well right of it there, so it covers nothing). Slides away
           // while scrolling down, returns on scroll up.
@@ -478,18 +513,27 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {messages.length > 1 && (
-                <button
-                  type="button"
-                  onClick={handleResetChat}
-                  disabled={isSending}
-                  aria-label="بدء محادثة جديدة"
-                  title="محادثة جديدة"
-                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#0d1f47] transition-colors disabled:opacity-50"
-                >
-                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                </button>
-              )}
+              {/* Cycle 8, (ح4) 323: «محادثة جديدة» is ALWAYS rendered now,
+                  disabled while the transcript is still just the welcome
+                  (messages.length <= 1). It used to be hidden until the
+                  second message, so a visitor who wanted a fresh start
+                  could not find it — a hidden control is not a control.
+                  Disabled, not hidden: the visitor can see the action
+                  exists and why it is unavailable (title). */}
+              <button
+                type="button"
+                onClick={handleResetChat}
+                disabled={isSending || messages.length <= 1}
+                aria-label="بدء محادثة جديدة"
+                title={
+                  messages.length <= 1
+                    ? 'لا توجد محادثة بعد لمسحها'
+                    : 'محادثة جديدة'
+                }
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#0d1f47] transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              </button>
               {/* Minimise (item 322): folds the window to the floating
                   button; the transcript and session are untouched —
                   this is NOT «محادثة جديدة». The scroll-hide flag is
@@ -651,7 +695,16 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
                 Cycle 7 (backlog 299): «صفحة التطبيق» is back as a
                 verification source — the rephrased text measures
                 262.4px with the real font (@11px), still one line at
-                360 with ~50px of margin. */}
+                360. Cycle 8, (ح4) 326 (REVIEW-7 N3): the margin is
+                NOT ~50px — the «312px of footer content» in the line
+                above was the old max-w cap, not the width at 360.
+                The window at viewport 360 is min(360−64, 312) = 296px
+                wide, so footer content is 296 − 2 (border) − 24
+                (px-3) = 270px and the real margin is 270 − 262.4 =
+                ~7.6px. The text still fits on one line with the real
+                font, but the fit is now tight: a wider fallback font
+                would wrap it to two lines (cosmetic — the footer grows
+                and the thread shrinks). */}
             <p className="text-[11px] text-slate-400 text-center leading-snug">
               قد يخطئ المساعد أحياناً — تحقّق من GitHub أو صفحة التطبيق
             </p>
