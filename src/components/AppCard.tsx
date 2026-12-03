@@ -4,6 +4,7 @@ import {
   RepoReadmeState,
   RepoReleaseState,
 } from '../types/app';
+import { getWebButtonLabel } from '../data/apps';
 import { AppGeometricIcon } from './AppGeometricIcon';
 import { ShareButton } from './ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
@@ -57,9 +58,9 @@ export function AppCard({
       return <span className="text-amber-300">تعذر جلب الإصدار</span>;
     }
     if (status === 'not_found' || !release) {
-      // Web-only apps/games have no GitHub release by design.
+      // A web version with no GitHub release yet (no APK to download).
       if (app.webUrl) {
-        return <span className="text-sky-300 font-semibold">لعبة ويب</span>;
+        return <span className="text-sky-300 font-semibold">نسخة ويب</span>;
       }
       return <span className="text-sky-300 font-semibold">قريباً</span>;
     }
@@ -190,7 +191,7 @@ export function AppCard({
             className="cyber-btn-primary flex-1 min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>العب على الويب</span>
+            <span>{getWebButtonLabel(app)}</span>
           </a>
         ) : (
           <button
@@ -201,6 +202,22 @@ export function AppCard({
           >
             <span>{status === 'loading' ? 'جاري التحقق...' : 'قريباً'}</span>
           </button>
+        )}
+
+        {/* An app with BOTH an APK and a live web version gets both
+            buttons: the download above and this play button. (The old
+            code showed the web button only when there was no APK, so
+            Sibaq — which has both — showed no play button at all.) */}
+        {hasApk && app.webUrl && (
+          <a
+            href={app.webUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{getWebButtonLabel(app)}</span>
+          </a>
         )}
 
         {showOpenApp && openAppUrl && (
