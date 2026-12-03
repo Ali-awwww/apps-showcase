@@ -19,6 +19,9 @@ interface ShareButtonProps {
   url: string;
   label?: string;
   size?: 'md' | 'lg';
+  // Extra classes on the root wrapper (e.g. flex sizing when the button
+  // sits in a wrapping button row). Defaults to shrink-0.
+  className?: string;
 }
 
 const sizeClasses: Record<NonNullable<ShareButtonProps['size']>, string> = {
@@ -35,6 +38,7 @@ export function ShareButton({
   url,
   label = 'مشاركة',
   size = 'md',
+  className,
 }: ShareButtonProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -128,7 +132,7 @@ export function ShareButton({
   };
 
   return (
-    <div ref={rootRef} className="shrink-0">
+    <div ref={rootRef} className={className ?? 'shrink-0'}>
       <button
         ref={buttonRef}
         type="button"
@@ -136,7 +140,7 @@ export function ShareButton({
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        className={`${sizeClasses[size]} font-semibold text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap w-full sm:w-auto`}
+        className={`${sizeClasses[size]} font-semibold text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap w-full`}
       >
         <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>{label}</span>
