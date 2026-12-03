@@ -435,7 +435,7 @@ export function AppDetailPage({
                 >
                   {status === 'loading' ? 'جاري التحقق...' : 'قريباً'}
                 </button>
-                <p className="text-sm text-slate-400">
+                <p className="text-xs sm:text-sm text-slate-400">
                   {status === 'loading'
                     ? 'جاري فحص أحدث إصدار من مستودع GitHub...'
                     : hasRelease && !release?.apkUrl
