@@ -348,7 +348,7 @@ export function AppDetailPage({
                       href={release.deltaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
                     >
                       <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>
