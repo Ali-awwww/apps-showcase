@@ -1,4 +1,4 @@
-// GET /api/readmes — README.md of each of the 8 apps, fetched server-side
+// GET /api/readmes — README.md of each of the 9 apps, fetched server-side
 // (authenticated GitHub token + 5-minute KV cache) so the browser no longer
 // spends up to 16+ unauthenticated GitHub API calls per visit.
 // Response: { ok, source, apps: [{ repo, status, markdown, htmlUrl }] }
