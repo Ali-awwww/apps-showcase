@@ -111,7 +111,9 @@ describe('getRepoReleases', () => {
     const first = await getRepoReleases(env, 'abu-jrin-market', 10);
     expect(first.source).toBe('live');
     expect(fetchCalls).toBe(1);
-    expect(store.has('releases:abu-jrin-market:v1:limit-10')).toBe(true);
+    expect(store.has('releases:abu-jrin-market:v1:limit-10:page-1')).toBe(
+      true
+    );
     const second = await getRepoReleases(env, 'abu-jrin-market', 10);
     expect(second.source).toBe('cache');
     expect(fetchCalls).toBe(1);
@@ -244,8 +246,10 @@ describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
     // Same store for both calls so the key difference is visible.
     const kv = fakeKv();
     await getRepoReleases({ VISITS_KV: kv.kv }, 'abu-jrin-market', 30);
-    expect(kv.store.has('releases:abu-jrin-market:v1:limit-30')).toBe(true);
-    expect(kv.store.has('releases:abu-jrin-market:v1:limit-10')).toBe(
+    expect(kv.store.has('releases:abu-jrin-market:v1:limit-30:page-1')).toBe(
+      true
+    );
+    expect(kv.store.has('releases:abu-jrin-market:v1:limit-10:page-1')).toBe(
       false
     );
     void env;
@@ -353,5 +357,199 @@ describe('fetchPreviousReleases limit passthrough (cycle 8, (ح4) 329)', () => {
     const result = await fetchPreviousReleases('abu-jrin-market', 'v1.5.10');
     expect(result?.hasMore).toBe(false);
     expect(result?.limit).toBe(10);
+  });
+});
+
+describe('real pagination (cycle 9, (ح5) 398/408)', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function manyReleases(n: number, startTag = 100) {
+    return Array.from({ length: n }, (_, i) => ({
+      tag_name: `v1.0.${startTag - i}`,
+      published_at: '2026-12-03T11:56:00Z',
+      body: 'x',
+      html_url: 'https://example.invalid/r',
+      assets: [],
+    }));
+  }
+
+  test('page is passed to GitHub as page= and clamped to >= 1', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: any) => {
+      urls.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [MA_RELEASE_OLD],
+      };
+    }) as any;
+    await getRepoReleases({}, 'abu-jrin-market', 10, 2);
+    expect(urls[0]).toContain('per_page=10');
+    expect(urls[0]).toContain('page=2');
+    await getRepoReleases({}, 'abu-jrin-market', 10, 0);
+    expect(urls[1]).toContain('page=1');
+    await getRepoReleases({}, 'abu-jrin-market', 10, -5);
+    expect(urls[2]).toContain('page=1');
+  });
+
+  test('the KV cache key carries the page (page 2 never reads page 1)', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [MA_RELEASE_OLD],
+      };
+    }) as any;
+    const kv = fakeKv();
+    const env = { VISITS_KV: kv.kv };
+    await getRepoReleases(env, 'abu-jrin-market', 10, 1);
+    await getRepoReleases(env, 'abu-jrin-market', 10, 2);
+    expect(calls).toBe(2);
+    expect(
+      kv.store.has('releases:abu-jrin-market:v1:limit-10:page-1')
+    ).toBe(true);
+    expect(
+      kv.store.has('releases:abu-jrin-market:v1:limit-10:page-2')
+    ).toBe(true);
+    // A repeat page-1 call reads the cache, not GitHub.
+    await getRepoReleases(env, 'abu-jrin-market', 10, 1);
+    expect(calls).toBe(2);
+  });
+
+  test('totalReleases comes from the Link header (last page fetched once)', async () => {
+    const link =
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=4>; rel="last", ' +
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=2>; rel="next"';
+    globalThis.fetch = (async (url: any) => {
+      const u = String(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name: string) => (name === 'link' ? link : null) },
+        json: async () =>
+          u.includes('page=4') ? manyReleases(3) : manyReleases(10),
+      };
+    }) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10, 1);
+    expect(result.items.length).toBe(10);
+    // (4 − 1) × 10 + 3 last-page items = 33.
+    expect(result.totalReleases).toBe(33);
+  });
+
+  test('totalReleases is the page size when this is the last page (no next link)', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => manyReleases(2),
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10, 1);
+    expect(result.totalReleases).toBe(2);
+  });
+
+  test('a response without headers still works (total = this page, not a failure)', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [MA_RELEASE_OLD],
+    })) as any;
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10, 1);
+    expect(result.fetchError).toBe(false);
+    expect(result.items.length).toBe(1);
+    // No Link header at all means GitHub sent a single page: the
+    // whole history fits here, so the total is this page's size.
+    expect(result.totalReleases).toBe(1);
+  });
+
+  test('endpoint: ?page= parses and clamps like ?limit=', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [MA_RELEASE_OLD],
+    })) as any;
+    const second = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=2'
+      ),
+      env: {},
+    });
+    const secondJson = (await second.json()) as Record<string, unknown>;
+    expect(secondJson.page).toBe(2);
+
+    const missing = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market'
+      ),
+      env: {},
+    });
+    expect(((await missing.json()) as Record<string, unknown>).page).toBe(1);
+
+    const zero = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&page=0'
+      ),
+      env: {},
+    });
+    expect(((await zero.json()) as Record<string, unknown>).page).toBe(1);
+
+    const garbage = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&page=abc'
+      ),
+      env: {},
+    });
+    expect(((await garbage.json()) as Record<string, unknown>).page).toBe(1);
+  });
+
+  test('fetchPreviousReleases requests ?page= and returns page/totalReleases', async () => {
+    let seenUrl = '';
+    globalThis.fetch = (async (url: any) => {
+      seenUrl = String(url);
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          fetchError: false,
+          hasMore: true,
+          limit: 10,
+          page: 2,
+          totalReleases: 33,
+          releases: [{ tag: 'v1.5.8', publishedAt: '2026-11-01T10:00:00Z' }],
+        }),
+      };
+    }) as any;
+    const result = await fetchPreviousReleases(
+      'abu-jrin-market',
+      'v1.5.10',
+      10,
+      2
+    );
+    expect(seenUrl).toContain('page=2');
+    expect(result?.page).toBe(2);
+    expect(result?.totalReleases).toBe(33);
+    expect(result?.releases.length).toBe(1);
+  });
+
+  test('a payload without totalReleases defaults to null', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fetchError: false,
+        hasMore: false,
+        limit: 10,
+        page: 1,
+        releases: [{ tag: 'v1.5.9', publishedAt: '2026-11-20T10:00:00Z' }],
+      }),
+    })) as any;
+    const result = await fetchPreviousReleases('abu-jrin-market', 'v1.5.10');
+    expect(result?.page).toBe(1);
+    expect(result?.totalReleases).toBeNull();
   });
 });
