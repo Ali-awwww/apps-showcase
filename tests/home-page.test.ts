@@ -40,7 +40,7 @@ describe('error banner in the reserved row (item 330)', () => {
 });
 
 describe('sort control (item 333)', () => {
-  test('a labelled select with the three modes, newest first by default', () => {
+  test('a labelled select with the four modes, newest first by default', () => {
     expect(SOURCE.includes('id="home-sort"')).toBe(true);
     expect(SOURCE.includes('aria-label="ترتيب التطبيقات"')).toBe(true);
     expect(SOURCE.includes("useState<HomeSortMode>('newest')")).toBe(true);
@@ -53,9 +53,18 @@ describe('sort control (item 333)', () => {
     expect(sortSource.includes("label: 'الأحدث أولاً'")).toBe(true);
     expect(sortSource.includes("label: 'الاسم (أبجدي)'")).toBe(true);
     expect(sortSource.includes("label: 'الحجم (الأكبر أولاً)'")).toBe(true);
+    // Cycle 9, (ح5) 400: «الأكثر تنزيلاً» is the fourth mode now.
+    expect(sortSource.includes("label: 'الأكثر تنزيلاً'")).toBe(true);
+    expect(sortSource.includes("value: 'downloads'")).toBe(true);
     expect(SOURCE.includes('HOME_SORT_MODES.map')).toBe(true);
     // The sort feeds the same filtered list the grid renders.
     expect(SOURCE.includes('sortHomeApps(sortable, sortMode)')).toBe(true);
+    // …and the download count feeds the sortable entry (400).
+    expect(SOURCE.includes('apkDownloadCount:')).toBe(true);
+  });
+
+  test('search relevance outranks the sort mode (item 406)', () => {
+    expect(SOURCE.includes('rankAppSearch(')).toBe(true);
   });
 
   test('resetting the filters also resets the sort to newest', () => {
