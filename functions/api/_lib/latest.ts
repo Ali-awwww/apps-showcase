@@ -56,6 +56,15 @@ export const APPS: Array<{
   { repo: 'crash-diagnoser', name: 'مشخّص الكراش', category: 'أدوات' },
 ];
 
+// The nine repos, as a set — the single source of truth for which repos
+// the assistant may talk about (cycle 7, backlog 262). The Functions
+// endpoint (functions/api/chat.ts) and the local dev server (server.ts)
+// both import this instead of carrying their own copies (server.ts used
+// to list only 6, silently dropping three apps from its context filter).
+export const ALLOWED_REPOS: ReadonlySet<string> = new Set(
+  APPS.map((a) => a.repo)
+);
+
 export interface LatestReleaseItem {
   repo: string;
   name: string;
@@ -86,6 +95,14 @@ export interface LatestReleaseItem {
   htmlUrl: string | null;
   body: string | null;
   isNew: boolean;
+  // Cycle 7 (backlog 259): distinguishes a real fetch FAILURE from a
+  // legitimate ABSENCE. false = GitHub answered 404 (the app genuinely
+  // has no release yet) or the item came from a healthy fetch; true =
+  // the fetch itself failed (rate limit, 5xx, network error, malformed
+  // payload). Only true counts towards `partialFailure` — the old code
+  // counted every hasRelease:false, so an app with no release yet made
+  // the assistant claim "تعذّر جلب بيانات بعض الإصدارات".
+  fetchError: boolean;
 }
 
 export interface LatestSnapshot {
@@ -196,6 +213,82 @@ interface GitHubReleaseRaw {
   }>;
 }
 
+// Parse one GitHub release payload into a LatestReleaseItem, or null
+// when the payload is malformed (no tag / no publish date). Shared by
+// the latest-release fetch below and the releases list (cycle 7, 258):
+// the same asset picking (first `.apk`, first `.delta`) applies to
+// every release, not just the latest.
+function parseReleaseRaw(
+  raw: GitHubReleaseRaw,
+  meta: {
+    repo: string;
+    name: string;
+    category: string;
+    webUrl?: string;
+    androidScheme?: string;
+  }
+): LatestReleaseItem | null {
+  const publishedAt =
+    typeof raw.published_at === 'string' ? raw.published_at : '';
+  if (!raw.tag_name || !publishedAt) {
+    return null;
+  }
+  // An unparseable date is a malformed entry, not a fatal one: drop it
+  // like any other malformed entry. Without this guard formatDamascus
+  // throws RangeError inside the list .map and the outer catch treats
+  // it as a total fetch failure, losing the whole list over one entry
+  // (cycle 7 fix round, QA-7 F2).
+  if (Number.isNaN(new Date(publishedAt).getTime())) {
+    return null;
+  }
+  const assets = Array.isArray(raw.assets) ? raw.assets : [];
+  const apk =
+    assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string'
+    ) ?? null;
+  // Same pattern as the APK pick above: the first asset whose name
+  // ends in `.delta`. The xdelta3 binaries shipped alongside
+  // (e.g. `xdelta3-arm64`) carry no `.delta` suffix, so they are
+  // never mistaken for the patch file.
+  const delta =
+    assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().endsWith('.delta') &&
+        typeof a.browser_download_url === 'string'
+    ) ?? null;
+  const { damascus, damascusDate } = formatDamascus(publishedAt);
+  return {
+    repo: meta.repo,
+    name: meta.name,
+    category: meta.category,
+    hasRelease: true,
+    tag: raw.tag_name,
+    publishedAt,
+    damascus,
+    damascusDate,
+    relative: formatAgo(Date.now() - new Date(publishedAt).getTime(), 'منذ'),
+    apkUrl: apk?.browser_download_url ?? null,
+    apkName: apk?.name ?? null,
+    apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
+    deltaUrl: delta?.browser_download_url ?? null,
+    deltaName: delta?.name ?? null,
+    deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
+    webUrl: meta.webUrl ?? null,
+    androidScheme: meta.androidScheme ?? null,
+    htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : null,
+    // Full release body, never truncated: the old `.slice(0, 1500)`
+    // cap cut changelogs mid-sentence in the served data itself
+    // (Mushaf v1.4.16: 1,828 chars on GitHub, exactly 1,500 here).
+    body: typeof raw.body === 'string' ? raw.body.trim() : null,
+    isNew: isWithinLastSevenDays(publishedAt),
+    fetchError: false,
+  };
+}
+
 async function fetchOneRelease(
   repo: string,
   token: string
@@ -232,6 +325,7 @@ async function fetchOneRelease(
     htmlUrl: null,
     body: null,
     isNew: false,
+    fetchError: false,
   };
 
   try {
@@ -247,59 +341,20 @@ async function fetchOneRelease(
       { headers, signal: AbortSignal.timeout(15000) }
     );
     if (!response.ok) {
-      // 404 = no release published yet; 403/429 = rate limit; anything else
-      // is treated the same way: no release data for this repo right now.
-      return empty;
+      // 404 = no release published yet: a legitimate absence, NOT a
+      // fetch failure (cycle 7, backlog 259). 403/429 = rate limit and
+      // anything else is a real failure, so it counts towards
+      // partialFailure.
+      return response.status === 404
+        ? empty
+        : { ...empty, fetchError: true };
     }
     const raw = (await response.json()) as GitHubReleaseRaw;
-    const publishedAt =
-      typeof raw.published_at === 'string' ? raw.published_at : '';
-    if (!raw.tag_name || !publishedAt) {
-      return empty;
-    }
-    const assets = Array.isArray(raw.assets) ? raw.assets : [];
-    const apk =
-      assets.find(
-        (a) =>
-          typeof a.name === 'string' &&
-          a.name.toLowerCase().endsWith('.apk') &&
-          typeof a.browser_download_url === 'string'
-      ) ?? null;
-    // Same pattern as the APK pick above: the first asset whose name
-    // ends in `.delta`. The xdelta3 binaries shipped alongside
-    // (e.g. `xdelta3-arm64`) carry no `.delta` suffix, so they are
-    // never mistaken for the patch file.
-    const delta =
-      assets.find(
-        (a) =>
-          typeof a.name === 'string' &&
-          a.name.toLowerCase().endsWith('.delta') &&
-          typeof a.browser_download_url === 'string'
-      ) ?? null;
-    const { damascus, damascusDate } = formatDamascus(publishedAt);
-    return {
-      ...empty,
-      hasRelease: true,
-      tag: raw.tag_name,
-      publishedAt,
-      damascus,
-      damascusDate,
-      relative: formatAgo(Date.now() - new Date(publishedAt).getTime(), 'منذ'),
-      apkUrl: apk?.browser_download_url ?? null,
-      apkName: apk?.name ?? null,
-      apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
-      deltaUrl: delta?.browser_download_url ?? null,
-      deltaName: delta?.name ?? null,
-      deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
-      htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : null,
-      // Full release body, never truncated: the old `.slice(0, 1500)`
-      // cap cut changelogs mid-sentence in the served data itself
-      // (Mushaf v1.4.16: 1,828 chars on GitHub, exactly 1,500 here).
-      body: typeof raw.body === 'string' ? raw.body.trim() : null,
-      isNew: isWithinLastSevenDays(publishedAt),
-    };
+    // A 200 without a usable release payload is a failure, not an
+    // absence: GitHub answered, but with nothing we can use.
+    return parseReleaseRaw(raw, meta) ?? { ...empty, fetchError: true };
   } catch {
-    return empty;
+    return { ...empty, fetchError: true };
   }
 }
 
@@ -335,6 +390,10 @@ export function buildSnapshot(
       deltaSizeBytes: item.deltaSizeBytes ?? null,
       webUrl: item.webUrl ?? meta?.webUrl ?? null,
       androidScheme: item.androidScheme ?? meta?.androidScheme ?? null,
+      // Old KV cache entries predate the cycle-7 fetchError flag: an
+      // entry without it was stored before failures were distinguished,
+      // so it must not count as a failure.
+      fetchError: item.fetchError ?? false,
     };
   });
   const sorted = sortItems(normalised);
@@ -429,13 +488,16 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           htmlUrl: null,
           body: null,
           isNew: false,
+          // A rejected fetch is a failure, never an absence.
+          fetchError: true,
         }
   );
-  // A repo that reports no release may genuinely have none (404) or the
-  // fetch may have failed; treat "no release data at all" as a failure
-  // only when the live fetch produced nothing for every app.
+  // Cycle 7 (backlog 259): only a real fetch failure counts towards
+  // partialFailure. An app that legitimately has no release (404) is
+  // an absence, not a failure — it must not make the assistant claim
+  // that fetching "some versions" failed.
   const anyRelease = items.some((i) => i.hasRelease);
-  const partialFailure = items.some((i) => !i.hasRelease);
+  const partialFailure = items.some((i) => i.fetchError);
 
   if (anyRelease) {
     // 3) Store in KV for the next 5 minutes (fail-open on KV errors).
@@ -458,8 +520,16 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
     return buildSnapshot(items, fetchedAtMs, 'live', githubAuthenticated, partialFailure);
   }
 
-  // 4) Total failure: fall back to any stale cache, however old.
-  if (kv && typeof kv.get === 'function') {
+  // 4) Total failure: fall back to any stale cache, however old —
+  // but ONLY when the live fetch actually failed (partialFailure).
+  // When GitHub answered "no releases anywhere" (all 404, so
+  // partialFailure is false), the fresh empty snapshot above is the
+  // truthful answer: serving stale entries as current would present
+  // old releases as if they were live, and the facts block would
+  // falsely claim fetching "some versions" failed (cycle 7 fix
+  // round, QA-7 F1). The stale fallback therefore also passes the
+  // computed partialFailure instead of a hardcoded true.
+  if (partialFailure && kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(LATEST_CACHE_KEY);
       if (cachedRaw) {
@@ -475,7 +545,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
             cached.fetchedAt,
             'stale-cache',
             cached.githubAuthenticated,
-            true
+            partialFailure
           );
         }
       }
@@ -484,7 +554,180 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
     }
   }
 
-  return buildSnapshot(items, fetchedAtMs, 'empty', githubAuthenticated, true);
+  return buildSnapshot(items, fetchedAtMs, 'empty', githubAuthenticated, partialFailure);
+}
+
+// Fetch (or read from the 5-minute KV cache) the release LIST of one
+// app (cycle 7, backlog 258) — the «إصدارات سابقة» section. Same
+// GitHub-fetch + KV-cache pattern and the same quota behaviour as
+// getLatestReleases above: one GitHub call per repo per 5 minutes at
+// most, authenticated when GITHUB_TOKEN is set. Never throws: on total
+// failure it returns an "empty" result with fetchError:true, so the
+// caller can show a retry instead of pretending there are no releases.
+// A 404 (or an empty list) is an absence, not a failure — fetchError
+// stays false, exactly as in the latest-release fetch (backlog 259).
+export interface RepoReleasesResult {
+  repo: string;
+  items: LatestReleaseItem[]; // newest first, as GitHub returns them
+  source: 'live' | 'cache' | 'stale-cache' | 'empty';
+  fetchedAt: string; // ISO 8601
+  ageSeconds: number;
+  ageText: string;
+  fetchError: boolean;
+}
+
+const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
+
+function releasesCacheKey(repo: string): string {
+  return `releases:${repo}:v1`;
+}
+
+export async function getRepoReleases(
+  env: any,
+  repo: string,
+  limit = 10
+): Promise<RepoReleasesResult> {
+  const clampedLimit = Math.min(30, Math.max(1, Math.floor(limit) || 10));
+  const kv = env?.VISITS_KV as
+    | {
+        get(key: string): Promise<string | null>;
+        put(key: string, value: string, opts?: any): Promise<void>;
+      }
+    | undefined;
+  const token =
+    typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
+
+  const toResult = (
+    items: LatestReleaseItem[],
+    fetchedAtMs: number,
+    source: RepoReleasesResult['source'],
+    fetchError: boolean
+  ): RepoReleasesResult => {
+    const ageSeconds = Math.max(0, Math.floor((Date.now() - fetchedAtMs) / 1000));
+    return {
+      repo,
+      items: items.map((item) => ({ ...item, fetchError: item.fetchError ?? false })),
+      source,
+      fetchedAt: new Date(fetchedAtMs).toISOString(),
+      ageSeconds,
+      ageText:
+        ageSeconds < 45
+          ? 'البيانات محدثة الآن'
+          : `البيانات محدثة ${formatAgo(ageSeconds * 1000, 'قبل')}`,
+      fetchError,
+    };
+  };
+
+  // 1) Fresh KV cache (5 minutes).
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const cachedRaw = await kv.get(releasesCacheKey(repo));
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as {
+          fetchedAt: number;
+          items: LatestReleaseItem[];
+          fetchError: boolean;
+        };
+        if (
+          cached &&
+          Array.isArray(cached.items) &&
+          typeof cached.fetchedAt === 'number' &&
+          Date.now() - cached.fetchedAt < RELEASES_CACHE_TTL_SECONDS * 1000
+        ) {
+          return toResult(
+            cached.items,
+            cached.fetchedAt,
+            'cache',
+            cached.fetchError ?? false
+          );
+        }
+      }
+    } catch {
+      // Ignore cache read errors and fetch live.
+    }
+  }
+
+  // 2) Live fetch from GitHub (authenticated when GITHUB_TOKEN is set).
+  const fetchedAtMs = Date.now();
+  const meta = APPS.find((a) => a.repo === repo) ?? {
+    repo,
+    name: repo,
+    category: '',
+  };
+  let liveItems: LatestReleaseItem[] | null = null;
+  let liveFetchError = false;
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'apps-showcase',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const response = await fetch(
+      `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}`,
+      { headers, signal: AbortSignal.timeout(15000) }
+    );
+    if (response.ok) {
+      const raw = (await response.json()) as unknown;
+      if (Array.isArray(raw)) {
+        liveItems = raw
+          .map((entry) => parseReleaseRaw(entry as GitHubReleaseRaw, meta))
+          .filter((item): item is LatestReleaseItem => item !== null);
+      } else {
+        liveFetchError = true;
+      }
+    } else if (response.status === 404) {
+      // No releases (or the repo itself is gone): an absence, not a
+      // failure — the section simply reports "no previous versions".
+      liveItems = [];
+    } else {
+      liveFetchError = true;
+    }
+  } catch {
+    liveFetchError = true;
+  }
+
+  if (liveItems !== null) {
+    // 3) Store in KV for the next 5 minutes (fail-open on KV errors).
+    if (kv && typeof kv.put === 'function') {
+      try {
+        await kv.put(
+          releasesCacheKey(repo),
+          JSON.stringify({
+            fetchedAt: fetchedAtMs,
+            items: liveItems,
+            fetchError: liveFetchError,
+          }),
+          { expirationTtl: RELEASES_CACHE_TTL_SECONDS }
+        );
+      } catch {
+        // Ignore KV write errors.
+      }
+    }
+    return toResult(liveItems, fetchedAtMs, 'live', liveFetchError);
+  }
+
+  // 4) Total failure: fall back to any stale cache, however old.
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const cachedRaw = await kv.get(releasesCacheKey(repo));
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as {
+          fetchedAt: number;
+          items: LatestReleaseItem[];
+          fetchError: boolean;
+        };
+        if (cached && Array.isArray(cached.items)) {
+          return toResult(cached.items, cached.fetchedAt, 'stale-cache', true);
+        }
+      }
+    } catch {
+      // Ignore cache read errors.
+    }
+  }
+
+  return toResult([], fetchedAtMs, 'empty', true);
 }
 
 // Ready-made facts block (Arabic, server-computed). The model must copy the
@@ -510,13 +753,24 @@ export function buildLatestFactsBlock(snapshot: LatestSnapshot): string {
     }
   });
 
-  const noRelease = snapshot.items.filter((i) => !i.hasRelease);
+  // Absence only: apps whose fetch FAILED are not "without a release" —
+  // GitHub could not be asked about them at all (cycle 7, backlog 259).
+  const noRelease = snapshot.items.filter(
+    (i) => !i.hasRelease && !i.fetchError
+  );
   if (noRelease.length > 0) {
     lines.push(
       `تطبيقات ليس لها إصدار منشور بعد: ${noRelease.map((i) => i.name).join('، ')}.`
     );
   }
-  if (snapshot.partialFailure) {
+  // Only a real fetch failure earns this note — and it names the apps,
+  // so the model never blames the apps that simply have no release.
+  const failed = snapshot.items.filter((i) => i.fetchError);
+  if (snapshot.partialFailure && failed.length > 0) {
+    lines.push(
+      `ملاحظة: تعذّر جلب بيانات إصدارات ${failed.map((i) => i.name).join('، ')} من GitHub في هذه اللحظة، فاعتمد فقط على ما هو مذكور أعلاه ولا تخمّن ما ينقص.`
+    );
+  } else if (snapshot.partialFailure) {
     lines.push(
       'ملاحظة: تعذّر جلب بيانات بعض الإصدارات من GitHub في هذه اللحظة، فاعتمد فقط على ما هو مذكور أعلاه ولا تخمّن ما ينقص.'
     );
