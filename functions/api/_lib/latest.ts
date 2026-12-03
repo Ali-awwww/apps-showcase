@@ -38,6 +38,15 @@ export interface LatestReleaseItem {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  // Differential-update file (xdelta), when the release attaches one
+  // (e.g. qabas-1.3.9+324-from-1.3.8+323.delta for مساعد المسلم).
+  // Null when the release has no `.delta` asset — callers must treat
+  // the absence as "no delta file", never as a broken link. Old KV
+  // cache entries (key v1) predate these fields and arrive without
+  // them; the client conversion tolerates that with `?? null`.
+  deltaUrl: string | null;
+  deltaName: string | null;
+  deltaSizeBytes: number | null;
   htmlUrl: string | null;
   body: string | null;
   isNew: boolean;
@@ -154,6 +163,9 @@ async function fetchOneRelease(
     apkUrl: null,
     apkName: null,
     apkSizeBytes: null,
+    deltaUrl: null,
+    deltaName: null,
+    deltaSizeBytes: null,
     htmlUrl: null,
     body: null,
     isNew: false,
@@ -190,6 +202,17 @@ async function fetchOneRelease(
           a.name.toLowerCase().endsWith('.apk') &&
           typeof a.browser_download_url === 'string'
       ) ?? null;
+    // Same pattern as the APK pick above: the first asset whose name
+    // ends in `.delta`. The xdelta3 binaries shipped alongside
+    // (e.g. `xdelta3-arm64`) carry no `.delta` suffix, so they are
+    // never mistaken for the patch file.
+    const delta =
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          a.name.toLowerCase().endsWith('.delta') &&
+          typeof a.browser_download_url === 'string'
+      ) ?? null;
     const { damascus, damascusDate } = formatDamascus(publishedAt);
     return {
       ...empty,
@@ -202,6 +225,9 @@ async function fetchOneRelease(
       apkUrl: apk?.browser_download_url ?? null,
       apkName: apk?.name ?? null,
       apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
+      deltaUrl: delta?.browser_download_url ?? null,
+      deltaName: delta?.name ?? null,
+      deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
       htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : null,
       // Full release body, never truncated: the old `.slice(0, 1500)`
       // cap cut changelogs mid-sentence in the served data itself
@@ -313,6 +339,9 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           apkUrl: null,
           apkName: null,
           apkSizeBytes: null,
+          deltaUrl: null,
+          deltaName: null,
+          deltaSizeBytes: null,
           htmlUrl: null,
           body: null,
           isNew: false,
