@@ -18,8 +18,13 @@ export interface AppDefinition {
   name: string;
   category: AppCategory;
   iconId: AppIconId;
-  /** Web URL for web-only apps/games (no APK). Opens in the browser via the "Play on the web" button. */
+  /** Live web version URL, when the app is also published as a web app/game.
+   * Verified live before setting (see the app's README / Pages deploy
+   * workflow). Renders an "العب على الويب" button next to the APK download. */
   webUrl?: string;
+  /** Button label for the web version; defaults to «العب على الويب».
+   * Set it only when the web version is not a game (e.g. the market). */
+  webLabel?: string;
   /** Android applicationId, when the app ships as an Android app. Used by the "Open the app" button (intent URL). Absent for web-only apps. */
   androidPackage?: string;
   /** Custom URL scheme the Android app declares (intent-filter). Required for the "Open the app" button to launch it. */
