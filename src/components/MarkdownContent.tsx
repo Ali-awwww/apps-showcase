@@ -133,12 +133,19 @@ export function MarkdownContent({ content }: MarkdownContentProps) {
   const flushCode = (keyPrefix: string) => {
     if (codeLines.length === 0) return;
     blocks.push(
+      // Code lines WRAP instead of scrolling: a long command (e.g. a
+      // `git clone` URL in a README install section) was cut at the
+      // container edge and only readable via an inner horizontal scroll.
+      // `overflow-x-auto` stays as a safety net, and `min-w-0` keeps the
+      // block inside grid/flex parents that would otherwise stretch.
       <pre
         key={`pre-${keyPrefix}`}
         dir="ltr"
-        className="overflow-x-auto rounded-xl bg-[#030917] border border-sky-400/20 p-3.5 text-xs sm:text-[13px] text-sky-200 font-mono-tabular leading-relaxed"
+        className="max-w-full min-w-0 overflow-x-auto whitespace-pre-wrap rounded-xl bg-[#030917] border border-sky-400/20 p-3.5 text-xs sm:text-[13px] text-sky-200 font-mono-tabular leading-relaxed"
       >
-        <code>{codeLines.join('\n')}</code>
+        <code className="[overflow-wrap:anywhere]">
+          {codeLines.join('\n')}
+        </code>
       </pre>
     );
     codeLines = [];
