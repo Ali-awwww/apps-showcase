@@ -4,7 +4,7 @@ import {
   RepoReadmeState,
   RepoReleaseState,
 } from '../types/app';
-import { getAppRouteSlug, getWebButtonLabel } from '../data/apps';
+import { getAppRouteSlug, WEB_BUTTON_SHORT_LABEL } from '../data/apps';
 import { AppGeometricIcon } from './AppGeometricIcon';
 import { ShareButton } from './ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
@@ -33,28 +33,29 @@ export function AppCard({
   // apps with a downloadable APK. Uses the app's custom URL scheme (which
   // the app must declare); falls back to the APK download when the app is
   // not installed or its installed version predates the scheme.
+  // Schemes today (src/data/apps.ts): phone-agent, sadiq-al-muslim,
+  // sibaq-al-maalumat (3/9). Web URLs: abu-jrin-market, sibaq-al-maalumat
+  // (2/9). Only Sibaq has both — cycle 6, item 6.
   const showOpenApp =
     isAndroid() && hasApk && Boolean(app.androidPackage) && Boolean(app.androidScheme);
-  // Five-button rows (Android + APK + web button + "open" button: Sibaq
-  // only today) wrap to 3 lines at 360 with Share alone on row 3
-  // (RESEARCH-4 C3). Below 434px viewport the download button takes its
-  // own full-width row, leaving two balanced rows (web + open,
-  // details + share). Scoped this tightly on purpose: a blanket
-  // below-sm rule would REGRESS the 4-button cards (phone-agent,
-  // sadiq, market: 2 balanced rows today → 3 rows with Share orphaned)
-  // and the 5-button card itself just above the crossover, where the
-  // pre-fix layout is already 2 clean rows ([download, web] +
-  // [open, details, share]: at inner width ≥360px row 2 fits its
-  // 3rd button, 120 + 110 + 110 + 2×10 gaps = 360). Worse, the rule
-  // itself would CREATE an orphan at viewport 444–481: with download
-  // alone, the remaining 4 reflow as [web, open, details] + [share
-  // alone] whenever inner ≥370px (120 + 120 + 110 + 2×10 gaps).
-  // Inner width = viewport − 74 (32 main px-4 + 40 card p-5 + 2 card
-  // border, 1px each side — the border was missing from the old
-  // arithmetic), so the true crossover is viewport 434px (inner
-  // 360px) and the rule applies only below 434px.
-  const primaryFullRow =
-    showOpenApp && app.webUrl ? ' max-[434px]:basis-full' : '';
+  // No full-width-download rule anymore (cycle 6): the old 434px rule
+  // existed ONLY to keep Share from orphaning alone on row 3 of the
+  // 5-button Android row (cycle 5, RESEARCH-4 C3). Share has now left
+  // the button row entirely (ghost row below it, backlog 292), so the
+  // rule's premise is gone — and keeping it would make things worse:
+  // at 360 the Android Sibaq row would become 3 rows ([download]
+  // [web, open] [details]) instead of the 2 balanced rows it is now
+  // ([download, web] [open, details]). The row model without it
+  // (inner width = viewport − 74 below sm, − 98 at sm+; all buttons
+  // flex-1 with min-widths 150/120/110 + 10px gaps; web label shortened
+  // to WEB_BUTTON_SHORT_LABEL so its natural width, 79.7px, fits every
+  // grant): 2-button rows fit one line from 360 up; 3-button rows fit
+  // one line at inner ≥ 400 and split [download, web] + [details
+  // full-width] below that; 4-button Android rows split [download, web]
+  // + [open, details] at inner < 410, [download, web, open] + [details
+  // full-width] at inner 410–529, and one line at inner ≥ 530. A lone
+  // full-width Details button is the standard flex-wrap outcome there
+  // (like the old full-width Download) — not a broken-looking orphan.
   const openAppUrl = showOpenApp
     ? buildOpenAppIntentUrl(
         app.androidScheme as string,
@@ -131,10 +132,20 @@ export function AppCard({
     );
   };
 
+  // Description min-height (cycle 6, backlog 294): the loading
+  // placeholder is 1 line while the real descriptions are 2–6 lines
+  // (measured with the real font against the live READMEs — Sibaq 5–6,
+  // market/phone-agent/مساعد المسلم 4–5), so every card grew vertically
+  // when its README arrived and the grid rows reflowed on every visit.
+  // The block now reserves 3 lines (lh = the paragraph's own
+  // leading-relaxed line-height, so it tracks the 14px/15px sizes):
+  // cards with ≤ 3-line descriptions no longer move at all, longer ones
+  // move by 1–3 lines instead of 2–5. Residual: a 2-line description
+  // (Vibe at viewport ~480–639) sits in a 3-line box with one dead line.
   const renderCardDescription = () => {
     if (readmeState.status === 'loading') {
       return (
-        <p className="text-sm text-slate-400">
+        <p className="text-sm text-slate-400 leading-relaxed min-h-[3lh]">
           جاري جلب الوصف من ملف README...
         </p>
       );
@@ -142,7 +153,7 @@ export function AppCard({
 
     if (readmeState.status === 'error') {
       return (
-        <p className="text-sm text-amber-200/90">
+        <p className="text-sm text-amber-200/90 leading-relaxed min-h-[3lh]">
           تعذر جلب ملف README من GitHub.
         </p>
       );
@@ -150,7 +161,7 @@ export function AppCard({
 
     if (!readmeState.exists || readmeState.status === 'not_found' || !readmeState.readme) {
       return (
-        <p className="text-sm sm:text-[15px] text-sky-300 font-semibold">
+        <p className="text-sm sm:text-[15px] text-sky-300 font-semibold leading-relaxed min-h-[3lh]">
           قريباً
         </p>
       );
@@ -161,7 +172,7 @@ export function AppCard({
 
     if (!summary) {
       return (
-        <p className="text-sm text-slate-400">
+        <p className="text-sm text-slate-400 leading-relaxed min-h-[3lh]">
           غير مذكور في README
         </p>
       );
@@ -170,7 +181,7 @@ export function AppCard({
     return (
       <p
         dir="auto"
-        className="text-sm sm:text-[15px] text-slate-300 leading-relaxed"
+        className="text-sm sm:text-[15px] text-slate-300 leading-relaxed min-h-[3lh]"
       >
         {summary}
       </p>
@@ -223,14 +234,20 @@ export function AppCard({
         {renderCardDescription()}
       </div>
 
-      {/* Button row: flex-wrap + flexible buttons. Four buttons (download,
-          web, details, share — five on Android with "افتح التطبيق") used to
-          sit in one nowrap row and overflow the card, clipping the
-          "التفاصيل" button at the left edge on market + Sibaq cards. The
-          row now wraps onto two lines instead of overflowing. Share is
-          the one button WITHOUT flex-1 (see its className below): it is
-          the button that wraps alone, and growing would stretch it to
-          a lone full-width orphan on 3-button cards. */}
+      {/* Button row: flex-wrap + flexible buttons. Three buttons
+          (download, web, details — four on Android with "افتح التطبيق")
+          used to sit in one nowrap row and overflow the card, clipping
+          the "التفاصيل" button at the left edge on market + Sibaq cards.
+          The row now wraps onto two lines instead of overflowing. Share
+          is NOT in this row anymore (cycle 6, backlog 292): as the one
+          button without flex-1 it kept wrapping alone onto its own row
+          — on 3-button cards at 360, on 4-button cards at viewport
+          474–593, and on Sibaq/Android at 604–723 — and no width
+          trick fixes it (icon-only still needs 52px against 16px of
+          free space at 360; the min-widths are already at their natural
+          widths). It lives in its own full-width ghost row below, so it
+          can never orphan. See the model in the showOpenApp comment
+          above for the new wrap states. */}
       <div className="pt-4 border-t border-sky-400/15 space-y-2">
         <div className="flex flex-wrap items-stretch gap-2.5">
         {hasApk && release?.apkUrl ? (
@@ -238,7 +255,7 @@ export function AppCard({
             href={release.apkUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap${primaryFullRow}`}
+            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             {showOpenApp ? (
               <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -255,7 +272,7 @@ export function AppCard({
             className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{getWebButtonLabel(app)}</span>
+            <span>{WEB_BUTTON_SHORT_LABEL}</span>
           </a>
         ) : (
           <button
@@ -280,7 +297,10 @@ export function AppCard({
             className="flex-1 min-w-[120px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{getWebButtonLabel(app)}</span>
+            {/* Short label (see WEB_BUTTON_SHORT_LABEL): the full labels
+                overflowed this button's granted width at 360 and at
+                viewport 484–537 on Android (cycle 6, backlog 293). */}
+            <span>{WEB_BUTTON_SHORT_LABEL}</span>
           </a>
         )}
 
@@ -303,20 +323,6 @@ export function AppCard({
           <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
         </button>
 
-        <ShareButton
-          title={`${app.name} — منصة أبو معاذ`}
-          text={buildShareText(app.name)}
-          url={buildAppShareUrl(getAppRouteSlug(app.repo))}
-          // D1 fix (cycle 3 fix round): NO flex-1 here. The other buttons
-          // expand across their line, but Share is the button that wraps
-          // alone onto row 2 on 3-button cards (150+110+10=270, +110=390
-          // > 341.3 px inner width) and on Sibaq/Android row 3 — with
-          // flex-1 it stretched to the full 341 px as a lone orphan.
-          // Without flex-1 it keeps its natural width (min-w 110 px),
-          // fully visible and tappable, and the row looks like a normal
-          // wrapped button, not a stretched banner.
-          className="min-w-[110px]"
-        />
         </div>
 
         {/* "افتح التطبيق" is Android-only, so on desktop the button never
@@ -332,6 +338,18 @@ export function AppCard({
               زر «افتح التطبيق» يظهر على هواتف أندرويد فقط.
             </p>
           )}
+
+        {/* Share lives here now, not in the button row above (cycle 6,
+            backlog 292 — see the row comment). A full-width ghost row:
+            it can never wrap alone, and its height is fixed, so it
+            never moves the layout. Same share sheet/menu as before. */}
+        <ShareButton
+          title={`${app.name} — منصة أبو معاذ`}
+          text={buildShareText(app.name)}
+          url={buildAppShareUrl(getAppRouteSlug(app.repo))}
+          variant="ghost"
+          className="w-full"
+        />
       </div>
     </article>
   );
