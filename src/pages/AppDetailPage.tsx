@@ -498,7 +498,7 @@ export function AppDetailPage({
             </p>
           )}
 
-                    {status === 'not_found' && (
+          {status === 'not_found' && (
             <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
               {app.webUrl
                 ? 'نسخة ويب — تُحدَّث مباشرة على الموقع، بلا إصدارات APK.'
