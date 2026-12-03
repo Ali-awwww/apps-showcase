@@ -203,8 +203,10 @@ async function fetchOneRelease(
       apkName: apk?.name ?? null,
       apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
       htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : null,
-      body:
-        typeof raw.body === 'string' ? raw.body.trim().slice(0, 1500) : null,
+      // Full release body, never truncated: the old `.slice(0, 1500)`
+      // cap cut changelogs mid-sentence in the served data itself
+      // (Mushaf v1.4.16: 1,828 chars on GitHub, exactly 1,500 here).
+      body: typeof raw.body === 'string' ? raw.body.trim() : null,
       isNew: isWithinLastSevenDays(publishedAt),
     };
   } catch {
