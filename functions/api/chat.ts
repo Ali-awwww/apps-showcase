@@ -1,15 +1,12 @@
 import {
+  ALLOWED_REPOS,
   buildLatestFactsBlock,
   buildLatestJsonTable,
   formatSizeBytes,
   getLatestReleases,
   type LatestSnapshot,
 } from './_lib/latest';
-
-const MODEL_FALLBACK_CHAIN = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash',
-] as const;
+import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config';
 
 // Daily per-visitor question quota, enforced with the VISITS_KV
 // namespace. IPv6 visitors are counted
@@ -173,17 +170,10 @@ async function saveChatSession(
 const RETRY_DELAYS_MS = [1000] as const;
 const FETCH_TIMEOUT_MS = 20000;
 
-const ALLOWED_REPOS = new Set([
-  'muslim-assistant',
-  'phone-agent',
-  'abu-jrin-market',
-  '-Vibe-coding',
-  '-AW',
-  'adhan-reminder',
-  'sadiq-al-muslim',
-  'sibaq-al-maalumat',
-  'crash-diagnoser',
-]);
+// Which repos the assistant may talk about: the shared set from
+// ./_lib/latest.ts (cycle 7, backlog 262) — the same nine apps the
+// server-side release fetcher knows, so the dev server (server.ts)
+// and this endpoint can never drift apart again.
 
 // One conversation turn. The 'assistant' turns in this list are ONLY the
 // replies this server itself issued (stored in a KV session) — never
