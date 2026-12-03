@@ -1,6 +1,7 @@
 // Cycle 7 — /api/releases (backlog 258): the previous-versions list,
 // same GitHub-fetch + KV-cache pattern as /api/latest.
 import { getRepoReleases } from '../functions/api/_lib/latest';
+import { onRequestGet } from '../functions/api/releases';
 import { fetchPreviousReleases } from '../src/services/releases';
 
 const MA_RELEASE = {
@@ -13,6 +14,8 @@ const MA_RELEASE = {
       name: 'app-release.apk',
       browser_download_url: 'https://example.invalid/market.apk',
       size: 3525057,
+      // Cycle 8, (ح4) 335: GitHub's per-asset download count.
+      download_count: 1234,
     },
   ],
 };
@@ -64,6 +67,10 @@ describe('getRepoReleases', () => {
     expect(result.items[0].apkUrl).toBe('https://example.invalid/market.apk');
     expect(result.items[0].apkSizeBytes).toBe(3525057);
     expect(result.items[0].hasRelease).toBe(true);
+    // Cycle 8, (ح4) 335: the APK asset's download_count is kept.
+    expect(result.items[0].apkDownloadCount).toBe(1234);
+    // …and an asset without one yields null, not undefined or NaN.
+    expect(result.items[1].apkDownloadCount).toBeNull();
   });
 
   test('a 404 is an absence, not a failure (empty list, fetchError false)', async () => {
@@ -104,7 +111,7 @@ describe('getRepoReleases', () => {
     const first = await getRepoReleases(env, 'abu-jrin-market', 10);
     expect(first.source).toBe('live');
     expect(fetchCalls).toBe(1);
-    expect(store.has('releases:abu-jrin-market:v1')).toBe(true);
+    expect(store.has('releases:abu-jrin-market:v1:limit-10')).toBe(true);
     const second = await getRepoReleases(env, 'abu-jrin-market', 10);
     expect(second.source).toBe('cache');
     expect(fetchCalls).toBe(1);
@@ -188,5 +195,163 @@ describe('fetchPreviousReleases (client)', () => {
     expect(
       await fetchPreviousReleases('abu-jrin-market', 'v1.5.10')
     ).toBeNull();
+  });
+});
+
+describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function manyReleases(n: number) {
+    return Array.from({ length: n }, (_, i) => ({
+      tag_name: `v1.0.${n - i}`,
+      published_at: '2026-12-03T11:56:00Z',
+      body: 'x',
+      html_url: 'https://example.invalid/r',
+      assets: [],
+    }));
+  }
+
+  test('limit is passed to GitHub as per_page and clamped to 1–30', async () => {
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: any) => {
+      urls.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [MA_RELEASE_OLD],
+      };
+    }) as any;
+    await getRepoReleases({}, 'abu-jrin-market', 30);
+    expect(urls[0]).toContain('per_page=30');
+    await getRepoReleases({}, 'abu-jrin-market', 99);
+    expect(urls[1]).toContain('per_page=30');
+    await getRepoReleases({}, 'abu-jrin-market', 0);
+    expect(urls[2]).toContain('per_page=10');
+  });
+
+  test('the KV cache key carries the limit', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [MA_RELEASE_OLD],
+    })) as any;
+    const { store } = fakeKv();
+    const env = { VISITS_KV: fakeKv().kv };
+    // Same store for both calls so the key difference is visible.
+    const kv = fakeKv();
+    await getRepoReleases({ VISITS_KV: kv.kv }, 'abu-jrin-market', 30);
+    expect(kv.store.has('releases:abu-jrin-market:v1:limit-30')).toBe(true);
+    expect(kv.store.has('releases:abu-jrin-market:v1:limit-10')).toBe(
+      false
+    );
+    void env;
+    void store;
+  });
+
+  test('endpoint: hasMore is true on a full page, false otherwise', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => manyReleases(2),
+    })) as any;
+    const full = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=2'
+      ),
+      env: {},
+    });
+    const fullJson = (await full.json()) as Record<string, unknown>;
+    expect(full.status).toBe(200);
+    expect(fullJson.limit).toBe(2);
+    expect(fullJson.hasMore).toBe(true);
+    expect((fullJson.releases as unknown[]).length).toBe(2);
+
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => manyReleases(1),
+    })) as any;
+    const partial = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=2'
+      ),
+      env: {},
+    });
+    const partialJson = (await partial.json()) as Record<string, unknown>;
+    expect(partialJson.hasMore).toBe(false);
+  });
+
+  test('endpoint: unknown repo is 400, missing limit defaults to 10', async () => {
+    const bad = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=nope'
+      ),
+      env: {},
+    });
+    expect(bad.status).toBe(400);
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [MA_RELEASE_OLD],
+    })) as any;
+    const def = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market'
+      ),
+      env: {},
+    });
+    const defJson = (await def.json()) as Record<string, unknown>;
+    expect(defJson.limit).toBe(10);
+  });
+});
+
+describe('fetchPreviousReleases limit passthrough (cycle 8, (ح4) 329)', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('requests ?limit= and returns hasMore/limit', async () => {
+    let seenUrl = '';
+    globalThis.fetch = (async (url: any) => {
+      seenUrl = String(url);
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          fetchError: false,
+          hasMore: true,
+          limit: 30,
+          releases: [{ tag: 'v1.5.9', publishedAt: '2026-11-20T10:00:00Z' }],
+        }),
+      };
+    }) as any;
+    const result = await fetchPreviousReleases(
+      'abu-jrin-market',
+      'v1.5.10',
+      30
+    );
+    expect(seenUrl).toContain('limit=30');
+    expect(result?.hasMore).toBe(true);
+    expect(result?.limit).toBe(30);
+  });
+
+  test('a payload without hasMore defaults to false', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fetchError: false,
+        releases: [{ tag: 'v1.5.9', publishedAt: '2026-11-20T10:00:00Z' }],
+      }),
+    })) as any;
+    const result = await fetchPreviousReleases('abu-jrin-market', 'v1.5.10');
+    expect(result?.hasMore).toBe(false);
+    expect(result?.limit).toBe(10);
   });
 });
