@@ -253,7 +253,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
           role="dialog"
           aria-label="معاذ — مساعد منصة عرض تطبيقات المطور أبو معاذ"
           dir="rtl"
-          className="fixed bottom-3 left-3 right-3 sm:right-auto sm:bottom-4 sm:left-4 z-50 sm:w-[420px] h-[min(82vh,620px)] flex flex-col rounded-2xl border border-sky-400/40 bg-[#050d20]/98 shadow-[0_12px_48px_-8px_rgba(0,180,255,0.4)] overflow-hidden backdrop-blur-md"
+          className="fixed bottom-5 left-3 right-3 sm:right-auto sm:bottom-4 sm:left-4 z-50 sm:w-[420px] h-[min(82vh,620px)] flex flex-col rounded-2xl border border-sky-400/40 bg-[#050d20]/98 shadow-[0_12px_48px_-8px_rgba(0,180,255,0.4)] overflow-hidden backdrop-blur-md"
         >
           <div
             className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
@@ -388,7 +388,13 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
             <div ref={threadEndRef} />
           </div>
 
-          <div className="border-t border-sky-400/20 bg-[#060f24] p-3 space-y-2 shrink-0">
+          {/* Footer: pb-4 (was p-3 all round) + window bottom-5 below sm
+              (was bottom-3): the disclaimer sat 12px + 12px = 24px from
+              the viewport edge and wrapped to two lines at 360, looking
+              glued to the edge. Now 16px + 20px = 36px below sm; on
+              desktop the window stays at sm:bottom-4 and only the footer
+              gains 4px (16px + 16px = 32px). */}
+          <div className="border-t border-sky-400/20 bg-[#060f24] px-3 pt-3 pb-4 space-y-2 shrink-0">
             <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
               <label htmlFor="gemini-chat-input" className="sr-only">
                 اكتب سؤالك هنا
@@ -421,4 +427,5 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       )}
     </>
   );
+  
 }
