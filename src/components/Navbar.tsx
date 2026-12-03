@@ -12,7 +12,12 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 min-h-14 bg-[#030712]/90 backdrop-blur-md border-b border-sky-400/20">
-      <div className="max-w-7xl mx-auto min-h-14 py-1.5 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
+      {/* Narrow screens (360px): the three groups used to sit in one
+          nowrap row and clipped ~47px at 360px. Below sm the title,
+          nav and GitHub button shrink (smaller text/padding/gaps) and
+          the row may wrap as a last resort, so nothing is ever cut.
+          At sm+ every class is identical to before — desktop unchanged. */}
+      <div className="max-w-7xl mx-auto min-h-14 py-1.5 px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-2 sm:gap-8">
         <div className="flex flex-col items-start leading-none gap-1 shrink-0">
           <a
             href="#/"
@@ -20,7 +25,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               e.preventDefault();
               onNavigate('/');
             }}
-            className="font-display text-base sm:text-lg font-bold tracking-tight text-white hover:text-sky-300 transition-colors whitespace-nowrap"
+            className="font-display text-sm sm:text-lg font-bold tracking-tight text-white hover:text-sky-300 transition-colors whitespace-nowrap"
           >
             منصة أبو معاذ
           </a>
@@ -33,7 +38,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
         <nav
           aria-label="التنقل الرئيسي"
-          className="flex items-center gap-5 sm:gap-7 text-sm font-medium"
+          className="flex items-center gap-3 sm:gap-7 text-xs sm:text-sm font-medium"
         >
           <a
             href="#/"
@@ -70,7 +75,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             href={GITHUB_PROFILE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             <span>GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
