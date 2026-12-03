@@ -73,3 +73,37 @@ export function buildAppsContextPayload(
     };
   });
 }
+
+// /api/chat reply shape (cycle 9, (ح5) 401 — the daily quota, backlog
+// 278): the server answers 200 with `rateLimited: true` + `remaining`
+// when the visitor hit 20 questions/day (functions/api/chat.ts), but
+// nothing in src/ ever read `rateLimited` — the visitor saw a polite
+// reply and kept typing into a dead chat. This is the one place the
+// response is parsed (GeminiChatbot uses it): `rateLimited` and
+// `remaining` are passed through here so the chatbot can disable the
+// input with «بلغت حد 20 سؤالاً اليوم — عُد غداً». A malformed body
+// parses to «no reply» (the caller's generic error), never to a
+// fake rate-limit.
+export interface ChatApiResponse {
+  reply: string | null;
+  error: string | null;
+  rateLimited: boolean;
+  remaining: number | null;
+}
+
+export function parseChatResponse(data: unknown): ChatApiResponse {
+  if (!data || typeof data !== 'object') {
+    return { reply: null, error: null, rateLimited: false, remaining: null };
+  }
+  const record = data as Record<string, unknown>;
+  return {
+    reply: typeof record.reply === 'string' ? record.reply : null,
+    error: typeof record.error === 'string' ? record.error : null,
+    rateLimited: record.rateLimited === true,
+    remaining:
+      typeof record.remaining === 'number' &&
+      Number.isFinite(record.remaining)
+        ? record.remaining
+        : null,
+  };
+}
