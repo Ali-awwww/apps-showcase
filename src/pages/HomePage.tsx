@@ -1,10 +1,36 @@
 import { AlertTriangle, RotateCw, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppCard } from '../components/AppCard';
 import { ShareButton } from '../components/ShareButton';
 import { buildPlatformShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, FILTER_CATEGORIES } from '../data/apps';
 import { FilterCategory, ReadmesMap, ReleasesMap } from '../types/app';
+
+// Last-known release dates, cached in localStorage after each successful
+// load. The grid is sorted by release date, but the dates are unknown
+// while loading — so the loading grid used to render in catalog order and
+// then jump to date order, in a different arrangement on every reload.
+// Sorting the loading grid by the cached dates makes its order match the
+// final order whenever nothing was re-released since the last visit
+// (the common case, including every QA reload). First visit ever (no
+// cache) still renders in catalog order while loading.
+const ORDER_CACHE_KEY = 'muadh-app-order-v1';
+
+function readCachedOrder(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(ORDER_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [repo, ms] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof ms === 'number' && Number.isFinite(ms)) out[repo] = ms;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 interface HomePageProps {
   releases: ReleasesMap;
@@ -28,6 +54,33 @@ export function HomePage({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] =
     useState<FilterCategory>('الكل');
+  const cachedOrderRef = useRef<Record<string, number> | null>(null);
+  if (cachedOrderRef.current === null) {
+    cachedOrderRef.current = readCachedOrder();
+  }
+
+  // Remember the fresh release dates after every load, so the next
+  // visit's loading grid can already sort in final order (see above).
+  useEffect(() => {
+    if (isAnyLoading) return;
+    try {
+      const map: Record<string, number> = {};
+      for (const app of APPS_CATALOG) {
+        const state = releases[app.repo];
+        if (state?.status === 'ready') {
+          const ms = Date.parse(state.release?.publishedAt ?? '');
+          if (Number.isFinite(ms)) map[app.repo] = ms;
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        localStorage.setItem(ORDER_CACHE_KEY, JSON.stringify(map));
+        cachedOrderRef.current = map;
+      }
+    } catch {
+      // LocalStorage unavailable (private mode, etc.) — the grid just
+      // falls back to catalog order while loading. Nothing breaks.
+    }
+  }, [isAnyLoading, releases]);
 
   const filteredApps = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -60,21 +113,23 @@ export function HomePage({
       );
     });
 
-    // Sort by latest release first, once the GitHub fetch has finished.
-    // Apps with a published release come first (newest first); apps with
-    // no release yet («قريباً») or a failed fetch keep their catalog order
-    // at the end, so nothing disappears or breaks the page. The «جديد»
-    // badge logic is untouched.
-    if (isAnyLoading) {
-      return filtered;
-    }
+    // Sort by latest release first. The sort runs during loading too,
+    // using the cached dates from the last visit when the live dates
+    // have not arrived yet — so the loading order matches the final
+    // order instead of jumping after load. Apps with a published
+    // release come first (newest first); apps with no release yet
+    // («قريباً») or a failed fetch keep their catalog order at the end,
+    // so nothing disappears or breaks the page. The «جديد» badge logic
+    // is untouched.
     const publishedMs = (repo: string): number | null => {
       const state = releases[repo];
-      if (state?.status !== 'ready') {
-        return null;
+      if (state?.status === 'ready') {
+        const ms = Date.parse(state.release?.publishedAt ?? '');
+        if (Number.isFinite(ms)) return ms;
       }
-      const ms = Date.parse(state.release?.publishedAt ?? '');
-      return Number.isFinite(ms) ? ms : null;
+      // Loading (or failed) — fall back to the last-known date so the
+      // card stays where it will land once the data arrives.
+      return cachedOrderRef.current?.[repo] ?? null;
     };
     return [...filtered].sort((a, b) => {
       const da = publishedMs(a.repo);
@@ -115,15 +170,15 @@ export function HomePage({
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-sky-300 font-medium">
             <span>المطور: أبو معاذ</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {APPS_CATALOG.length} تطبيقات
-            </span>
+            {/* Plain body font, NOT font-mono-tabular: JetBrains Mono has
+                no Arabic glyphs, so the Arabic words rendered as empty
+                boxes (tofu). The count + word are one template string so
+                the space after the number cannot be lost ("9تطبيقات"). */}
+            <span>{`${APPS_CATALOG.length} تطبيقات`}</span>
             {!isAnyLoading && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">
-                  {releasedCount} إصدار متاح
-                </span>
+                <span>{`${releasedCount} إصدار متاح`}</span>
               </>
             )}
           </div>
@@ -164,7 +219,7 @@ export function HomePage({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث عن تطبيق بالاسم أو محتوى README..."
+              placeholder="ابحث عن تطبيق بالاسم أو الوصف أو المزايا..."
               className="w-full min-h-[48px] pr-12 pl-12 py-3 rounded-xl bg-[#071127] border border-sky-400/25 text-white placeholder:text-slate-400 text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none transition-colors"
             />
             {searchQuery && (
