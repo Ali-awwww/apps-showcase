@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Tailwind v4 scans every text file for class strings — including the
+   review docs, whose prose quotes the old `h-[min(82vh,620px)]` class
+   and made the build emit that dead rule (cycle 7 fix round, QA-7 O2).
+   The docs are prose, not UI: exclude them from content scanning. */
+@source not "../review";
+
 @layer base {
   :root {
     --bg-void: #030712;
