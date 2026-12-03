@@ -15,6 +15,9 @@ const FEATURES_HEADING_KEYWORDS = [
   'features',
   'feature',
   'ماذا يفعل',
+  // Sibaq's README lists what the game offers under "طريقة اللعب"
+  // (gameplay bullets) — without this, its features section was empty.
+  'طريقة اللعب',
 ];
 
 const INSTALL_USAGE_HEADING_KEYWORDS = [
