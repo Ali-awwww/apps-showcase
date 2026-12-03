@@ -1,5 +1,11 @@
 import { Check, Link2, MessageCircle, Send, Share2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   copyText,
   nativeShare,
@@ -33,7 +39,58 @@ export function ShareButton({
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  // Viewport position of the open menu (fixed positioning). Measured from
+  // the trigger button so the menu never covers the controls above it.
+  const [menuStyle, setMenuStyle] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+
+  // Place the menu BELOW the button when there is room, otherwise ABOVE
+  // it — and always clamped inside the viewport horizontally. The old
+  // menu always opened upward (absolute bottom-full), so on the detail
+  // page it covered the app title and the "عرض README كاملاً على GitHub"
+  // button above it; on a short viewport it could also run off the top.
+  const updateMenuPosition = useCallback(() => {
+    const btn = buttonRef.current;
+    const menu = menuRef.current;
+    if (!btn || !menu) {
+      return;
+    }
+    const rect = btn.getBoundingClientRect();
+    const menuHeight = menu.offsetHeight;
+    const menuWidth = menu.offsetWidth;
+    const gap = 8;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top =
+      spaceBelow >= menuHeight + gap
+        ? rect.bottom + gap
+        : Math.max(8, rect.top - gap - menuHeight);
+    const left = Math.min(
+      Math.max(rect.left, 8),
+      Math.max(8, window.innerWidth - menuWidth - 8)
+    );
+    setMenuStyle({ top, left });
+  }, []);
+
+  // Measure after the menu mounts (useLayoutEffect: before paint, so the
+  // menu never flashes in the wrong place) and re-measure while it is
+  // open if the viewport moves.
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    updateMenuPosition();
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', updateMenuPosition, true);
+    return () => {
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
+    };
+  }, [menuOpen, updateMenuPosition]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -71,8 +128,9 @@ export function ShareButton({
   };
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} className="shrink-0">
       <button
+        ref={buttonRef}
         type="button"
         onClick={handleShareClick}
         aria-label={label}
@@ -93,8 +151,17 @@ export function ShareButton({
             className="fixed inset-0 z-30 cursor-default bg-transparent"
           />
           <div
+            ref={menuRef}
             role="menu"
-            className="absolute bottom-full end-0 z-40 mb-2 w-[220px] rounded-xl border border-sky-400/30 bg-[#071127] p-1.5 shadow-2xl shadow-black/60"
+            // Fixed + measured: below the button when it fits, above it
+            // when it does not. Hidden until measured so it never flashes
+            // at the top-left corner on the first frame.
+            style={
+              menuStyle
+                ? { top: menuStyle.top, left: menuStyle.left }
+                : { visibility: 'hidden' }
+            }
+            className="fixed z-40 w-[220px] rounded-xl border border-sky-400/30 bg-[#071127] p-1.5 shadow-2xl shadow-black/60"
           >
             <a
               href={whatsappShareUrl(text, url)}
