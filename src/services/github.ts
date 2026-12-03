@@ -87,6 +87,10 @@ function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
     apkUrl: apkAsset ? apkAsset.browser_download_url : null,
     apkName: apkAsset ? apkAsset.name : null,
     apkSizeBytes: apkAsset && typeof apkAsset.size === 'number' ? apkAsset.size : null,
+    apkDownloadCount:
+      apkAsset && typeof apkAsset.download_count === 'number'
+        ? apkAsset.download_count
+        : null,
     deltaUrl: deltaAsset ? deltaAsset.browser_download_url : null,
     deltaName: deltaAsset ? deltaAsset.name : null,
     deltaSizeBytes:
