@@ -4,6 +4,7 @@ import { AppCard } from '../components/AppCard';
 import { ShareButton } from '../components/ShareButton';
 import { buildPlatformShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, FILTER_CATEGORIES } from '../data/apps';
+import { formatSearchResultCount, matchesAppSearch } from '../lib/appSearch';
 import { FilterCategory, ReadmesMap, ReleasesMap } from '../types/app';
 
 // Last-known release dates, cached in localStorage after each successful
@@ -97,19 +98,14 @@ export function HomePage({
         return true;
       }
 
-      const readme = readmes[app.repo]?.readme;
-      // Match only the curated fields — never the full README body:
-      // rawMarkdown contains words (e.g. «الأذان» inside مساعد المسلم's
-      // features/body) that would wrongly match unrelated apps.
-      const readmeText = readme
-        ? `${readme.description || ''} ${readme.features.join(' ')}`.toLowerCase()
-        : '';
-
-      return (
-        app.name.toLowerCase().includes(query) ||
-        app.repo.toLowerCase().includes(query) ||
-        app.category.toLowerCase().includes(query) ||
-        readmeText.includes(query)
+      // Cycle 7 (backlog 261): also matches the release tag and the
+      // changelog body, so «1.5.10» or a word from the notes finds the
+      // app. See src/lib/appSearch.ts.
+      return matchesAppSearch(
+        app,
+        readmes[app.repo]?.readme ?? null,
+        releases[app.repo]?.release ?? null,
+        query
       );
     });
 
@@ -288,19 +284,43 @@ export function HomePage({
           </div>
         </div>
 
-        {isAnyLoading && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#07132c] border border-sky-400/25 text-sm text-sky-200"
-          >
-            <RotateCw
-              className="w-4 h-4 text-[#00b4ff] animate-spin shrink-0"
-              aria-hidden="true"
-            />
-            <span>جاري جلب أحدث الإصدارات وملفات README مباشرة من GitHub...</span>
-          </div>
-        )}
+        {/* Reserved row (cycle 7, QA M4a follow-up c): the loading banner
+            used to unmount when the data arrived and the grid jumped up
+            ~64px once per visit. This wrapper is always rendered with a
+            min-height equal to the banner's own height, so the grid
+            never moves: 66px while the banner wraps to two lines
+            (viewport < 455px — banner text measures 362.5px, inner
+            width is viewport − 92px) and 46px once it fits on one line.
+            Cost, stated honestly: the row stays as blank space after
+            loading when no search is active — the grid trades one jump
+            per visit for a fixed gap. While loading it holds the
+            banner; once loaded it holds the «N نتيجة» line (cycle 7,
+            backlog 261) whenever a search or a category filter is
+            active, so the reserved space is used, not just blank. */}
+        <div className="min-h-[66px] min-[455px]:min-h-[46px] flex items-center">
+          {isAnyLoading ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="w-full flex items-center gap-3 px-4 py-3 rounded-xl bg-[#07132c] border border-sky-400/25 text-sm text-sky-200"
+            >
+              <RotateCw
+                className="w-4 h-4 text-[#00b4ff] animate-spin shrink-0"
+                aria-hidden="true"
+              />
+              <span>جاري جلب أحدث الإصدارات وملفات README مباشرة من GitHub...</span>
+            </div>
+          ) : searchQuery.trim() || selectedCategory !== 'الكل' ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="text-sm text-slate-400"
+            >
+              {formatSearchResultCount(filteredApps.length)}
+              {selectedCategory !== 'الكل' ? ` في تصنيف «${selectedCategory}»` : ''}
+            </p>
+          ) : null}
+        </div>
 
         {hasAnyError && (
           <div
