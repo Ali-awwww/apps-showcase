@@ -18,7 +18,9 @@ interface ExpectMatchers {
   toBeTruthy(): void;
   toBeFalsy(): void;
   toBeGreaterThan(n: number): void;
+  toBeGreaterThanOrEqual(n: number): void;
   toBeLessThan(n: number): void;
+  toBeLessThanOrEqual(n: number): void;
   toMatch(pattern: string | RegExp): void;
   toHaveLength(n: number): void;
 }
