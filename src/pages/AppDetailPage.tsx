@@ -5,7 +5,6 @@ import {
   Check,
   Download,
   ExternalLink,
-  ImageOff,
   Play,
   RefreshCw,
   RotateCw,
@@ -344,11 +343,21 @@ export function AppDetailPage({
                     that predates it) nothing renders here — no dead link. */}
                 {hasDelta && release?.deltaUrl && (
                   <div className="space-y-1">
+                    {/* The delta filename is long (36 chars, ~302px in
+                        JetBrains Mono @14px) and the link used to be a
+                        single nowrap line (~503px total) inside a section
+                        with overflow-hidden — so at 360 (278px of
+                        content) the tail of the filename, the part that
+                        says which version it updates from
+                        (from-1.3.8+323), was silently clipped (cycle 6,
+                        backlog 291). The link now wraps: label on line 1,
+                        filename on line 2 with break-all so no character
+                        is ever cut. */}
                     <a
                       href={release.deltaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex flex-wrap max-w-full items-center gap-2 transition-colors"
                     >
                       <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>
@@ -356,7 +365,7 @@ export function AppDetailPage({
                         {deltaSizeLabel ? ` (${deltaSizeLabel})` : ''}
                       </span>
                       {release.deltaName && (
-                        <span className="font-mono-tabular font-normal text-slate-400" dir="ltr">
+                        <span className="font-mono-tabular font-normal text-slate-400 break-all min-w-0" dir="ltr">
                           {release.deltaName}
                         </span>
                       )}
@@ -426,7 +435,7 @@ export function AppDetailPage({
                 >
                   {status === 'loading' ? 'جاري التحقق...' : 'قريباً'}
                 </button>
-                <p className="text-xs sm:text-sm text-slate-400">
+                <p className="text-sm text-slate-400">
                   {status === 'loading'
                     ? 'جاري فحص أحدث إصدار من مستودع GitHub...'
                     : hasRelease && !release?.apkUrl
@@ -566,20 +575,31 @@ export function AppDetailPage({
       </section>
       )}
 
-      <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
-        <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-          لقطات الشاشة
-        </h2>
-        <div className="rounded-xl border border-dashed border-sky-400/25 bg-[#040a18] py-10 px-6 flex flex-col items-center justify-center gap-3 text-center">
-          <ImageOff
-            className="w-7 h-7 text-sky-300/60"
-            aria-hidden="true"
-          />
-          <p className="text-sm sm:text-base font-medium text-slate-300">
-            لا توجد لقطات شاشة منشورة بعد في المستودع
-          </p>
-        </div>
-      </section>
+      {/* Screenshots (cycle 6, backlog 257): the section renders ONLY
+          when the app actually has screenshots (AppDefinition.screenshots
+          — site paths under public/screenshots/<repo>/). With zero
+          screenshots it stays hidden instead of showing a permanent
+          empty box, per the cycle-3 hide-empty-sections rule. No
+          screenshots are invented here — the real ones come from Ali's
+          phone later, and adding them is then a data-only change. */}
+      {app.screenshots && app.screenshots.length > 0 && (
+        <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
+          <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+            لقطات الشاشة
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {app.screenshots.map((src) => (
+              <img
+                key={src}
+                src={src}
+                alt={`لقطة شاشة من ${app.name}`}
+                loading="lazy"
+                className="rounded-xl border border-sky-400/20 w-full"
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </main>
   );
 }
