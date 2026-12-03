@@ -26,6 +26,12 @@ export interface ServerLatestApp {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  // Differential-update file (xdelta), when the release attaches one.
+  // May be absent (undefined) in old KV cache entries (key v1) that
+  // predate the field — the conversion below tolerates that with `?? null`.
+  deltaUrl?: string | null;
+  deltaName?: string | null;
+  deltaSizeBytes?: number | null;
   htmlUrl: string | null;
   body: string | null;
   isNew: boolean;
@@ -79,6 +85,9 @@ function serverItemToReleaseState(item: ServerLatestApp): RepoReleaseState {
       apkUrl: item.apkUrl,
       apkName: item.apkName,
       apkSizeBytes: item.apkSizeBytes,
+      deltaUrl: item.deltaUrl ?? null,
+      deltaName: item.deltaName ?? null,
+      deltaSizeBytes: item.deltaSizeBytes ?? null,
       isNew: item.isNew ?? isWithinLastSevenDays(item.publishedAt),
     };
     return {
