@@ -4,11 +4,12 @@ import {
   RepoReadmeState,
   RepoReleaseState,
 } from '../types/app';
-import { getWebButtonLabel } from '../data/apps';
+import { getAppRouteSlug, getWebButtonLabel } from '../data/apps';
 import { AppGeometricIcon } from './AppGeometricIcon';
 import { ShareButton } from './ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
+import { formatFileSize } from '../services/github';
 
 interface AppCardProps {
   app: AppDefinition;
@@ -73,9 +74,22 @@ export function AppCard({
         {release.formattedDate && (
           <>
             <span aria-hidden="true">·</span>
-            <span>{release.formattedDate}</span>
+            {/* nowrap: the Arabic date used to wrap mid-date onto two lines
+                (Muslim Assistant card). It now moves to the next line whole. */}
+            <span className="whitespace-nowrap">{release.formattedDate}</span>
           </>
         )}
+        {release.apkSizeBytes ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              className="font-mono-tabular text-slate-300 whitespace-nowrap"
+              dir="ltr"
+            >
+              {formatFileSize(release.apkSizeBytes)}
+            </span>
+          </>
+        ) : null}
       </>
     );
   };
@@ -139,7 +153,7 @@ export function AppCard({
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-white leading-snug">
                   <a
-                    href={`#/app/${encodeURIComponent(app.repo)}`}
+                    href={`#/app/${encodeURIComponent(getAppRouteSlug(app.repo))}`}
                     onClick={(e) => {
                       e.preventDefault();
                       onOpenDetails(app.repo);
@@ -168,13 +182,22 @@ export function AppCard({
         {renderCardDescription()}
       </div>
 
-      <div className="pt-4 border-t border-sky-400/15 flex flex-col sm:flex-row items-stretch gap-2.5">
+      {/* Button row: flex-wrap + flexible buttons. Four buttons (download,
+          web, details, share — five on Android with "افتح التطبيق") used to
+          sit in one nowrap row and overflow the card, clipping the
+          "التفاصيل" button at the left edge on market + Sibaq cards. The
+          row now wraps onto two lines instead of overflowing. Share is
+          the one button WITHOUT flex-1 (see its className below): it is
+          the button that wraps alone, and growing would stretch it to
+          a lone full-width orphan on 3-button cards. */}
+      <div className="pt-4 border-t border-sky-400/15 space-y-2">
+        <div className="flex flex-wrap items-stretch gap-2.5">
         {hasApk && release?.apkUrl ? (
           <a
             href={release.apkUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             {showOpenApp ? (
               <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -188,7 +211,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{getWebButtonLabel(app)}</span>
@@ -198,7 +221,7 @@ export function AppCard({
             type="button"
             disabled
             aria-disabled="true"
-            className="flex-1 min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <span>{status === 'loading' ? 'جاري التحقق...' : 'قريباً'}</span>
           </button>
@@ -213,7 +236,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+            className="flex-1 min-w-[120px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{getWebButtonLabel(app)}</span>
@@ -223,7 +246,7 @@ export function AppCard({
         {showOpenApp && openAppUrl && (
           <a
             href={openAppUrl}
-            className="min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+            className="flex-1 min-w-[120px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>افتح التطبيق</span>
@@ -233,7 +256,7 @@ export function AppCard({
         <button
           type="button"
           onClick={() => onOpenDetails(app.repo)}
-          className="min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          className="flex-1 min-w-[110px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
         >
           <span>التفاصيل</span>
           <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -242,8 +265,32 @@ export function AppCard({
         <ShareButton
           title={`${app.name} — منصة أبو معاذ`}
           text={buildShareText(app.name)}
-          url={buildAppShareUrl(app.repo)}
+          url={buildAppShareUrl(getAppRouteSlug(app.repo))}
+          // D1 fix (cycle 3 fix round): NO flex-1 here. The other buttons
+          // expand across their line, but Share is the button that wraps
+          // alone onto row 2 on 3-button cards (150+110+10=270, +110=390
+          // > 341.3 px inner width) and on Sibaq/Android row 3 — with
+          // flex-1 it stretched to the full 341 px as a lone orphan.
+          // Without flex-1 it keeps its natural width (min-w 110 px),
+          // fully visible and tappable, and the row looks like a normal
+          // wrapped button, not a stretched banner.
+          className="min-w-[110px]"
         />
+        </div>
+
+        {/* "افتح التطبيق" is Android-only, so on desktop the button never
+            appears — which kept generating false defect reports. State
+            that explicitly where the button would be, instead of
+            pretending it exists on desktop. Only for apps that declare
+            a custom scheme (phone-agent, sadiq, sibaq). */}
+        {hasApk &&
+          app.androidPackage &&
+          app.androidScheme &&
+          !isAndroid() && (
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              زر «افتح التطبيق» يظهر على هواتف أندرويد فقط.
+            </p>
+          )}
       </div>
     </article>
   );
