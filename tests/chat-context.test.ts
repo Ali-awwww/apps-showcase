@@ -38,6 +38,7 @@ function maServerItem(): LatestReleaseItem {
     apkUrl: MA_APK_URL,
     apkName: 'app-release.apk',
     apkSizeBytes: 91943909,
+    apkDownloadCount: 1234,
     deltaUrl: MA_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
@@ -93,6 +94,7 @@ function ctxItem(overrides: Partial<CtxItem>): CtxItem {
     releaseBody: 'تحديث',
     apkUrl: MA_APK_URL,
     apkSizeBytes: 91943909,
+    apkDownloadCount: 1234,
     deltaUrl: MA_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
@@ -134,6 +136,8 @@ describe('256/289/290 — buildLatestJsonTable (server table)', () => {
     expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
+    // Cycle 8, (ح4) 335: the APK download count rides the same table.
+    expect(ma?.['تنزيلات APK']).toBe(1234);
     expect(ma?.['نسخة ويب']).toBe('لا توجد');
     expect(ma?.['فتح من الموقع']).toBe('لا');
   });
@@ -197,6 +201,9 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
     expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
+    // Cycle 8, (ح4) 335: the client fallback path carries the count too
+    // (ctxItem's apkDownloadCount is 1234).
+    expect(ma?.['تنزيلات APK']).toBe(1234);
     expect(ma?.['نسخة ويب']).toBe('لا توجد');
     expect(ma?.['فتح من الموقع']).toBe('لا');
     const market = rows.find((r) => r['المستودع'] === 'abu-jrin-market');
@@ -238,6 +245,7 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
           apkUrl: MA_APK_URL,
           apkName: 'app-release.apk',
           apkSizeBytes: 91943909,
+          apkDownloadCount: 1234,
           deltaUrl: MA_DELTA_URL,
           deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
           deltaSizeBytes: 8719773,
