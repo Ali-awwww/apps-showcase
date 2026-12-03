@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
   Check,
+  ChevronDown,
   Download,
   ExternalLink,
   Play,
@@ -18,6 +20,11 @@ import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { formatFileSize } from '../services/github';
+import {
+  fetchPreviousReleases,
+  type PreviousReleasesResponse,
+} from '../services/releases';
+import type { ServerLatestApp } from '../services/latest';
 import { ReadmesMap, ReleasesMap } from '../types/app';
 
 interface AppDetailPageProps {
@@ -35,6 +42,18 @@ export function AppDetailPage({
   onBackHome,
   onRetry,
 }: AppDetailPageProps) {
+  // Previous releases (cycle 7, backlog 258): fetched lazily, only when
+  // the visitor opens the collapsed section — never on page load, so the
+  // detail page costs no extra request for visitors who never look.
+  // Declared before the !app early return below so the hook order never
+  // depends on the route.
+  const [prevState, setPrevState] = useState<
+    | { status: 'idle' }
+    | { status: 'loading' }
+    | { status: 'ready'; releases: ServerLatestApp[] }
+    | { status: 'error' }
+  >({ status: 'idle' });
+
   const app = APPS_CATALOG.find((item) => item.repo === repo);
 
   if (!app) {
@@ -111,6 +130,22 @@ export function AppDetailPage({
     releaseState.status === 'error' || readmeState.status === 'error';
   const combinedErrorMessage =
     readmeState.errorMessage || errorMessage || 'تعذر جلب البيانات من GitHub.';
+
+  const loadPreviousReleases = () => {
+    if (prevState.status !== 'idle' && prevState.status !== 'error') {
+      return;
+    }
+    setPrevState({ status: 'loading' });
+    void fetchPreviousReleases(app.repo, release?.tagName ?? null).then(
+      (result: PreviousReleasesResponse | null) => {
+        setPrevState(
+          result === null
+            ? { status: 'error' }
+            : { status: 'ready', releases: result.releases }
+        );
+      }
+    );
+  };
 
   return (
     <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-10 pb-8 space-y-8">
@@ -210,13 +245,24 @@ export function AppDetailPage({
             </div>
           </div>
 
+          {/* Header buttons (cycle 7): «مشاركة» used to sit in this row
+              and orphaned alone on line 2 at viewport 566–702 (measured
+              with the real font: README 249.0 + repo 226.6 + Share 95.2
+              + gaps = 590.8px vs 486–606px of content). It now lives in
+              its own full-width ghost row below the header — the same
+              treatment cycle 6 gave the card Share (backlog 292) — so
+              it can never orphan. The two remaining buttons measure
+              485.6px together; below `sm` their padding is one step
+              smaller (px-3/px-4 instead of px-4/px-5, −16px total) so
+              they still fit at viewport 566 with a 16px margin instead
+              of 0.4px. */}
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {hasReadme && (
               <a
                 href={readme.htmlUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[48px] px-4 py-3 rounded-xl bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[48px] px-3 sm:px-4 py-3 rounded-xl bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
                 <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>عرض README كاملاً على GitHub</span>
@@ -227,19 +273,23 @@ export function AppDetailPage({
               href={githubRepoUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-4 sm:px-5 py-3 rounded-xl bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               <span>عرض المستودع على GitHub</span>
               <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
             </a>
-
-            <ShareButton
-              title={`${app.name} — منصة أبو معاذ`}
-              text={buildShareText(app.name)}
-              url={buildAppShareUrl(getAppRouteSlug(app.repo))}
-            />
           </div>
         </div>
+
+        {/* Share: full-width ghost row (cycle 7, see the header comment).
+            Same share sheet/menu as before — only the placement changed. */}
+        <ShareButton
+          title={`${app.name} — منصة أبو معاذ`}
+          text={buildShareText(app.name)}
+          url={buildAppShareUrl(getAppRouteSlug(app.repo))}
+          variant="ghost"
+          className="w-full"
+        />
 
         <div className="space-y-2">
           <h2 className="font-display text-sm font-bold text-sky-300">
@@ -543,6 +593,152 @@ export function AppDetailPage({
           {hasRelease && <ReleaseNotes body={release.body} />}
         </section>
       </div>
+
+      {/* Previous releases (cycle 7, backlog 258): the platform used to
+          show the latest release only. Collapsed by default and fetched
+          lazily on first open (GET /api/releases?repo=, 5-minute KV
+          cache server-side), so it costs nothing for visitors who never
+          look. The latest release is excluded from the list — it already
+          has its own section above. Hidden entirely while there is no
+          release at all. */}
+      {hasRelease && (
+        <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
+          <details
+            onToggle={(e) => {
+              if ((e.target as HTMLDetailsElement).open) {
+                loadPreviousReleases();
+              }
+            }}
+          >
+            <summary className="font-display text-lg sm:text-xl font-bold text-white cursor-pointer list-none flex items-center justify-between gap-3">
+              <span>إصدارات سابقة</span>
+              <span className="flex items-center gap-2 shrink-0">
+                {prevState.status === 'ready' && (
+                  <span className="text-xs sm:text-sm font-semibold text-sky-300">
+                    {prevState.releases.length === 0
+                      ? 'لا توجد'
+                      : `${prevState.releases.length} ${
+                          prevState.releases.length === 1
+                            ? 'إصدار'
+                            : prevState.releases.length === 2
+                              ? 'إصداران'
+                              : prevState.releases.length <= 10
+                                ? 'إصدارات'
+                                : 'إصداراً'
+                        }`}
+                  </span>
+                )}
+                <ChevronDown
+                  className="w-5 h-5 text-sky-300 shrink-0"
+                  aria-hidden="true"
+                />
+              </span>
+            </summary>
+
+            <div className="pt-4 space-y-3">
+              {prevState.status === 'idle' && (
+                <p className="text-sm text-slate-400">
+                  افتح هذا القسم لعرض الإصدارات الأقدم لهذا التطبيق.
+                </p>
+              )}
+              {prevState.status === 'loading' && (
+                <p className="text-sm text-slate-400">
+                  جاري جلب الإصدارات السابقة من GitHub...
+                </p>
+              )}
+              {prevState.status === 'error' && (
+                <div className="space-y-3">
+                  <p className="text-sm text-amber-200/90">
+                    تعذّر جلب الإصدارات السابقة من GitHub.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={loadPreviousReleases}
+                    className="min-h-[44px] px-4 py-2 rounded-lg bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <RotateCw className="w-4 h-4" aria-hidden="true" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                </div>
+              )}
+              {prevState.status === 'ready' &&
+                (prevState.releases.length === 0 ? (
+                  <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
+                    لا توجد إصدارات سابقة — هذا هو الإصدار الوحيد المنشور
+                    لهذا التطبيق حتى الآن.
+                  </p>
+                ) : (
+                  <ul className="space-y-3">
+                    {prevState.releases.map((prev) => (
+                      <li
+                        key={prev.tag ?? prev.publishedAt ?? prev.repo}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-sky-400/15 bg-[#060f24]/70 px-4 py-3"
+                      >
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm min-w-0">
+                          <span
+                            className="font-mono-tabular text-sky-300 font-semibold"
+                            dir="ltr"
+                          >
+                            {prev.tag}
+                          </span>
+                          {prev.damascusDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-slate-300 whitespace-nowrap">
+                                {prev.damascusDate}
+                              </span>
+                            </>
+                          )}
+                          {prev.apkSizeBytes ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className="font-mono-tabular text-slate-300"
+                                dir="ltr"
+                              >
+                                {formatFileSize(prev.apkSizeBytes)}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {prev.apkUrl && (
+                            <a
+                              href={prev.apkUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                            >
+                              <Download
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>تحميل APK</span>
+                            </a>
+                          )}
+                          {prev.htmlUrl && (
+                            <a
+                              href={prev.htmlUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[40px] px-3 py-1.5 rounded-lg text-sky-300 hover:text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                            >
+                              <span>عرض على GitHub</span>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            </a>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ))}
+            </div>
+          </details>
+        </section>
+      )}
 
       {showInstallSection && (
       <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
