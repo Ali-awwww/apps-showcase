@@ -32,6 +32,7 @@ function maItem(overrides: Partial<LatestReleaseItem> = {}): LatestReleaseItem {
       'https://github.com/Ali-awwww/muslim-assistant/releases/tag/v1.3.9%2B324',
     body: 'تحديث',
     isNew: true,
+    fetchError: false,
     ...overrides,
   };
 }
