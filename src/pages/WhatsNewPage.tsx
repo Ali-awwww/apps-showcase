@@ -54,75 +54,24 @@ export function WhatsNewPage({
     });
   }, [releases]);
 
-  return (
-    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-10 pb-8 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-2">
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-            ما الجديد
-          </h1>
-          <p className="text-sm sm:text-base text-slate-300">
-            جميع التطبيقات التي لها إصدار منشور على GitHub، مرتبة من الأحدث إلى
-            الأقدم.
-          </p>
-          {latestAgeText && (
-            <p className="text-xs sm:text-sm text-sky-300/85">{latestAgeText}</p>
-          )}
-        </div>
+  // Cycle 9, (ح5) 402 (backlog 283): «جديد هذا الأسبوع» — the page
+  // used to list everything newest-first with only a «جديد» badge on
+  // the card. isNew apps now lead under their own heading, the rest
+  // follow under «الإصدارات الأقدم». Sorted newest-first, the isNew
+  // entries are already at the top, so the split is just a partition.
+  const newApps = useMemo(
+    () => releasedApps.filter(({ release }) => release.isNew),
+    [releasedApps]
+  );
+  const olderApps = useMemo(
+    () => releasedApps.filter(({ release }) => !release.isNew),
+    [releasedApps]
+  );
 
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071127] border border-sky-400/25 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors self-start sm:self-auto shrink-0"
-        >
-          <ArrowRight className="w-4 h-4" aria-hidden="true" />
-          <span>كل التطبيقات</span>
-        </button>
-      </div>
-
-      {isAnyLoading && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#07132c] border border-sky-400/25 text-sm text-sky-200"
-        >
-          <RotateCw
-            className="w-4 h-4 text-[#00b4ff] animate-spin shrink-0"
-            aria-hidden="true"
-          />
-          <span>جاري فحص أحدث الإصدارات من GitHub...</span>
-        </div>
-      )}
-
-      {hasAnyError && (
-        <div
-          role="alert"
-          className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 rounded-xl bg-amber-950/40 border border-amber-400/40 text-amber-100"
-        >
-          <div className="flex items-start gap-3">
-            <AlertTriangle
-              className="w-5 h-5 text-amber-300 shrink-0 mt-0.5"
-              aria-hidden="true"
-            />
-            <p className="text-sm">
-              {errorBannerMessage ||
-                'تعذر جلب بعض الإصدارات من GitHub بسبب خطأ في الشبكة أو حد الطلبات.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="min-h-[44px] px-5 py-2.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 inline-flex items-center justify-center gap-2 shrink-0"
-          >
-            <RotateCw className="w-4 h-4" aria-hidden="true" />
-            <span>إعادة المحاولة</span>
-          </button>
-        </div>
-      )}
-
-      {releasedApps.length > 0 ? (
-        <div className="space-y-6">
-          {releasedApps.map(({ app, release }) => (
+  // One entry card, rendered in both groups below so the
+  // «جديد هذا الأسبوع» split does not duplicate the markup.
+  const renderEntries = (entries: ReleasedAppEntry[]) =>
+    entries.map(({ app, release }) => (
             <article
               key={app.repo}
               className="cyber-card rounded-2xl p-6 space-y-5"
@@ -226,7 +175,94 @@ export function WhatsNewPage({
                 <ReleaseNotes body={release.body} compact />
               </div>
             </article>
-          ))}
+    ));
+
+  return (
+    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-10 pb-8 space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+            ما الجديد
+          </h1>
+          <p className="text-sm sm:text-base text-slate-300">
+            جميع التطبيقات التي لها إصدار منشور على GitHub، مرتبة من الأحدث إلى
+            الأقدم.
+          </p>
+          {latestAgeText && (
+            <p className="text-xs sm:text-sm text-sky-300/85">{latestAgeText}</p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onBackHome}
+          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#071127] border border-sky-400/25 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors self-start sm:self-auto shrink-0"
+        >
+          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          <span>كل التطبيقات</span>
+        </button>
+      </div>
+
+      {isAnyLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#07132c] border border-sky-400/25 text-sm text-sky-200"
+        >
+          <RotateCw
+            className="w-4 h-4 text-[#00b4ff] animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span>جاري فحص أحدث الإصدارات من GitHub...</span>
+        </div>
+      )}
+
+      {hasAnyError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 rounded-xl bg-amber-950/40 border border-amber-400/40 text-amber-100"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="w-5 h-5 text-amber-300 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <p className="text-sm">
+              {errorBannerMessage ||
+                'تعذر جلب بعض الإصدارات من GitHub بسبب خطأ في الشبكة أو حد الطلبات.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="min-h-[44px] px-5 py-2.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <RotateCw className="w-4 h-4" aria-hidden="true" />
+            <span>إعادة المحاولة</span>
+          </button>
+        </div>
+      )}
+
+      {releasedApps.length > 0 ? (
+        <div className="space-y-6">
+          {newApps.length > 0 && (
+            <section className="space-y-6" aria-label="جديد هذا الأسبوع">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                جديد هذا الأسبوع
+              </h2>
+              {renderEntries(newApps)}
+            </section>
+          )}
+          {olderApps.length > 0 && (
+            <section className="space-y-6" aria-label="الإصدارات الأقدم">
+              {newApps.length > 0 && (
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                  الإصدارات الأقدم
+                </h2>
+              )}
+              {renderEntries(olderApps)}
+            </section>
+          )}
         </div>
       ) : (
         !isAnyLoading && (
