@@ -3,9 +3,11 @@
 import {
   CHAT_HISTORY_STORAGE_KEY,
   CHAT_SESSION_STORAGE_KEY,
+  CHAT_TRANSCRIPT_TTL_MS,
   clearStoredMessages,
   loadOrCreateSessionId,
   loadStoredMessages,
+  rotateSessionId,
   saveStoredMessages,
   type ChatMessage,
 } from '../src/services/chatHistory';
@@ -61,10 +63,18 @@ describe('loadOrCreateSessionId', () => {
 });
 
 describe('load/saveStoredMessages', () => {
-  test('round-trips the transcript across a reload', () => {
+  test('round-trips the transcript across a reload (with timestamps)', () => {
     const { storage } = fakeStorage();
     saveStoredMessages(storage, MESSAGES);
-    expect(loadStoredMessages(storage)).toEqual(MESSAGES);
+    const loaded = loadStoredMessages(storage);
+    expect(loaded?.length).toBe(MESSAGES.length);
+    loaded?.forEach((m, i) => {
+      expect(m.id).toBe(MESSAGES[i].id);
+      expect(m.role).toBe(MESSAGES[i].role);
+      expect(m.text).toBe(MESSAGES[i].text);
+      // Saved turns are stamped, so they age from the save.
+      expect(typeof m.ts).toBe('number');
+    });
   });
 
   test('empty, missing and corrupt entries load as null', () => {
@@ -107,6 +117,71 @@ describe('load/saveStoredMessages', () => {
     expect(loaded?.[19].id).toBe('m-24');
   });
 
+  test('the 20-message cap also applies on the LOAD path (cycle 7, M4a)', () => {
+    // The save path was tested above; this stores 25 turns RAW, the way
+    // an older client (or a tampered entry) could have left them, and
+    // loads them back. The load must still cap at 20.
+    const { storage } = fakeStorage();
+    const many: ChatMessage[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      text: `msg ${i}`,
+    }));
+    storage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify(many));
+    const loaded = loadStoredMessages(storage);
+    expect(loaded?.length).toBe(20);
+    expect(loaded?.[0].id).toBe('m-5');
+    expect(loaded?.[19].id).toBe('m-24');
+  });
+
+  test('turns older than 24h are dropped on load (cycle 7, QA M4a-a)', () => {
+    const { storage } = fakeStorage();
+    const now = Date.now();
+    const old: ChatMessage = {
+      id: 'old',
+      role: 'user',
+      text: 'yesterday',
+      ts: now - 25 * 60 * 60 * 1000,
+    };
+    const fresh: ChatMessage = {
+      id: 'fresh',
+      role: 'assistant',
+      text: 'today',
+      ts: now - 60 * 1000,
+    };
+    storage.setItem(
+      CHAT_HISTORY_STORAGE_KEY,
+      JSON.stringify([old, fresh])
+    );
+    expect(loadStoredMessages(storage)?.map((m) => m.id)).toEqual(['fresh']);
+  });
+
+  test('an all-expired transcript loads as null (fresh conversation)', () => {
+    const { storage } = fakeStorage();
+    const old: ChatMessage = {
+      id: 'old',
+      role: 'user',
+      text: 'yesterday',
+      ts: Date.now() - 48 * 60 * 60 * 1000,
+    };
+    storage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify([old]));
+    expect(loadStoredMessages(storage)).toBeNull();
+  });
+
+  test('turns without a timestamp are kept once (legacy, pre-TTL format)', () => {
+    const { storage } = fakeStorage();
+    storage.setItem(
+      CHAT_HISTORY_STORAGE_KEY,
+      JSON.stringify([{ id: 'legacy', role: 'user', text: 'old format' }])
+    );
+    const loaded = loadStoredMessages(storage);
+    expect(loaded?.map((m) => m.id)).toEqual(['legacy']);
+    // …and the next save stamps them, so they age from then on.
+    saveStoredMessages(storage, loaded ?? []);
+    const restamped = loadStoredMessages(storage);
+    expect(typeof restamped?.[0].ts).toBe('number');
+  });
+
   test('clear removes the stored transcript', () => {
     const { storage, store } = fakeStorage();
     saveStoredMessages(storage, MESSAGES);
@@ -119,5 +194,27 @@ describe('load/saveStoredMessages', () => {
     saveStoredMessages(null, MESSAGES);
     clearStoredMessages(null);
     expect(loadStoredMessages(null)).toBeNull();
+  });
+});
+
+describe('session TTL + rotation (cycle 7)', () => {
+  test('the transcript TTL is exactly the server session TTL (24h)', () => {
+    expect(CHAT_TRANSCRIPT_TTL_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  test('rotateSessionId stores a fresh, different, valid id', () => {
+    const { storage, store } = fakeStorage();
+    const first = loadOrCreateSessionId(storage);
+    const rotated = rotateSessionId(storage);
+    expect(rotated).not.toBe(first);
+    expect(SESSION_ID_RE.test(rotated)).toBeTruthy();
+    expect(store.get(CHAT_SESSION_STORAGE_KEY)).toBe(rotated);
+    // The rotated id is reused on the next load.
+    expect(loadOrCreateSessionId(storage)).toBe(rotated);
+  });
+
+  test('rotateSessionId works with null storage (visit-only id)', () => {
+    const id = rotateSessionId(null);
+    expect(SESSION_ID_RE.test(id)).toBeTruthy();
   });
 });
