@@ -16,7 +16,7 @@ import { QrCodeBox } from '../components/QrCodeBox';
 import { ReleaseNotes } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
-import { APPS_CATALOG, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
+import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { formatFileSize } from '../services/github';
 import { ReadmesMap, ReleasesMap } from '../types/app';
@@ -45,7 +45,7 @@ export function AppDetailPage({
           <h1 className="font-display text-2xl font-bold text-white">
             التطبيق غير موجود
           </h1>
-          <p className="text-sm sm:text-base text-slate-300">
+          <p className="text-sm text-base text-slate-300">
             تعذر العثور على التطبيق المطلوب في قائمة المنصة.
           </p>
           <button
@@ -97,6 +97,15 @@ export function AppDetailPage({
 
   const readme = readmeState.readme;
   const hasReadme = readmeState.status === 'ready' && readmeState.exists && readme !== null;
+  // Empty sections are hidden instead of showing "غير مذكور في README":
+  // Sibaq's features + install sections were empty, and the empty
+  // features card left a big blank space in the right column next to
+  // the changelog. A section only renders while loading / on error /
+  // when there is no README ("قريباً") or when it actually has content.
+  const showFeaturesSection =
+    readmeState.status !== 'ready' || (readme?.features.length ?? 0) > 0;
+  const showInstallSection =
+    readmeState.status !== 'ready' || Boolean(readme?.installUsageMarkdown);
   const hasAnyError =
     releaseState.status === 'error' || readmeState.status === 'error';
   const combinedErrorMessage =
@@ -196,7 +205,7 @@ export function AppDetailPage({
             <ShareButton
               title={`${app.name} — منصة أبو معاذ`}
               text={buildShareText(app.name)}
-              url={buildAppShareUrl(app.repo)}
+              url={buildAppShareUrl(getAppRouteSlug(app.repo))}
             />
           </div>
         </div>
@@ -300,6 +309,15 @@ export function AppDetailPage({
                     يفتح التطبيق مباشرة إن كان مثبّتاً على هاتفك، وإلا ينقلك إلى تحميله. وزر «تحديث» ينزّل أحدث نسخة؛ ثبّتها فوق نسختك الحالية لتحديث التطبيق.
                   </p>
                 )}
+                {/* "افتح التطبيق" is Android-only: on desktop the button
+                    never appears, which kept generating false defect
+                    reports. Say so explicitly (apps with a custom scheme
+                    only: phone-agent, sadiq, sibaq). */}
+                {!isAndroid() && app.androidPackage && app.androidScheme && (
+                  <p className="text-xs sm:text-sm text-slate-400">
+                    زر «افتح التطبيق» يظهر على هواتف أندرويد فقط.
+                  </p>
+                )}
                 {app.webUrl && (
                   <p className="text-xs sm:text-sm text-slate-400">
                     نسخة الويب — تُفتح مباشرة في المتصفح، بلا تحميل.
@@ -363,7 +381,13 @@ export function AppDetailPage({
         </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* Two-column grid only when both sections exist; with the features
+          section hidden (empty), the changelog spans the full width
+          instead of leaving a blank column beside it. */}
+      <div
+        className={`grid grid-cols-1 gap-6 ${showFeaturesSection ? 'lg:grid-cols-2' : ''}`}
+      >
+        {showFeaturesSection && (
         <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
           <h2 className="font-display text-lg sm:text-xl font-bold text-white">
             المزايا
@@ -405,6 +429,7 @@ export function AppDetailPage({
               </p>
             ))}
         </section>
+        )}
 
         <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -445,6 +470,7 @@ export function AppDetailPage({
         </section>
       </div>
 
+      {showInstallSection && (
       <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
         <h2 className="font-display text-lg sm:text-xl font-bold text-white">
           التثبيت والاستخدام
@@ -473,6 +499,7 @@ export function AppDetailPage({
             </p>
           ))}
       </section>
+      )}
 
       <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
         <h2 className="font-display text-lg sm:text-xl font-bold text-white">
