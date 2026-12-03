@@ -9,12 +9,26 @@ import {
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { APPS_CATALOG } from '../data/apps';
 import { buildAppsContextPayload } from '../services/chatContext';
+import {
+  clearStoredMessages,
+  loadOrCreateSessionId,
+  loadStoredMessages,
+  saveStoredMessages,
+  type ChatMessage,
+} from '../services/chatHistory';
 import { ReadmesMap, ReleasesMap } from '../types/app';
 
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
+// localStorage access can throw outright in some private modes — never
+// let that break the chat. Null storage means "this visit only".
+function safeLocalStorage(): Pick<
+  Storage,
+  'getItem' | 'setItem' | 'removeItem'
+> | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
 }
 
 interface GeminiChatbotProps {
@@ -60,7 +74,16 @@ const QUICK_SUGGESTIONS = [
 
 export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
+  // Conversation history survives reload (cycle 6, backlog 279/297):
+  // the displayed transcript is restored from localStorage, and the
+  // session id is stable per browser instead of regenerated on every
+  // load — so the server-side KV session is reused rather than orphaned.
+  // The restored transcript is display-only: the server still builds
+  // the model history from its own KV session, so a stored 'assistant'
+  // turn can never be injected into the model.
+  const [messages, setMessages] = useState<ChatMessage[]>(
+    () => loadStoredMessages(safeLocalStorage()) ?? [WELCOME_MESSAGE]
+  );
   const [inputValue, setInputValue] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -72,13 +95,16 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   // this id; the server alone builds the conversation history (stored in
   // KV), so a forged 'assistant' turn can never be injected from the
   // browser. The message list above is display-only.
-  const [sessionId] = useState<string>(() => {
-    try {
-      return crypto.randomUUID();
-    } catch {
-      return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    }
-  });
+  const [sessionId] = useState<string>(() =>
+    loadOrCreateSessionId(safeLocalStorage())
+  );
+
+  // Persist the transcript after every change (new message, reply,
+  // reset). The welcome-only state is saved too — restoring it is the
+  // same as starting fresh.
+  useEffect(() => {
+    saveStoredMessages(safeLocalStorage(), messages);
+  }, [messages]);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -217,6 +243,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
     if (isSending) {
       return;
     }
+    clearStoredMessages(safeLocalStorage());
     setMessages([WELCOME_MESSAGE]);
     setErrorMsg(null);
     setFailedMessageText(null);
