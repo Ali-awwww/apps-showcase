@@ -54,6 +54,13 @@ export interface ParsedRelease {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  // Differential-update file (xdelta), when the release attaches one.
+  // Null when there is none — the detail page renders the delta link
+  // only when deltaUrl is present, so an absent field never shows a
+  // dead link (e.g. old KV cache entries that predate the field).
+  deltaUrl: string | null;
+  deltaName: string | null;
+  deltaSizeBytes: number | null;
   isNew: boolean;
 }
 
