@@ -117,6 +117,15 @@ export function getRepoGithubUrl(repo: string): string {
   return `${GITHUB_PROFILE_URL}/${repo}`;
 }
 
+// Display/route slug for an app: the repo name without leading dashes.
+// Repos such as "-AW" and "-Vibe-coding" start with a dash, which made
+// detail links read "#/app/-AW". Links and share URLs use this clean slug;
+// the router (App.tsx) still accepts the raw repo name too, so old
+// "#/app/-AW" links keep working.
+export function getAppRouteSlug(repo: string): string {
+  return repo.replace(/^-+/, '');
+}
+
 /** Label of the web-version button: «العب على الويب» for games, or the
  * app's own webLabel when its web version is not a game (the market). */
 export function getWebButtonLabel(app: AppDefinition): string {
