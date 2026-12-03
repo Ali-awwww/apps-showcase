@@ -67,6 +67,16 @@ function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
         asset.name.toLowerCase().endsWith('.apk') &&
         typeof asset.browser_download_url === 'string'
     ) ?? null;
+  // Client-side fallback, same pattern as the APK pick above: the
+  // first asset ending in `.delta` (the xdelta3 binaries shipped
+  // alongside carry no `.delta` suffix, so they are never picked).
+  const deltaAsset =
+    assets.find(
+      (asset) =>
+        typeof asset.name === 'string' &&
+        asset.name.toLowerCase().endsWith('.delta') &&
+        typeof asset.browser_download_url === 'string'
+    ) ?? null;
 
   return {
     tagName: raw.tag_name || '',
@@ -77,6 +87,10 @@ function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
     apkUrl: apkAsset ? apkAsset.browser_download_url : null,
     apkName: apkAsset ? apkAsset.name : null,
     apkSizeBytes: apkAsset && typeof apkAsset.size === 'number' ? apkAsset.size : null,
+    deltaUrl: deltaAsset ? deltaAsset.browser_download_url : null,
+    deltaName: deltaAsset ? deltaAsset.name : null,
+    deltaSizeBytes:
+      deltaAsset && typeof deltaAsset.size === 'number' ? deltaAsset.size : null,
     isNew: raw.published_at ? isWithinLastSevenDays(raw.published_at) : false,
   };
 }
