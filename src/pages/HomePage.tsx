@@ -4,7 +4,11 @@ import { AppCard } from '../components/AppCard';
 import { ShareButton } from '../components/ShareButton';
 import { buildPlatformShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, FILTER_CATEGORIES } from '../data/apps';
-import { formatSearchResultCount, matchesAppSearch } from '../lib/appSearch';
+import {
+  formatSearchResultCount,
+  matchesAppSearch,
+  rankAppSearch,
+} from '../lib/appSearch';
 import {
   HOME_SORT_MODES,
   sortHomeApps,
@@ -146,8 +150,37 @@ export function HomePage({
         releases[app.repo]?.status === 'ready'
           ? (releases[app.repo]?.release?.apkSizeBytes ?? null)
           : null,
+      // Cycle 9, (ح5) 400: «الأكثر تنزيلاً» — the count rides the
+      // same release payload as the size (ServerLatestApp.
+      // apkDownloadCount); unknown while loading, like the size.
+      apkDownloadCount:
+        releases[app.repo]?.status === 'ready'
+          ? (releases[app.repo]?.release?.apkDownloadCount ?? null)
+          : null,
     }));
-    return sortHomeApps(sortable, sortMode).map((entry) => entry.app);
+    const sorted = sortHomeApps(sortable, sortMode).map((entry) => entry.app);
+    // Cycle 9, (ح5) 406: when searching, relevance outranks the sort
+    // mode — a name match first, then tag/body, then description
+    // (rankAppSearch). Stable within each rank, so the chosen sort
+    // mode still orders apps of equal relevance.
+    if (query) {
+      sorted.sort(
+        (a, b) =>
+          rankAppSearch(
+            a,
+            readmes[a.repo]?.readme ?? null,
+            releases[a.repo]?.release ?? null,
+            query
+          ) -
+          rankAppSearch(
+            b,
+            readmes[b.repo]?.readme ?? null,
+            releases[b.repo]?.release ?? null,
+            query
+          )
+      );
+    }
+    return sorted;
   }, [searchQuery, selectedCategory, sortMode, readmes, releases, isAnyLoading]);
 
   const releasedCount = useMemo(() => {
