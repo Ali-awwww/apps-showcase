@@ -19,6 +19,101 @@ interface AppCardProps {
   onOpenDetails: (repo: string) => void;
 }
 
+// Cycle 8, (ح4) 334 (backlog 315): the release-meta line jumps one line
+// when the release arrives — the loading placeholder is 1 line while the
+// loaded meta wraps to 2 lines at narrow card widths. A fixed min-height
+// is wrong in BOTH directions (2 lines always leaves a dead line where
+// the meta fits on 1; 1 line always jumps where it wraps to 2), so the
+// reserve is width-aware via a Tailwind v4 container query: the card is
+// a `@container` and the meta line reserves calc(2lh + 4px)
+// (36px — a real wrapped 2-line meta, see below) only while the card's
+// CONTENT box is narrower than META_LINE_NARROW_CARD_MAX_PX.
+//
+// Container queries measure the CONTENT box, not the border box
+// (fix round, R1): the card's padding (p-5 = 20px each side below sm,
+// p-6 = 24px at sm+) sits outside the measured box, so `@max-[430px]`
+// fires while the border-box card is narrower than 470px below sm and
+// 478px at sm+. The threshold constant is still 430px of content box;
+// META_LINE_NARROW_CARD_MAX_PX and metaReservedLines model it in
+// border-box terms (card < 430) for the sweep, which is the
+// CONSERVATIVE side — the runtime reserve is a superset of the model,
+// so the sweep's coverage proof holds a fortiori. The only cost is
+// wider dead bands than the border-box model claimed (see below).
+//
+// Threshold derivation (HarfBuzz, repo fonts, live /api/latest snapshot
+// 2026-12-03, script /tmp/sweep315.py): the meta line is 7 atomic items
+// (category · tag · date · size) with 8px gaps; the longest loaded meta
+// (مساعد المسلم) totals 308.0px @13px and 288.0px @12px. Text column =
+// card − 2×card-padding − 48px icon − 14px gap = card − 110 (sm+, p-6)
+// or card − 102 (below sm, p-5). So 1 line needs card ≥ 418.0px at sm+
+// and ≥ 390.0px below sm; the sweep confirms the flip at viewport 423
+// (card 391, 1 line) and 909 (card 418.5, 1 line — by 0.5px). The
+// 430px threshold keeps a ~12px safety margin over the binding 418px
+// boundary, so a slightly longer tag/date in a future release still
+// lands inside the reserved region instead of jumping. The researcher's
+// suggested ~400px was checked against the same sweep and is WRONG at
+// sm+: cards 400–418px (viewports ~872–908) need 2 lines but 400px
+// would reserve 1 — the jump would survive there. Cost, stated
+// honestly (corrected in the fix round — the cycle-8 report's
+// 423–461 / 909–931 bands used the border-box model, and REVIEW-8's
+// R1 «466–525» sub-band is wrong: below 640px the main padding is
+// 16px, so the card reaches the 470px content-box boundary at viewport
+// 502, not 526): in the narrow bands just above each flip (viewports
+// 423–501 below sm, 909–1023 at md) the card reserves 2 lines for a
+// 1-line meta — one dead line, no jump. At lg (1024+) the widest card
+// is 389px, so the meta always needs 2 lines and the reserve is never
+// dead. The runtime-model sweep in tests/meta-line.test.ts replays
+// these exact bands. Exported for tests.
+//
+// Reserve height (fix round, R2): the old 2lh reserve was 32px, but
+// a real wrapped 2-line meta is 16 + 4 + 16 = 36px — the two 16px
+// lines plus the 4px `gap-y-1` between them — so loading (32px) →
+// loaded 2-line (36px) still jumped 4px at narrow widths (was 20px
+// before cycle 8). The reserve is now `calc(2lh + 4px)` = 36px, so a
+// 2-line meta lands exactly; a 1-line meta in a reserved card leaves
+// one dead line plus 4px. Dropping `gap-y-1` instead would also make
+// 2 lines exactly 32px, but it would change the LOADED spacing; the
+// calc keeps the loaded rendering untouched and only grows the
+// loading placeholder. Note `calc()` needs spaces around `+`, written
+// as underscores in the Tailwind arbitrary value.
+export const META_LINE_NARROW_CARD_MAX_PX = 430;
+
+// Width of the text column next to the 48px app icon (px).
+export function metaTextColumnWidth(
+  cardWidthPx: number,
+  viewportWidthPx: number
+): number {
+  const cardPad = viewportWidthPx < 640 ? 20 : 24;
+  return cardWidthPx - 2 * cardPad - 48 - 14;
+}
+
+// Lines the meta line must reserve at a card width (px).
+export function metaReservedLines(cardWidthPx: number): number {
+  return cardWidthPx < META_LINE_NARROW_CARD_MAX_PX ? 2 : 1;
+}
+
+// Greedy wrap count of atomic items (each item unbreakable, gapPx
+// between consecutive items on a line) in a column of the given width
+// — the same model as the measurement sweep.
+export function metaLinesForItems(
+  itemWidthsPx: number[],
+  textColumnWidthPx: number,
+  gapPx = 8
+): number {
+  let lines = 1;
+  let cur = 0;
+  for (const w of itemWidthsPx) {
+    const add = cur === 0 ? w : gapPx + w;
+    if (cur + add <= textColumnWidthPx) {
+      cur += add;
+    } else {
+      lines += 1;
+      cur = w;
+    }
+  }
+  return lines;
+}
+
 export function AppCard({
   app,
   releaseState,
@@ -273,7 +368,7 @@ export function AppCard({
       tabIndex={0}
       role="link"
       aria-label={`عرض تفاصيل ${app.name}`}
-      className="cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
+      className="@container cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
     >
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
@@ -300,7 +395,18 @@ export function AppCard({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
+              {/* Cycle 8, (ح4) 334: width-aware meta-line reserve — the
+                  card is a @container (see the article class), so below
+                  a 430px CONTENT box (card < 470px below sm, < 478px
+                  at sm+ — container queries measure the content box,
+                  fix round R1) this line reserves 2 lines
+                  (calc(2lh + 4px) = 36px, a real wrapped
+                  2-line meta: 16+4+16 with gap-y-1, fix round R2)
+                  and the loaded meta never pushes the card taller than
+                  its loading placeholder; at 430px content-box and up
+                  it fits on one line and reserves nothing. See
+                  metaReservedLines and the threshold derivation above. */}
+              <div className="@max-[430px]:min-h-[calc(2lh_+_4px)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
                 <span className="text-slate-300 font-medium">{app.category}</span>
                 <span aria-hidden="true">·</span>
                 {renderReleaseMeta()}
