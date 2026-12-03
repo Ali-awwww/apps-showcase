@@ -3,7 +3,7 @@ import { CyberBackground } from './components/CyberBackground';
 import { Footer } from './components/Footer';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { Navbar } from './components/Navbar';
-import { APPS_CATALOG } from './data/apps';
+import { APPS_CATALOG, getAppRouteSlug } from './data/apps';
 import { AppDetailPage } from './pages/AppDetailPage';
 import { HomePage } from './pages/HomePage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
@@ -174,7 +174,9 @@ export default function App() {
 
   const openDetails = useCallback(
     (repo: string) => {
-      navigate(`/app/${encodeURIComponent(repo)}`);
+      // Links use the clean slug ("AW", not "-AW"); the router accepts
+      // both, so old "#/app/-AW" links keep working.
+      navigate(`/app/${getAppRouteSlug(repo)}`);
     },
     [navigate]
   );
@@ -253,9 +255,17 @@ export default function App() {
         decodedRepo = encodedRepo;
       }
 
+      // Accept both the raw repo name ("-AW") and the clean route slug
+      // ("AW") — old links keep working, new links look clean.
+      const matchedApp = APPS_CATALOG.find(
+        (item) =>
+          item.repo === decodedRepo ||
+          getAppRouteSlug(item.repo) === decodedRepo
+      );
+
       return (
         <AppDetailPage
-          repo={decodedRepo}
+          repo={matchedApp ? matchedApp.repo : decodedRepo}
           releases={releases}
           readmes={readmes}
           onBackHome={() => navigate('/')}
@@ -283,7 +293,7 @@ export default function App() {
       <Navbar currentPath={route} onNavigate={navigate} />
       <div className="flex-1">{renderPage()}</div>
       <Footer />
-      <GeminiChatbot releases={releases} readmes={readmes} />
+      <GeminiChatbot releases={releases} readmes={readmes} route={route} />
     </div>
   );
 }
