@@ -22,6 +22,7 @@ function maItem(overrides: Partial<LatestReleaseItem> = {}): LatestReleaseItem {
       'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/app-release.apk',
     apkName: 'app-release.apk',
     apkSizeBytes: 91943909,
+    apkDownloadCount: 1234,
     deltaUrl:
       'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/qabas-1.3.9%2B324-from-1.3.8%2B323.delta',
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
