@@ -716,7 +716,8 @@ export async function onRequestPost(context: any): Promise<Response> {
             .slice(0, 20)
             .map((f) => sanitizeText(f, 300))
             .filter(Boolean)
-        : [
+        : [];
+      
       return {
         repo,
         name: sanitizeText(c.name, 120),
