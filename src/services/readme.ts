@@ -29,6 +29,120 @@ const INSTALL_USAGE_HEADING_KEYWORDS = [
   'البدء',
 ];
 
+// Top-level install-section headings that are developer-only despite
+// matching an install keyword (e.g. "ما بقي على المستخدم قبل النشر" also
+// matches "الاستخدام", and "طريقة التشغيل والبناء" matches "تشغيل") —
+// the whole section is skipped.
+const DEV_SECTION_KEYWORDS = [
+  'قبل النشر',
+  'ما بقي',
+  'قبل الإطلاق',
+  'قبل الاستخدام',
+  'التشغيل والبناء',
+  'طريقة التشغيل',
+  'البناء',
+  'للمطوّر',
+  'للمطور',
+  'التطوير',
+  'محلياً',
+  'محليا',
+  'development',
+  'pre-publish',
+];
+
+// Subsection headings inside an install section that are for developers
+// only (local build / run from source) — the whole subsection is dropped
+// from the user-facing install text.
+const DEV_SUBSECTION_KEYWORDS = [
+  'للمطوّر',
+  'للمطور',
+  'للمطوّرين',
+  'للمطورين',
+  'البناء المحلي',
+  'التشغيل من المصدر',
+  'البناء من المصدر',
+  'من المصدر',
+  'development',
+  'developer',
+  'local build',
+  'build from source',
+];
+
+// One line that is (or contains) a local-development build command or a
+// debug-build artifact path. Matched against the trimmed line.
+const DEV_COMMAND_PATTERNS: RegExp[] = [
+  /^(git clone|git checkout)\b/,
+  /^\s*cd\s+\S+/,
+  /^(bun|npm|yarn|pnpm)\s+(install|dev|run\s+\S+|build|preview)\b/,
+  /^(gradle|\.\/gradlew)\b/,
+  /^node\s+(server|build)\.mjs\b/,
+  /^npx\s+\S+/,
+  /^(pip install|docker\s+(build|run))\b/,
+  /assembleDebug|assembleRelease|app-debug\.apk|app\/build\/outputs\/apk\/debug|apksigner|keystore\.properties/,
+  /chmod\s+\+x\s+gradlew/,
+];
+
+// Prose lead-ins that only make sense with a dropped dev command block.
+const DEV_PROSE_PATTERNS: RegExp[] = [
+  /لبناء نسخة الإنتاج/,
+  /أو للبناء فقط/,
+  /يطبعه الخادم/,
+  /ويمكن استخدام npm بدل/,
+];
+
+function isDevCommandLine(trimmed: string): boolean {
+  return DEV_COMMAND_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function isDevProseLine(trimmed: string): boolean {
+  return DEV_PROSE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+// Drop dev command lines from install-section lines. A fenced code block
+// whose content is entirely dev commands is dropped whole (both fences
+// included); a block that keeps at least one line is kept with its
+// fences. Lines outside fences are filtered the same way.
+function filterInstallLines(lines: string[]): string[] {
+  const out: string[] = [];
+  let fenceOpen: string | null = null;
+  let fenceBuf: string[] = [];
+
+  const flushFence = () => {
+    if (fenceOpen === null) return;
+    const kept = fenceBuf.filter((line) => line.trim().length > 0);
+    if (kept.length > 0) {
+      out.push(fenceOpen, ...fenceBuf, fenceOpen.slice(0, 3));
+    }
+    fenceOpen = null;
+    fenceBuf = [];
+  };
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      if (fenceOpen === null) {
+        fenceOpen = trimmed;
+        fenceBuf = [];
+      } else {
+        flushFence();
+      }
+      continue;
+    }
+    if (fenceOpen !== null) {
+      if (!isDevCommandLine(trimmed)) {
+        fenceBuf.push(raw);
+      }
+      continue;
+    }
+    if (isDevCommandLine(trimmed) || isDevProseLine(trimmed)) {
+      continue;
+    }
+    out.push(raw);
+  }
+  flushFence();
+  return out;
+}
+
 function headingMatchesKeywords(heading: string, keywords: string[]): boolean {
   const normalized = heading.toLowerCase();
   return keywords.some((kw) => normalized.includes(kw.toLowerCase()));
@@ -259,7 +373,13 @@ export function parseReadmeMarkdown(
     }
   }
 
-  // 4. Extract installation & usage markdown from matching sections
+  // 4. Extract installation & usage markdown from matching sections.
+  // Developer-only install content must never reach the user-facing
+  // detail page: several READMEs put local-build instructions in their
+  // install sections (gradle assembleDebug, `git clone` + `bun install`,
+  // debug APK paths), and the showcase used to display them verbatim
+  // next to the download button. Drop those subsections and command
+  // lines at parse time; the source READMEs live in the apps' own repos.
   const installBlocks: string[] = [];
   const consumedIndices = new Set<number>();
 
@@ -269,20 +389,51 @@ export function parseReadmeMarkdown(
     if (!headingMatchesKeywords(section.heading, INSTALL_USAGE_HEADING_KEYWORDS)) {
       continue;
     }
+    // A developer-only section that happens to match an install keyword
+    // (e.g. a pre-publish checklist) is skipped wholesale.
+    if (headingMatchesKeywords(section.heading, DEV_SECTION_KEYWORDS)) {
+      continue;
+    }
 
-    const sectionBlockLines: string[] = [
-      `### ${section.heading}`,
-      ...section.contentLines,
+    interface InstallChunk {
+      marker: string;
+      heading: string;
+      lines: string[];
+    }
+
+    const chunks: InstallChunk[] = [
+      { marker: '###', heading: section.heading, lines: section.contentLines },
     ];
 
     for (let j = i + 1; j < sections.length; j++) {
       if (sections[j].level <= section.level) break;
       consumedIndices.add(j);
-      sectionBlockLines.push(`#### ${sections[j].heading}`);
-      sectionBlockLines.push(...sections[j].contentLines);
+      chunks.push({
+        marker: '####',
+        heading: sections[j].heading,
+        lines: sections[j].contentLines,
+      });
     }
 
-    const joined = sectionBlockLines.join('\n').trim();
+    const keptChunks: string[] = [];
+    for (let c = 0; c < chunks.length; c++) {
+      const chunk = chunks[c];
+      // Drop a developer-only subsection (the top chunk is the install
+      // heading itself, which is always kept).
+      if (
+        c > 0 &&
+        headingMatchesKeywords(chunk.heading, DEV_SUBSECTION_KEYWORDS)
+      ) {
+        continue;
+      }
+      const filtered = filterInstallLines(chunk.lines);
+      if (filtered.join('\n').trim().length === 0) {
+        continue;
+      }
+      keptChunks.push(`${chunk.marker} ${chunk.heading}\n${filtered.join('\n')}`);
+    }
+
+    const joined = keptChunks.join('\n\n').trim();
     if (joined) {
       installBlocks.push(joined);
     }
