@@ -10,6 +10,7 @@ import {
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { APPS_CATALOG } from '../data/apps';
 import { buildAppsContextPayload } from '../services/chatContext';
+import { parseChatResponse } from '../services/chatContext';
 import {
   clearServerSession,
   clearStoredMessages,
@@ -234,6 +235,13 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   const [failedMessageText, setFailedMessageText] = useState<string | null>(
     null
   );
+  // Cycle 9, (ح5) 401: daily quota reached (20 questions/day). The
+  // server answers 200 with rateLimited:true + remaining:0 — until
+  // this cycle nothing in src/ read it, so the visitor kept typing
+  // into a dead chat. Once set it stays for the visit (a new chat
+  // does NOT reset the server-side per-IP daily quota); the input is
+  // disabled with «بلغت حد 20 سؤالاً اليوم — عُد غداً».
+  const [rateLimited, setRateLimited] = useState(false);
 
   // Server-side chat session: the client sends only its new message plus
   // this id; the server alone builds the conversation history (stored in
@@ -352,15 +360,21 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
         }),
       });
 
-      const data = (await response.json().catch(() => null)) as {
-        reply?: string;
-        error?: string;
-      } | null;
+      const data = parseChatResponse(
+        await response.json().catch(() => null)
+      );
 
-      if (!response.ok || !data?.reply) {
+      if (!response.ok || !data.reply) {
         throw new Error(
-          data?.error || 'تعذّر الحصول على رد من المساعد الآن. يرجى المحاولة مرة أخرى.'
+          data.error || 'تعذّر الحصول على رد من المساعد الآن. يرجى المحاولة مرة أخرى.'
         );
+      }
+
+      // Cycle 9, (ح5) 401: the server's polite «limit reached» reply
+      // still arrives as a normal assistant message — and the input
+      // locks from here on (see rateLimited above).
+      if (data.rateLimited) {
+        setRateLimited(true);
       }
 
       const assistantReply: ChatMessage = {
@@ -385,7 +399,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
 
   const handleSend = async (rawText: string) => {
     const trimmed = rawText.trim();
-    if (!trimmed || isSending) {
+    if (!trimmed || isSending || rateLimited) {
       return;
     }
 
@@ -409,7 +423,7 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   };
 
   const handleRetryLast = () => {
-    if (!failedMessageText || isSending) {
+    if (!failedMessageText || isSending || rateLimited) {
       return;
     }
     void sendMessageToAssistant(failedMessageText);
@@ -594,7 +608,8 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
                       key={suggestion}
                       type="button"
                       onClick={() => void handleSend(suggestion)}
-                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-[13px] font-medium text-right transition-colors"
+                      disabled={rateLimited}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-[13px] font-medium text-right transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       {suggestion}
                     </button>
@@ -671,13 +686,17 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
                 type="text"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
-                disabled={isSending}
-                placeholder="اكتب سؤالك عن التطبيقات أو الإصدارات..."
+                disabled={isSending || rateLimited}
+                placeholder={
+                  rateLimited
+                    ? 'بلغت حد 20 سؤالاً اليوم — عُد غداً'
+                    : 'اكتب سؤالك عن التطبيقات أو الإصدارات...'
+                }
                 className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#091632] border border-sky-400/25 text-white placeholder:text-slate-400 text-sm focus:border-[#00b4ff] focus:outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={isSending || !inputValue.trim()}
+                disabled={isSending || rateLimited || !inputValue.trim()}
                 aria-label="إرسال الرسالة"
                 className="cyber-btn-primary min-w-[44px] min-h-[44px] px-3.5 rounded-xl flex items-center justify-center disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
               >
