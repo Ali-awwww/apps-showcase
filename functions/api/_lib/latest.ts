@@ -78,6 +78,13 @@ export interface LatestReleaseItem {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  // Cycle 8, (ح4) 335: GitHub's per-asset download_count for the APK —
+  // the popularity signal F-Droid users keep asking for, with zero
+  // visitor tracking (a server-side counter GitHub reports for free).
+  // Null when the release has no APK or the asset carries no count
+  // (old KV cache entries predate the field — buildSnapshot normalises
+  // them to null below). Enables a «الأكثر تنزيلاً» sort later.
+  apkDownloadCount: number | null;
   // Differential-update file (xdelta), when the release attaches one
   // (e.g. qabas-1.3.9+324-from-1.3.8+323.delta for مساعد المسلم).
   // Null when the release has no `.delta` asset — callers must treat
@@ -210,6 +217,8 @@ interface GitHubReleaseRaw {
     name?: string;
     browser_download_url?: string;
     size?: number;
+    // Cycle 8, (ح4) 335: GitHub reports this per asset, free.
+    download_count?: number;
   }>;
 }
 
@@ -274,6 +283,8 @@ function parseReleaseRaw(
     apkUrl: apk?.browser_download_url ?? null,
     apkName: apk?.name ?? null,
     apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
+    apkDownloadCount:
+      typeof apk?.download_count === 'number' ? apk.download_count : null,
     deltaUrl: delta?.browser_download_url ?? null,
     deltaName: delta?.name ?? null,
     deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
@@ -317,6 +328,7 @@ async function fetchOneRelease(
     apkUrl: null,
     apkName: null,
     apkSizeBytes: null,
+    apkDownloadCount: null,
     deltaUrl: null,
     deltaName: null,
     deltaSizeBytes: null,
@@ -388,6 +400,8 @@ export function buildSnapshot(
       deltaUrl: item.deltaUrl ?? null,
       deltaName: item.deltaName ?? null,
       deltaSizeBytes: item.deltaSizeBytes ?? null,
+      // Old KV cache entries predate the cycle-8 download count.
+      apkDownloadCount: item.apkDownloadCount ?? null,
       webUrl: item.webUrl ?? meta?.webUrl ?? null,
       androidScheme: item.androidScheme ?? meta?.androidScheme ?? null,
       // Old KV cache entries predate the cycle-7 fetchError flag: an
@@ -480,6 +494,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           apkUrl: null,
           apkName: null,
           apkSizeBytes: null,
+          apkDownloadCount: null,
           deltaUrl: null,
           deltaName: null,
           deltaSizeBytes: null,
@@ -578,8 +593,10 @@ export interface RepoReleasesResult {
 
 const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
 
-function releasesCacheKey(repo: string): string {
-  return `releases:${repo}:v1`;
+function releasesCacheKey(repo: string, limit: number): string {
+  // Cycle 8, (ح4) 329: the key carries the limit — a cached 10-item
+  // list must never answer a 30-item «عرض المزيد» request.
+  return `releases:${repo}:v1:limit-${limit}`;
 }
 
 export async function getRepoReleases(
@@ -621,7 +638,7 @@ export async function getRepoReleases(
   // 1) Fresh KV cache (5 minutes).
   if (kv && typeof kv.get === 'function') {
     try {
-      const cachedRaw = await kv.get(releasesCacheKey(repo));
+      const cachedRaw = await kv.get(releasesCacheKey(repo, clampedLimit));
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
           fetchedAt: number;
@@ -693,7 +710,7 @@ export async function getRepoReleases(
     if (kv && typeof kv.put === 'function') {
       try {
         await kv.put(
-          releasesCacheKey(repo),
+          releasesCacheKey(repo, clampedLimit),
           JSON.stringify({
             fetchedAt: fetchedAtMs,
             items: liveItems,
@@ -711,7 +728,7 @@ export async function getRepoReleases(
   // 4) Total failure: fall back to any stale cache, however old.
   if (kv && typeof kv.get === 'function') {
     try {
-      const cachedRaw = await kv.get(releasesCacheKey(repo));
+      const cachedRaw = await kv.get(releasesCacheKey(repo, clampedLimit));
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
           fetchedAt: number;
@@ -799,6 +816,9 @@ export function buildLatestJsonTable(snapshot: LatestSnapshot): string {
     جديد: item.isNew,
     'رابط APK': item.apkUrl ?? 'غير مرفق',
     'حجم APK': formatSizeBytes(item.apkSizeBytes) ?? 'غير مرفق',
+    // Cycle 8, (ح4) 335: GitHub download count for the APK asset.
+    'تنزيلات APK':
+      item.apkDownloadCount != null ? item.apkDownloadCount : 'غير متوفر',
     'رابط التحديث التفاضلي': item.deltaUrl ?? 'غير مرفق',
     'حجم التحديث التفاضلي':
       formatSizeBytes(item.deltaSizeBytes) ?? 'غير مرفق',
