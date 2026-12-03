@@ -29,6 +29,7 @@ const RELEASE: ParsedRelease = {
   apkUrl: 'https://example.invalid/market.apk',
   apkName: 'app-release.apk',
   apkSizeBytes: 3525057,
+  apkDownloadCount: 1234,
   deltaUrl: null,
   deltaName: null,
   deltaSizeBytes: null,
