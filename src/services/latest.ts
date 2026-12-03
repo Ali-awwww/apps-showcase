@@ -26,6 +26,10 @@ export interface ServerLatestApp {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  // Cycle 8, (ح4) 335: GitHub download count for the APK asset. May be
+  // absent (undefined) in old KV cache entries — the conversion below
+  // tolerates that with `?? null`.
+  apkDownloadCount?: number | null;
   // Differential-update file (xdelta), when the release attaches one.
   // May be absent (undefined) in old KV cache entries (key v1) that
   // predate the field — the conversion below tolerates that with `?? null`.
@@ -85,6 +89,7 @@ function serverItemToReleaseState(item: ServerLatestApp): RepoReleaseState {
       apkUrl: item.apkUrl,
       apkName: item.apkName,
       apkSizeBytes: item.apkSizeBytes,
+      apkDownloadCount: item.apkDownloadCount ?? null,
       deltaUrl: item.deltaUrl ?? null,
       deltaName: item.deltaName ?? null,
       deltaSizeBytes: item.deltaSizeBytes ?? null,
