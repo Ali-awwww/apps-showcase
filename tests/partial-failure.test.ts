@@ -24,6 +24,7 @@ function item(overrides: Partial<LatestReleaseItem> = {}): LatestReleaseItem {
     apkUrl: 'https://example.invalid/ma.apk',
     apkName: 'app-release.apk',
     apkSizeBytes: 91943909,
+    apkDownloadCount: 1234,
     deltaUrl: null,
     deltaName: null,
     deltaSizeBytes: null,
