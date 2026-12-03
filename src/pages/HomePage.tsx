@@ -5,6 +5,12 @@ import { ShareButton } from '../components/ShareButton';
 import { buildPlatformShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, FILTER_CATEGORIES } from '../data/apps';
 import { formatSearchResultCount, matchesAppSearch } from '../lib/appSearch';
+import {
+  HOME_SORT_MODES,
+  sortHomeApps,
+  type HomeSortMode,
+  type SortableApp,
+} from '../lib/appSort';
 import { FilterCategory, ReadmesMap, ReleasesMap } from '../types/app';
 
 // Last-known release dates, cached in localStorage after each successful
@@ -55,6 +61,9 @@ export function HomePage({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] =
     useState<FilterCategory>('الكل');
+  // Cycle 8, (ح4) 333: user-chosen sort, newest-first by default (the
+  // old hard-coded order). See src/lib/appSort.ts.
+  const [sortMode, setSortMode] = useState<HomeSortMode>('newest');
   const cachedOrderRef = useRef<Record<string, number> | null>(null);
   if (cachedOrderRef.current === null) {
     cachedOrderRef.current = readCachedOrder();
@@ -116,7 +125,10 @@ export function HomePage({
     // release come first (newest first); apps with no release yet
     // («قريباً») or a failed fetch keep their catalog order at the end,
     // so nothing disappears or breaks the page. The «جديد» badge logic
-    // is untouched.
+    // is untouched. Cycle 8, (ح4) 333: the mode is user-chosen now
+    // (newest / name / size) — see src/lib/appSort.ts. The newest
+    // comparator below is the old hard-coded order, kept as the
+    // default; name/size compare through the same helper.
     const publishedMs = (repo: string): number | null => {
       const state = releases[repo];
       if (state?.status === 'ready') {
@@ -127,21 +139,16 @@ export function HomePage({
       // card stays where it will land once the data arrives.
       return cachedOrderRef.current?.[repo] ?? null;
     };
-    return [...filtered].sort((a, b) => {
-      const da = publishedMs(a.repo);
-      const db = publishedMs(b.repo);
-      if (da !== null && db !== null) {
-        return db - da;
-      }
-      if (da !== null) {
-        return -1;
-      }
-      if (db !== null) {
-        return 1;
-      }
-      return 0;
-    });
-  }, [searchQuery, selectedCategory, readmes, releases, isAnyLoading]);
+    const sortable: SortableApp[] = filtered.map((app) => ({
+      app,
+      publishedMs: publishedMs(app.repo),
+      apkSizeBytes:
+        releases[app.repo]?.status === 'ready'
+          ? (releases[app.repo]?.release?.apkSizeBytes ?? null)
+          : null,
+    }));
+    return sortHomeApps(sortable, sortMode).map((entry) => entry.app);
+  }, [searchQuery, selectedCategory, sortMode, readmes, releases, isAnyLoading]);
 
   const releasedCount = useMemo(() => {
     return APPS_CATALOG.filter(
@@ -152,6 +159,7 @@ export function HomePage({
   const resetFilters = () => {
     setSearchQuery('');
     setSelectedCategory('الكل');
+    setSortMode('newest');
   };
 
   return (
@@ -282,6 +290,34 @@ export function HomePage({
               );
             })}
           </div>
+
+          {/* Cycle 8, (ح4) 333: sort control (F-Droid-style). Newest
+              first is the default — the old hard-coded order. Name and
+              size sort the same filtered list; no «الأكثر تنزيلاً» yet
+              (needs the download counts (ح4) 335 starts collecting). */}
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              htmlFor="home-sort"
+              className="text-sm text-slate-300 font-semibold whitespace-nowrap"
+            >
+              ترتيب:
+            </label>
+            <select
+              id="home-sort"
+              value={sortMode}
+              onChange={(e) =>
+                setSortMode(e.target.value as HomeSortMode)
+              }
+              aria-label="ترتيب التطبيقات"
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-[#071127] border border-sky-400/20 text-sm font-semibold text-sky-200 focus:border-[#00b4ff] focus:outline-none transition-colors"
+            >
+              {HOME_SORT_MODES.map((mode) => (
+                <option key={mode.value} value={mode.value}>
+                  {mode.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Reserved row (cycle 7, QA M4a follow-up c): the loading banner
@@ -296,7 +332,15 @@ export function HomePage({
             per visit for a fixed gap. While loading it holds the
             banner; once loaded it holds the «N نتيجة» line (cycle 7,
             backlog 261) whenever a search or a category filter is
-            active, so the reserved space is used, not just blank. */}
+            active, so the reserved space is used, not just blank.
+            Cycle 8, (ح4) 330: the ERROR banner lives in this row too
+            now (it used to render below it and shove the grid down
+            whenever a fetch failed). It is a COMPACT single line —
+            icon + truncated message + retry button, 44px tall, so it
+            fits the same 46px budget (66px below 455px) and the row
+            never changes height between loading / error / results /
+            empty. The full message survives in the title attribute;
+            the retry button is the same action as before. */}
         <div className="min-h-[66px] min-[455px]:min-h-[46px] flex items-center">
           {isAnyLoading ? (
             <div
@@ -310,6 +354,34 @@ export function HomePage({
               />
               <span>جاري جلب أحدث الإصدارات وملفات README مباشرة من GitHub...</span>
             </div>
+          ) : hasAnyError ? (
+            <div
+              role="alert"
+              className="w-full flex items-center gap-3 px-4 rounded-xl bg-amber-950/40 border border-amber-400/40 text-amber-100"
+            >
+              <AlertTriangle
+                className="w-4 h-4 text-amber-300 shrink-0"
+                aria-hidden="true"
+              />
+              <p
+                className="text-sm truncate min-w-0 flex-1"
+                title={
+                  errorBannerMessage ??
+                  'تعذّر جلب بعض البيانات من GitHub.'
+                }
+              >
+                {errorBannerMessage ||
+                  'تعذّر جلب بعض البيانات من GitHub.'}
+              </p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+              >
+                <RotateCw className="w-4 h-4" aria-hidden="true" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
           ) : searchQuery.trim() || selectedCategory !== 'الكل' ? (
             <p
               role="status"
@@ -321,35 +393,6 @@ export function HomePage({
             </p>
           ) : null}
         </div>
-
-        {hasAnyError && (
-          <div
-            role="alert"
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 rounded-xl bg-amber-950/40 border border-amber-400/40 text-amber-100"
-          >
-            <div className="flex items-start gap-3">
-              <AlertTriangle
-                className="w-5 h-5 text-amber-300 shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <div className="space-y-1 text-sm">
-                <p className="font-bold">تعذر جلب بعض البيانات من GitHub</p>
-                <p className="text-amber-200/90">
-                  {errorBannerMessage ||
-                    'حدث خطأ في الشبكة أو تم تجاوز حد الطلبات المسموح به في GitHub API.'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onRetry}
-              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-            >
-              <RotateCw className="w-4 h-4" aria-hidden="true" />
-              <span>إعادة المحاولة</span>
-            </button>
-          </div>
-        )}
       </section>
 
       <section aria-label="قائمة التطبيقات">
