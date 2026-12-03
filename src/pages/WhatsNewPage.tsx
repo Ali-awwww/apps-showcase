@@ -71,7 +71,7 @@ export function WhatsNewPage({
                 key={app.repo}
                 className="text-xs sm:text-sm text-sky-300/85"
               >
-                ملاحظة: «{app.name}» لعبة ويب تُلعب من المتصفح، وليست تطبيق
+                ملاحظة: «{app.name}» نسخة ويب تُفتح من المتصفح، وليست تطبيق
                 أندرويد — لذلك لا تظهر لها إصدارات APK في هذه الصفحة.
               </p>
             )
