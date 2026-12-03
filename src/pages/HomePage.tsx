@@ -175,7 +175,16 @@ export function HomePage({
                 boxes (tofu). The count + word are one template string so
                 the space after the number cannot be lost ("9تطبيقات"). */}
             <span>{`${APPS_CATALOG.length} تطبيقات`}</span>
-            {!isAnyLoading && (
+            {/* The count element is always rendered: while loading it
+                shows a same-width placeholder ("… إصدار متاح") instead
+                of being hidden, so the line never jumps when the data
+                arrives (layout shift). */}
+            {isAnyLoading ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span aria-live="polite">… إصدار متاح</span>
+              </>
+            ) : (
               <>
                 <span aria-hidden="true">·</span>
                 <span>{`${releasedCount} إصدار متاح`}</span>
