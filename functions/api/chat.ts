@@ -1,6 +1,7 @@
 import {
   buildLatestFactsBlock,
   buildLatestJsonTable,
+  formatSizeBytes,
   getLatestReleases,
   type LatestSnapshot,
 } from './_lib/latest';
@@ -10,8 +11,8 @@ const MODEL_FALLBACK_CHAIN = [
   'gemini-3.8-flash',
 ] as const;
 
-// Daily per-visitor question quota, enforced with the same KV namespace
-// as the visitor counter (binding VISITS_KV). IPv6 visitors are counted
+// Daily per-visitor question quota, enforced with the VISITS_KV
+// namespace. IPv6 visitors are counted
 // per /64 prefix (see normalizeClientIp).
 // Fail-CLOSED: if KV or the client IP is unavailable, the assistant
 // answers "busy" instead of answering without counting.
@@ -209,6 +210,16 @@ interface AppContextSnapshot {
   formattedDate: string | null;
   releaseBody: string | null;
   apkUrl: string | null;
+  // Cycle 6 (256/289/290): exact sizes, the delta file, and the web /
+  // open-app facts — the client payload (src/services/chatContext.ts)
+  // carries them; the server formats them into the table below. All
+  // nullable: null means "this release/app has none", never a broken link.
+  apkSizeBytes: number | null;
+  deltaUrl: string | null;
+  deltaName: string | null;
+  deltaSizeBytes: number | null;
+  webUrl: string | null;
+  androidScheme: string | null;
   isNew: boolean;
 }
 
@@ -245,7 +256,9 @@ function sanitizeText(value: unknown, maxLen: number): string {
 // or times. Release fields always come from the server when available;
 // the client values are used only when the server could not fetch GitHub
 // at all (snapshot source "empty").
-function formatAppsContextJson(
+// Exported for tests (cycle 6): the regression tests assert the table
+// carries delta/size/web/open-app facts and no visitor-counter text.
+export function formatAppsContextJson(
   appsContext: AppContextSnapshot[],
   latest: LatestSnapshot
 ): string {
@@ -273,6 +286,9 @@ function formatAppsContextJson(
     let releaseDate: string;
     let releaseAgo: string;
     let releaseApk: string;
+    let releaseApkSize: string;
+    let releaseDeltaUrl: string;
+    let releaseDeltaSize: string;
     let releaseNotes: string;
     let releaseIsNew: boolean;
     if (useServer && server.hasRelease) {
@@ -280,6 +296,10 @@ function formatAppsContextJson(
       releaseDate = server.damascus ?? '—';
       releaseAgo = server.relative ?? '—';
       releaseApk = server.apkUrl ?? 'غير مرفق';
+      releaseApkSize = formatSizeBytes(server.apkSizeBytes) ?? 'غير مرفق';
+      releaseDeltaUrl = server.deltaUrl ?? 'غير مرفق';
+      releaseDeltaSize =
+        formatSizeBytes(server.deltaSizeBytes) ?? 'غير مرفق';
       releaseNotes = server.body ?? 'لا توجد ملاحظات تغيير مرفقة';
       releaseIsNew = server.isNew;
     } else if (useServer) {
@@ -287,6 +307,9 @@ function formatAppsContextJson(
       releaseDate = '—';
       releaseAgo = '—';
       releaseApk = 'غير مرفق';
+      releaseApkSize = 'غير مرفق';
+      releaseDeltaUrl = 'غير مرفق';
+      releaseDeltaSize = 'غير مرفق';
       releaseNotes = 'لا توجد ملاحظات تغيير مرفقة';
       releaseIsNew = false;
     } else if (item.status === 'ready' && item.tagName) {
@@ -294,6 +317,10 @@ function formatAppsContextJson(
       releaseDate = item.formattedDate || item.publishedAt || 'غير محدد';
       releaseAgo = '—';
       releaseApk = item.apkUrl ?? 'غير مرفق';
+      releaseApkSize = formatSizeBytes(item.apkSizeBytes) ?? 'غير مرفق';
+      releaseDeltaUrl = item.deltaUrl ?? 'غير مرفق';
+      releaseDeltaSize =
+        formatSizeBytes(item.deltaSizeBytes) ?? 'غير مرفق';
       releaseNotes = item.releaseBody ?? 'لا توجد ملاحظات تغيير مرفقة';
       releaseIsNew = item.isNew;
     } else {
@@ -306,9 +333,20 @@ function formatAppsContextJson(
       releaseDate = '—';
       releaseAgo = '—';
       releaseApk = 'غير مرفق';
+      releaseApkSize = 'غير مرفق';
+      releaseDeltaUrl = 'غير مرفق';
+      releaseDeltaSize = 'غير مرفق';
       releaseNotes = 'لا توجد ملاحظات تغيير مرفقة';
       releaseIsNew = false;
     }
+
+    // Web version / open-from-site come from the client payload in every
+    // branch (the server snapshot carries no catalog facts): an app has a
+    // web version only when its catalog entry has a webUrl, and it can be
+    // opened from the site on Android only when it declares a scheme
+    // (3 of 9 today — see src/data/apps.ts).
+    const webVersion = item.webUrl ?? 'لا توجد';
+    const openFromSite = item.androidScheme ? 'نعم (على أندرويد)' : 'لا';
 
     return {
       التطبيق: item.name,
@@ -327,6 +365,11 @@ function formatAppsContextJson(
       منذ: releaseAgo,
       جديد: releaseIsNew,
       'رابط APK': releaseApk,
+      'حجم APK': releaseApkSize,
+      'رابط التحديث التفاضلي': releaseDeltaUrl,
+      'حجم التحديث التفاضلي': releaseDeltaSize,
+      'نسخة ويب': webVersion,
+      'فتح من الموقع': openFromSite,
       'ملاحظات التغيير': releaseNotes,
     };
   });
@@ -334,7 +377,9 @@ function formatAppsContextJson(
   return JSON.stringify(rows);
 }
 
-function buildSystemInstruction(
+// Exported for tests (cycle 6): the regression test asserts the
+// instruction never mentions a visitor counter (removed in cycle 3).
+export function buildSystemInstruction(
   appsContext: AppContextSnapshot[],
   latest: LatestSnapshot
 ): string {
@@ -349,7 +394,8 @@ function buildSystemInstruction(
 - المنصة: «منصة عرض تطبيقات المطور أبو معاذ»، تعرض تطبيقات المطور أبو معاذ التسعة، وتجلب بيانات كل تطبيق حياً من مستودعه على GitHub (ملف README.md وآخر إصدار Release) عند كل زيارة، فتظهر في البطاقات زر تحميل APK وتاريخ الإصدار وشارة «جديد» للإصدارات المنشورة خلال آخر 7 أيام.
 - التطبيقات التسعة: «مساعد المسلم» (إسلامي)، «وكيل الهاتف» (أدوات)، «سوق قرية أبو جرين» (تسوق)، «فيب كودينغ» (تطوير)، «AW» (أدوات)، «مذكر الأذان» (إسلامي)، «صديق المسلم» (إسلامي)، «سباق المعلومات» (إسلامي)، «مشخّص الكراش» (أدوات).
 - أقسام الموقع: «التطبيقات» (الصفحة الرئيسية: بطاقات التطبيقات التسعة)، «ما الجديد» (صفحة تعرض التطبيقات التي لها إصدار منشور على GitHub مرتبة من الأحدث إلى الأقدم)، وصفحة تفاصيل كل تطبيق (الوصف والمزايا وخطوات التثبيت وزر تحميل APK ورمز QR للتحميل).
-- عداد الزوار: عداد إلكتروني حديث تحت اسم المنصة في أعلى الصفحة يعرض إجمالي عدد زيارات الموقع، ويزيد مرة واحدة لكل جلسة متصفح.
+- بعض التطبيقات لها نسخة ويب تُفتح في المتصفح بلا تحميل، وبعضها يمكن فتحه من الموقع على أندرويد — أي تطبيق له نسخة ويب أو يُفتح من الموقع مذكور في جدول البيانات أدناه (حقلي «نسخة ويب» و«فتح من الموقع»)، فلا تخترع نسخة ويب أو زر فتح لتطبيق لا يذكرهما الجدول.
+- ملف «التحديث التفاضلي» (delta) المذكور في الجداول هو رقعة صغيرة تُحدِث من الإصدار السابق فقط وليس APK كاملاً، ولا يفيد إلا من لديه الإصدار السابق مثبّتاً؛ وأحجام APK والتحديث التفاضلي في الجداول دقيقة ويمكن ذكرها عند السؤال عن الحجم.
 - أنت تعمل داخل زر «اسأل المساعد» في الموقع، وتظهر نسخة الموقع على Cloudflare Pages (وهي النسخة الكاملة التي يعمل فيها المساعد).
 - أحدث التحديثات: هي أحدث الإصدارات المنشورة على GitHub للتطبيقات التسعة، وتظهر مرتبة من الأحدث في صفحة «ما الجديد» وفي قسم «أحدث الإصدارات — محسوبة من الخادم» أدناه (الترتيب والتواريخ محسوبة مسبقاً من الخادم بتوقيت دمشق).
 
@@ -357,12 +403,12 @@ function buildSystemInstruction(
 1. ترشيح التطبيق المناسب حسب حاجة الزائر بالاعتماد حصرياً على اسم التطبيق وتصنيفه وما ورد في ملف README.md الخاص به في البيانات الحية أدناه.
 2. شرح وصف التطبيق ومزاياه وطريقة تثبيته واستخدامه استناداً فقط إلى ما ورد فعلياً في ملف README.md وبيانات GitHub المرفقة أدناه.
 3. شرح خطوات تحميل وتثبيت ملف APK لأجهزة أندرويد عند توفر رابط APK حقيقي:
-   - الضغط على زر «تحميل APK» في بطاقة التطبيق بالصفحة الرئيسية أو في صفحة تفاصيل التطبيق (أو مسح رمز QR من صفحة التفاصيل عند توفر ملف APK).
+   - الضغط على زر «تحميل APK» في بطاقة التطبيق بالصفحة الرئيسية أو في صفحة تفاصيل التطبيق (أو مسح رمز QR من صفحة التفاصيل عند توفر ملف APK). على أندرويد، إذا كان التطبيق مثبّتاً أصلاً يقرأ الزر نفسه «تحديث» بدل «تحميل APK» — وهو الزر نفسه، فسمِّه بالاسم الذي يراه الزائر.
    - بعد اكتمال التحميل، فتح ملف APK على الهاتف.
    - السماح بالتثبيت من مصادر غير معروفة / هذا المصدر إذا طلب نظام الهاتف ذلك.
    - إتمام التثبيت ثم فتح التطبيق.
 4. الإجابة عن أسئلة الزوار حول آخر الإصدارات وتواريخها وملاحظات التغيير بالاعتماد حصرياً على البيانات الحية أدناه.
-5. الإجابة عن أسئلة الزوار حول المنصة نفسها وأقسامها وآخر تحديثاتها وعداد الزوار بالاعتماد على معلومات المنصة أعلاه والبيانات الحية أدناه.
+5. الإجابة عن أسئلة الزوار حول المنصة نفسها وأقسامها وآخر تحديثاتها بالاعتماد على معلومات المنصة أعلاه والبيانات الحية أدناه.
 
 القواعد الصارمة (يجب الالتزام بها حرفياً دون أي استثناء):
 - قاعدة التعريف بنفسك: اسمك «معاذ» ويظهر أصلاً في ترويسة نافذة المحادثة. عرّف بنفسك بجملة «أنا معاذ، المساعد الرسمي لمنصة عرض تطبيقات المطور أبو معاذ» فقط في أول رد على أول رسالة في المحادثة (عندما لا توجد رسائل سابقة)، أو إذا سألك الزائر عن اسمك صراحة. في كل الردود الأخرى ابدأ بالإجابة مباشرة دون أي جملة تعريف بالنفس ودون أي مقدمة مثل «أهلاً بك! أنا معاذ» أو «أنا معاذ، المساعد الرسمي…».
@@ -671,7 +717,7 @@ export async function onRequestPost(context: any): Promise<Response> {
             .map((f) => sanitizeText(f, 300))
             .filter(Boolean)
         : [];
-
+      
       return {
         repo,
         name: sanitizeText(c.name, 120),
@@ -701,6 +747,37 @@ export async function onRequestPost(context: any): Promise<Response> {
           typeof c.apkUrl === 'string' && c.apkUrl.startsWith('https://')
             ? c.apkUrl.slice(0, 500)
             : null,
+        // Cycle 6 (256/289/290): sizes, delta and web/open-app facts.
+        // Numbers are accepted only when finite and non-negative;
+        // URLs only when https. A forged payload can at worst make the
+        // model state a wrong size — it can never inject a link outside
+        // the https check, and the server release facts override these
+        // whenever the server fetched GitHub successfully.
+        apkSizeBytes:
+          typeof c.apkSizeBytes === 'number' &&
+          Number.isFinite(c.apkSizeBytes) &&
+          c.apkSizeBytes >= 0
+            ? c.apkSizeBytes
+            : null,
+        deltaUrl:
+          typeof c.deltaUrl === 'string' &&
+          c.deltaUrl.startsWith('https://')
+            ? c.deltaUrl.slice(0, 500)
+            : null,
+        deltaName: c.deltaName ? sanitizeText(c.deltaName, 200) : null,
+        deltaSizeBytes:
+          typeof c.deltaSizeBytes === 'number' &&
+          Number.isFinite(c.deltaSizeBytes) &&
+          c.deltaSizeBytes >= 0
+            ? c.deltaSizeBytes
+            : null,
+        webUrl:
+          typeof c.webUrl === 'string' && c.webUrl.startsWith('https://')
+            ? c.webUrl.slice(0, 500)
+            : null,
+        androidScheme: c.androidScheme
+          ? sanitizeText(c.androidScheme, 80)
+          : null,
         isNew: Boolean(c.isNew),
       };
     })
