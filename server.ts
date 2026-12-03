@@ -6,6 +6,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { ALLOWED_REPOS } from './functions/api/_lib/latest';
 import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
+// Cycle 8, (ح4) 328: the dev server used to mount /api/chat only, so
+// /api/releases answered 200 with the SPA page and /api/chat-session
+// 404'd locally — the two cycle-7 endpoints could only be tried live
+// after publish. Both handlers are imported here and mounted below, so
+// local behaviour matches production for them too.
+import { onRequestGet as releasesOnRequestGet } from './functions/api/releases';
+import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +24,42 @@ const PORT = Number(process.env.PORT) || 3000;
 // crash-diagnoser) — so local behaviour could never match production.
 // Both now come from the same source as functions/api/chat.ts.
 const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
+
+// In-memory KV for the dev server (cycle 8, (ح4) 328): the two mounted
+// Functions handlers below expect `env.VISITS_KV` (5-minute release
+// cache, chat-session deletes). There is no Cloudflare KV locally, so a
+// Map stands in. Honest limit: the dev chat is stateless (it rebuilds
+// history from the client's messages each time), so no real session
+// entries ever land in this KV — a dev «محادثة جديدة» delete succeeds
+// against an empty store. What local mounting proves is the wiring
+// (400 on a bad id/repo, 200 + JSON shape otherwise) and the 5-minute
+// release cache, not the production session lifecycle.
+function createMemoryKv() {
+  const store = new Map<string, string>();
+  return {
+    get: async (key: string): Promise<string | null> =>
+      store.get(key) ?? null,
+    put: async (key: string, value: string): Promise<void> => {
+      store.set(key, value);
+    },
+    delete: async (key: string): Promise<void> => {
+      store.delete(key);
+    },
+  };
+}
+const devKv = createMemoryKv();
+
+// Pipe a Functions-style Response through Express unchanged.
+async function sendFunctionResponse(
+  res: { status: (code: number) => any; setHeader: (k: string, v: string) => void; send: (b: string) => void },
+  response: Response
+): Promise<void> {
+  res.status(response.status);
+  response.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  res.send(await response.text());
+}
 
 interface ClientChatMessage {
   role: 'user' | 'assistant';
@@ -40,6 +83,8 @@ interface AppContextSnapshot {
   formattedDate: string | null;
   releaseBody: string | null;
   apkUrl: string | null;
+  // Cycle 8, (ح4) 335: the APK download count, like apkSizeBytes below.
+  apkDownloadCount: number | null;
   isNew: boolean;
 }
 
@@ -342,6 +387,12 @@ async function startServer() {
             typeof c.apkUrl === 'string' && c.apkUrl.startsWith('https://')
               ? c.apkUrl.slice(0, 500)
               : null,
+          apkDownloadCount:
+            typeof c.apkDownloadCount === 'number' &&
+            Number.isFinite(c.apkDownloadCount) &&
+            c.apkDownloadCount >= 0
+              ? c.apkDownloadCount
+              : null,
           isNew: Boolean(c.isNew),
         };
       })
@@ -454,6 +505,36 @@ async function startServer() {
         error: 'تعذّر الاتصال بمساعد Gemini حالياً. يرجى المحاولة مرة أخرى.',
       });
     }
+  });
+
+  // Cycle 8, (ح4) 328: mount the two cycle-7 Functions endpoints the
+  // dev server used to lack (see the imports above). Registered BEFORE
+  // the Vite middleware / static SPA fallback below, so /api/* never
+  // falls through to index.html. GITHUB_TOKEN comes from the environment
+  // when set, exactly like production's secret.
+  app.get('/api/releases', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const response = await releasesOnRequestGet({
+      request: new Request(url),
+      env: {
+        VISITS_KV: devKv,
+        GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? '',
+      },
+    });
+    await sendFunctionResponse(res, response);
+  });
+
+  app.post('/api/chat-session', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const response = await chatSessionOnRequestPost({
+      request: new Request(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body ?? {}),
+      }),
+      env: { VISITS_KV: devKv },
+    });
+    await sendFunctionResponse(res, response);
   });
 
   const isProd = process.env.NODE_ENV === 'production';
