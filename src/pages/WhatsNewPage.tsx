@@ -154,12 +154,25 @@ export function WhatsNewPage({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-slate-400">
                       <span className="text-slate-300">{app.category}</span>
                       <span aria-hidden="true">·</span>
-                      <span
-                        className="font-mono-tabular text-sky-300 font-semibold"
-                        dir="ltr"
-                      >
-                        {release.tagName}
-                      </span>
+                      {release.htmlUrl ? (
+                        <a
+                          href={release.htmlUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="عرض هذا الإصدار على GitHub"
+                          className="font-mono-tabular text-sky-300 font-semibold hover:text-white hover:underline"
+                          dir="ltr"
+                        >
+                          {release.tagName}
+                        </a>
+                      ) : (
+                        <span
+                          className="font-mono-tabular text-sky-300 font-semibold"
+                          dir="ltr"
+                        >
+                          {release.tagName}
+                        </span>
+                      )}
                       {release.formattedDate && (
                         <>
                           <span aria-hidden="true">·</span>
