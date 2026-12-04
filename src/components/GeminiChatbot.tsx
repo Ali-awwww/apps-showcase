@@ -76,8 +76,8 @@ function buildWelcomeMessage(): ChatMessage {
 const WELCOME_MESSAGE: ChatMessage = buildWelcomeMessage();
 
 const QUICK_SUGGESTIONS = [
-  'ما أفضل تطبيق للصلاة؟',
-  'كيف أحمّل مساعد المسلم؟',
+  'ما الذي يفعله وكيل الهاتف؟',
+  'كيف أفتح نسخة الويب لسوق قرية أبو جرين؟',
   'ما آخر إصدار؟',
   'هل التطبيقات مجانية؟',
 ];
