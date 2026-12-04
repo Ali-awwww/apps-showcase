@@ -364,6 +364,9 @@ export function AppDetailPage({
                     {/* Cycle 9, (ح5) 399: the latest release's GitHub
                         download count, shown honestly as-is (live counts
                         are 2–14 — small, never hidden or beautified).
+                        Cycle 12, 462: the label says what it is —
+                        «تنزيل لهذا الإصدار» — because the count is
+                        this release's APK only, not the app's total.
                         The CARD meta line does NOT carry it: measured
                         with the real fonts, «· 14 تنزيل» grows the
                         longest loaded meta from 308.0px to 363.3px
@@ -382,7 +385,7 @@ export function AppDetailPage({
                         <span aria-hidden="true">·</span>
                         <span className="whitespace-nowrap" dir="ltr">
                           {release.apkDownloadCount.toLocaleString('en-US')}{' '}
-                          تنزيل
+                          تنزيل لهذا الإصدار
                         </span>
                       </span>
                     )}
@@ -473,6 +476,34 @@ export function AppDetailPage({
             to the description where the install decision is made. */}
         <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
           مفتوح المصدر على GitHub — بلا إعلانات وبلا تتبّع.
+        </p>
+
+        {/* Cycle 12, 463 (RESEARCH-11 B4): the per-app feed links
+            used to live inside the collapsed «إصدارات سابقة»
+            <details>, so a visitor who never opened that section
+            never saw them — although items 407/456 meant them to be
+            discoverable. They now sit here, always visible next to
+            the trust line. The site-wide feed link stays in the
+            footer (item 404). */}
+        <p className="text-xs text-slate-400 leading-relaxed">
+          <a
+            href={`/api/releases?repo=${encodeURIComponent(app.repo)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sky-300 hover:text-white hover:underline font-semibold"
+          >
+            خلاصة إصدارات هذا التطبيق (JSON)
+          </a>
+          {' — '}
+          <a
+            href={`${githubRepoUrl}/releases.atom`}
+            target="_blank"
+            rel="noopener noreferrer"
+            type="application/atom+xml"
+            className="text-sky-300 hover:text-white hover:underline font-semibold"
+          >
+            خلاصة Atom
+          </a>
         </p>
 
         {hasAnyError && (
@@ -904,7 +935,13 @@ export function AppDetailPage({
                                 ) : null}
                                 {/* Cycle 8, (ح4) 335: GitHub download
                                     count for the APK asset — the
-                                    popularity signal, with no tracking. */}
+                                    popularity signal, with no tracking.
+                                    Cycle 12, 462: labelled honestly —
+                                    this is the LATEST release's APK
+                                    only, not the app's total downloads
+                                    (an older release's downloads are
+                                    not counted here, and a fresh
+                                    release resets it near zero). */}
                                 {prev.apkDownloadCount != null && (
                                   <>
                                     <span aria-hidden="true">·</span>
@@ -915,7 +952,7 @@ export function AppDetailPage({
                                       {prev.apkDownloadCount.toLocaleString(
                                         'en-US'
                                       )}{' '}
-                                      تنزيل
+                                      تنزيل لهذا الإصدار
                                     </span>
                                   </>
                                 )}
@@ -1032,36 +1069,11 @@ export function AppDetailPage({
                         </p>
                       </div>
                     )}
-                    {/* Cycle 9, (ح5) 407 (Obtainium pattern): a per-app
-                        JSON feed the visitor can follow — the same
-                        endpoint this section reads. Always visible,
-                        not gated on hasMore: even a fully-loaded
-                        history is worth following. Cycle 10, 456: the
-                        Atom feed beside it — GitHub serves
-                        /<repo>/releases.atom free for every public
-                        repo, and unlike our JSON it subscribes in a
-                        feed reader (Feeder/Feedly/Inoreader), no
-                        account needed. */}
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      <a
-                        href={`/api/releases?repo=${encodeURIComponent(app.repo)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sky-300 hover:text-white hover:underline font-semibold"
-                      >
-                        خلاصة إصدارات هذا التطبيق (JSON)
-                      </a>
-                      {' — '}
-                      <a
-                        href={`${githubRepoUrl}/releases.atom`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        type="application/atom+xml"
-                        className="text-sky-300 hover:text-white hover:underline font-semibold"
-                      >
-                        خلاصة Atom
-                      </a>
-                    </p>
+                    {/* Cycle 12, 463: the per-app feed links moved
+                        out of this collapsed section to the always-
+                        visible trust line above (RESEARCH-11 B4) —
+                        they were invisible to any visitor who never
+                        opened «إصدارات سابقة». */}
                   </div>
                 ))}
             </div>
