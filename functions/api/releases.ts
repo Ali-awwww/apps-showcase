@@ -30,6 +30,12 @@
 // client now appends page 2, 3… (see AppDetailPage). `totalReleases`
 // (cycle 9, (ح5) 408) is the exact count from GitHub's Link header,
 // or null when it could not be determined.
+// Cycle 11, 454: `?excludeTag=<current tag>` — the latest release is
+// excluded SERVER-side, so page 1 returns `limit` previous releases
+// (the cycle-10 client-side exclusion showed 9). The response carries
+// `excludedCurrentTag` (true when the tag was actually excluded from
+// this page's items); `totalReleases` still counts ALL releases, and
+// `hasMore` is computed against total − 1 when the flag is set.
 export const RELEASES_DEFAULT_LIMIT = 10;
 export const RELEASES_MAX_LIMIT = 30;
 export const RELEASES_DEFAULT_PAGE = 1;
@@ -82,7 +88,21 @@ export async function onRequestGet(context: any): Promise<Response> {
     const page = Number.isFinite(pageRaw)
       ? Math.max(1, Math.floor(pageRaw))
       : RELEASES_DEFAULT_PAGE;
-    const result = await getRepoReleases(context?.env, repo, limit, page);
+    // Cycle 11, 454: `?excludeTag=` — the current (latest) tag to
+    // exclude server-side, so page 1 returns `limit` PREVIOUS
+    // releases. Empty/missing = no exclusion (old behaviour).
+    const excludeTagParam = url.searchParams.get('excludeTag');
+    const excludeTag =
+      excludeTagParam !== null && excludeTagParam.trim() !== ''
+        ? excludeTagParam.trim()
+        : undefined;
+    const result = await getRepoReleases(
+      context?.env,
+      repo,
+      limit,
+      page,
+      excludeTag
+    );
     // Cycle 10, R6: `hasMore` is derived from the exact total when
     // GitHub's Link header supplied it — (page − 1) × limit + this
     // page's items < total means older releases really exist. The
@@ -92,9 +112,18 @@ export async function onRequestGet(context: any): Promise<Response> {
     // needed one extra empty «عرض المزيد» click before the button
     // hid itself). With no total (null) the heuristic stays as the
     // fallback — a full page may still hide one empty click.
+    // Cycle 11, 454: the total counts ALL releases, but this page's
+    // items exclude the latest when excludedCurrentTag is set — so
+    // `hasMore` is computed against total − 1, or the last page
+    // would claim one phantom release remains (227 shown of 227,
+    // yet hasMore true).
+    const filteredTotal =
+      result.totalReleases != null && result.excludedCurrentTag
+        ? result.totalReleases - 1
+        : result.totalReleases;
     const hasMore =
-      result.totalReleases != null
-        ? (page - 1) * limit + result.items.length < result.totalReleases
+      filteredTotal != null
+        ? (page - 1) * limit + result.items.length < filteredTotal
         : result.items.length >= limit;
     return jsonResponse(
       {
@@ -107,6 +136,10 @@ export async function onRequestGet(context: any): Promise<Response> {
         limit,
         page,
         totalReleases: result.totalReleases,
+        // Cycle 11, 454: whether the latest tag was excluded from
+        // this page's items (the client ORs it across pages and
+        // shows totalReleases − 1 when set).
+        excludedCurrentTag: result.excludedCurrentTag,
         // Full page returned — older releases may exist beyond it.
         hasMore,
         releases: result.items,
