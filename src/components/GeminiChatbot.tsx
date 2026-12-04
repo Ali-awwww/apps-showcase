@@ -10,7 +10,10 @@ import {
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { APPS_CATALOG } from '../data/apps';
 import { buildAppsContextPayload } from '../services/chatContext';
-import { parseChatResponse } from '../services/chatContext';
+import {
+  DAILY_QUESTION_LIMIT,
+  parseChatResponse,
+} from '../services/chatContext';
 import {
   clearServerSession,
   clearStoredMessages,
@@ -243,6 +246,45 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
   // disabled with «بلغت حد 20 سؤالاً اليوم — عُد غداً».
   const [rateLimited, setRateLimited] = useState(false);
 
+  // Cycle 10, item 451: the remaining allowance shown in the window
+  // («متبقٍّ X من 20 سؤالاً اليوم»). null = unknown yet — the counter
+  // is hidden rather than guessed. It is filled from GET /api/chat
+  // when the window opens and refreshed from `remaining` on every
+  // successful reply; at 0 the lock message above takes over.
+  const [remaining, setRemaining] = useState<number | null>(null);
+
+  // Cycle 10, item 451: read the quota status when the window opens
+  // (GET /api/chat consumes nothing). A failed/unavailable status
+  // leaves `remaining` null and the counter hidden — never a wrong
+  // number. Skipped once locked: the count is already 0.
+  useEffect(() => {
+    if (!isOpen || isMinimized || rateLimited) {
+      return;
+    }
+    let cancelled = false;
+    void fetch('/api/chat', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null)
+      .then((data) => {
+        if (cancelled) {
+          return;
+        }
+        const parsed = parseChatResponse(data);
+        if (parsed.remaining !== null) {
+          setRemaining(parsed.remaining);
+          if (parsed.remaining <= 0) {
+            setRateLimited(true);
+          }
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isMinimized, rateLimited]);
+
   // Server-side chat session: the client sends only its new message plus
   // this id; the server alone builds the conversation history (stored in
   // KV), so a forged 'assistant' turn can never be injected from the
@@ -375,6 +417,13 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
       // locks from here on (see rateLimited above).
       if (data.rateLimited) {
         setRateLimited(true);
+      }
+
+      // Cycle 10, item 451: every successful reply carries the
+      // remaining allowance after this question — keep the counter
+      // current without another round-trip.
+      if (data.remaining !== null) {
+        setRemaining(data.remaining);
       }
 
       const assistantReply: ChatMessage = {
@@ -676,6 +725,20 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
               −8px): at 360px height the thread grows from ~120px to
               ~128px after the ~65px header and ~102px footer. */}
           <div className="border-t border-sky-400/20 bg-[#060f24] px-3 pt-3 pb-4 [@media(max-width:639px)_and_(max-height:500px)]:px-2 [@media(max-width:639px)_and_(max-height:500px)]:pt-2 [@media(max-width:639px)_and_(max-height:500px)]:pb-2 space-y-2 shrink-0">
+            {/* Cycle 10, item 451: the remaining daily allowance, read
+                from GET /api/chat on open and refreshed after every
+                reply. Hidden while unknown (null) — never a guessed
+                number. At 0 the input placeholder below already says
+                «بلغت حد 20 سؤالاً اليوم — عُد غداً»; the counter
+                shows «متبقٍّ 0 من 20 سؤالاً اليوم» next to it. */}
+            {remaining !== null && (
+              <p
+                className="text-[11px] text-sky-300/85 text-center"
+                aria-live="polite"
+              >
+                متبقٍّ {remaining} من {DAILY_QUESTION_LIMIT} سؤالاً اليوم
+              </p>
+            )}
             <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
               <label htmlFor="gemini-chat-input" className="sr-only">
                 اكتب سؤالك هنا
