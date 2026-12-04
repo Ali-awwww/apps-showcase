@@ -359,9 +359,34 @@ export function HomePage({
             used to unmount when the data arrived and the grid jumped up
             ~64px once per visit. This wrapper is always rendered with a
             min-height equal to the banner's own height, so the grid
-            never moves: 66px while the banner wraps to two lines
-            (viewport < 455px — banner text measures 362.5px, inner
-            width is viewport − 92px) and 46px once it fits on one line.
+            never moves: 66px while the banner wraps to two lines and
+            46px once it fits on one line.
+            Cycle 11, geometry re-derived honestly (the 455px breakpoint
+            was wrong): the banner text «جاري جلب أحدث الإصدارات وملفات
+            README مباشرة من GitHub...» (text-sm, 14px) measures
+            362.5px in IBM Plex Sans Arabic 400 — the site's primary
+            webfont, re-measured in this cycle with HarfBuzz-shaped
+            PIL/raqm (Arabic runs in the arabic subset + Latin runs in
+            the latin subset: 191.1 + 55.0 + 61.1 + 55.3 = 362.5px
+            exactly) — but 385.1px in Noto Sans Arabic, the Android
+            system fallback while the webfont loads (361.0px in Noto
+            Naskh Arabic). Non-text width is 92px: main px-4 (32) +
+            banner px-4 (32) + icon w-4 (16) + gap-3 (12). So at the
+            old 455px breakpoint the inner width was 455 − 92 = 363px:
+            a 0.5px margin in the webfont — and MINUS 22.1px in the
+            fallback font, i.e. the banner ALREADY wrapped at 455px
+            whenever the webfont had not loaded, while min-height had
+            already switched to 46px: a 66→46px drop on load. The
+            switch now sits at 500px: inner width 408px, margin
+            45.5px in the webfont and 22.9px in the fallback — ≥20px
+            in every font the page actually renders in. Below 500px
+            the 66px reservation covers the wrapped two-line banner
+            (24 py + 2 borders + 2×20px lines); at 500px+ the banner
+            is one line (46px) in both fonts, and the error banner
+            (44px button) and the count line (20px) still fit the
+            46px budget. No visual check at 360/390/455px exists
+            locally (no rendering browser) — the parent verifies the
+            row visually after publishing.
             Cycle 10, backlog 459: the «N نتيجة» line (cycle 7,
             backlog 261) now renders in EVERY loaded state — including
             no search and category «الكل» — so the row is never blank
@@ -373,11 +398,11 @@ export function HomePage({
             now (it used to render below it and shove the grid down
             whenever a fetch failed). It is a COMPACT single line —
             icon + truncated message + retry button, 44px tall, so it
-            fits the same 46px budget (66px below 455px) and the row
+            fits the same 46px budget (66px below 500px) and the row
             never changes height between loading / error / results /
             empty. The full message survives in the title attribute;
             the retry button is the same action as before. */}
-        <div className="min-h-[66px] min-[455px]:min-h-[46px] flex items-center">
+        <div className="min-h-[66px] min-[500px]:min-h-[46px] flex items-center">
           {isAnyLoading ? (
             <div
               role="status"
