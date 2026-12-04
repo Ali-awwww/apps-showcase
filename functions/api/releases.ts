@@ -40,7 +40,7 @@ export const RELEASES_DEFAULT_LIMIT = 10;
 export const RELEASES_MAX_LIMIT = 30;
 export const RELEASES_DEFAULT_PAGE = 1;
 
-import { ALLOWED_REPOS, getRepoReleases } from './_lib/latest';
+import { getRepoReleases, resolveRepoParam } from './_lib/latest';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -57,8 +57,15 @@ function jsonResponse(payload: unknown, status = 200): Response {
 export async function onRequestGet(context: any): Promise<Response> {
   try {
     const url = new URL(context.request.url);
-    const repo = (url.searchParams.get('repo') ?? '').trim();
-    if (!repo || !ALLOWED_REPOS.has(repo)) {
+    // Cycle 18, 535: `?repo=` is normalised the way the router does
+    // (clean slug + any casing → raw repo name) before the existing
+    // ALLOWED_REPOS check — CONTRACT CHANGE (SPEC-18 §3): cycle-17
+    // QA O1 pinned ?repo=AW → 400, now revised. Retired/unknown
+    // repos still 400 here, before any fetch. The raw repo name is
+    // what reaches getRepoReleases, exactly as before.
+    const repoParam = (url.searchParams.get('repo') ?? '').trim();
+    const repo = resolveRepoParam(repoParam);
+    if (!repo) {
       return jsonResponse(
         { ok: false, error: 'يرجى تحديد تطبيق صحيح من تطبيقات المنصة.' },
         400
