@@ -19,6 +19,7 @@ import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
+import { sortScreenshots } from '../lib/screenshots';
 import { formatFileSize } from '../services/github';
 import {
   fetchPreviousReleases,
@@ -1105,21 +1106,31 @@ export function AppDetailPage({
           screenshots it stays hidden instead of showing a permanent
           empty box, per the cycle-3 hide-empty-sections rule. No
           screenshots are invented here — the real ones come from Ali's
-          phone later, and adding them is then a data-only change. */}
+          phone later, and adding them is then a data-only change.
+          Cycle 11, backlog 405: WHEN they arrive they render
+          usefulness-first (setup → action → result) via
+          sortScreenshots on AppScreenshot.order, each with its own
+          short Arabic caption (figcaption) and descriptive alt — the
+          mechanism is proven by fixture tests in
+          tests/screenshots.test.ts; no real image is shipped here. */}
       {app.screenshots && app.screenshots.length > 0 && (
         <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
           <h2 className="font-display text-lg sm:text-xl font-bold text-white">
             لقطات الشاشة
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {app.screenshots.map((src) => (
-              <img
-                key={src}
-                src={src}
-                alt={`لقطة شاشة من ${app.name}`}
-                loading="lazy"
-                className="rounded-xl border border-sky-400/20 w-full"
-              />
+            {sortScreenshots(app.screenshots).map((shot) => (
+              <figure key={shot.src} className="space-y-2">
+                <img
+                  src={shot.src}
+                  alt={shot.alt}
+                  loading="lazy"
+                  className="rounded-xl border border-sky-400/20 w-full"
+                />
+                <figcaption className="text-xs sm:text-[13px] text-slate-400 text-center leading-relaxed">
+                  {shot.caption}
+                </figcaption>
+              </figure>
             ))}
           </div>
         </section>
