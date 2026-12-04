@@ -6,7 +6,7 @@
 // The frontend parses the markdown with the same parser it used client-side;
 // on any failure it falls back to the direct GitHub fetch.
 
-import { APPS, GITHUB_OWNER } from './_lib/latest';
+import { ALLOWED_REPOS, APPS, GITHUB_OWNER } from './_lib/latest';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
@@ -134,6 +134,33 @@ async function fetchOneReadme(
 }
 
 export async function onRequestGet(context: any): Promise<Response> {
+  // Cycle 17, 494: optional `?repo=` filter, mirroring /api/releases.
+  // No param (or an empty/whitespace-only one) → all five READMEs,
+  // exactly as before — the client (fetchServerReadmes) calls this
+  // endpoint with no param. A known repo → that one README only; an
+  // unknown repo → 400, rejected BEFORE any fetch (same Arabic error
+  // wording as /api/releases). The KV cache still stores all five;
+  // a single-repo request never writes a partial cache entry.
+  let requestedRepo: string | undefined;
+  try {
+    const url = new URL(context?.request?.url ?? '');
+    const param = (url.searchParams.get('repo') ?? '').trim();
+    if (param) {
+      if (!ALLOWED_REPOS.has(param)) {
+        return jsonResponse(
+          { ok: false, error: 'يرجى تحديد تطبيق صحيح من تطبيقات المنصة.' },
+          400
+        );
+      }
+      requestedRepo = param;
+    }
+  } catch {
+    // An unparsable request URL falls through to the no-param path
+    // (the old behaviour — the handler never looked at the URL).
+  }
+  const selectApps = (apps: ServerReadmeItem[]): ServerReadmeItem[] =>
+    requestedRepo ? apps.filter((a) => a.repo === requestedRepo) : apps;
+
   const kv = context?.env?.VISITS_KV as
     | {
         get(key: string): Promise<string | null>;
@@ -160,7 +187,11 @@ export async function onRequestGet(context: any): Promise<Response> {
           typeof cached.fetchedAt === 'number' &&
           Date.now() - cached.fetchedAt < READMES_CACHE_TTL_SECONDS * 1000
         ) {
-          return jsonResponse({ ok: true, source: 'cache', apps: cached.apps });
+          return jsonResponse({
+            ok: true,
+            source: 'cache',
+            apps: selectApps(cached.apps),
+          });
         }
       }
     } catch {
@@ -197,5 +228,5 @@ export async function onRequestGet(context: any): Promise<Response> {
     }
   }
 
-  return jsonResponse({ ok: true, source: 'live', apps });
+  return jsonResponse({ ok: true, source: 'live', apps: selectApps(apps) });
 }
