@@ -15,6 +15,7 @@ import {
   onRequestGet as chatQuotaOnRequestGet,
 } from '../functions/api/chat';
 import { buildAppsContextPayload, parseChatResponse } from '../src/services/chatContext';
+import { formatArabicDate } from '../src/services/github';
 import type { ReleasesMap, ReadmesMap } from '../src/types/app';
 
 type CtxItem = Parameters<typeof formatAppsContextJson>[0][number];
@@ -261,7 +262,7 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
           // APPS_CATALOG, and MA is retired (cycle 15, 482).
           tagName: 'v1.0.9',
           publishedAt: '2026-12-03T22:24:37Z',
-          formattedDate: '3 ديسمبر 2026، 1:24 م',
+          formattedDate: '4 ديسمبر 2026، 1:24 ص',
           body: 'تحديث',
           htmlUrl: 'https://example.invalid/cd',
           apkUrl: CD_APK_URL,
@@ -291,6 +292,39 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     const agent = payload.find((p) => p.repo === 'phone-agent');
     expect(agent?.androidScheme).toBe('phoneagent');
     expect(agent?.webUrl).toBeNull();
+  });
+
+  test('533 (cycle 18): the CD fixture formattedDate matches the real formatter for its publishedAt', () => {
+    // The fixture at :264 paired publishedAt '2026-12-03T22:24:37Z'
+    // with '3 ديسمبر 2026، 1:24 م' — wrong on BOTH the date (3 Dec
+    // vs 4 Dec, Asia/Damascus) and the meridiem (م = PM vs ص = AM).
+    // The real formatter gives '4 ديسمبر 2026، 1:24 ص', and the
+    // standing fixture rel14-crash-diagnoser.json records the same
+    // release's damascus as exactly that. Pin the formatter output
+    // AND the fixture literal, so the value cannot drift again
+    // unnoticed (the enclosing test never asserts formattedDate).
+    expect(formatArabicDate('2026-12-03T22:24:37Z')).toBe(
+      '4 ديسمبر 2026، 1:24 ص'
+    );
+    const self = readFileSync(
+      new URL('./chat-context.test.ts', import.meta.url),
+      'utf8'
+    );
+    // Pin the FIXTURE pairing itself (not just the formatter): the
+    // formattedDate on the line after this publishedAt must be the
+    // corrected value. A bare includes() check would be vacuous —
+    // this test's own assertion literal contains the same string.
+    expect(
+      /publishedAt: '2026-12-03T22:24:37Z',\s*\n\s*formattedDate: '4 ديسمبر 2026، 1:24 ص'/.test(
+        self
+      )
+    ).toBe(true);
+    // The old needle is built dynamically (never written literally):
+    // this test's own source would otherwise contain it.
+    const oldNeedle = ['formattedDate', '3 ديسمبر 2026، 1:24 م'].join(
+      ": '"
+    );
+    expect(self.includes(`${oldNeedle}'`)).toBe(false);
   });
 });
 
