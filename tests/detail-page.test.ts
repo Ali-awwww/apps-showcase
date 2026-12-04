@@ -105,8 +105,12 @@ describe('expandable old-release rows (item 336)', () => {
   test('each row with notes has a toggle rendering its ReleaseNotes', () => {
     expect(DETAIL_SOURCE.includes('ملاحظات الإصدار')).toBe(true);
     expect(DETAIL_SOURCE.includes('aria-expanded={isExpanded}')).toBe(true);
+    // Cycle 13: the row call now also passes the next-older row's
+    // body as previousBody (multi-line JSX).
+    expect(DETAIL_SOURCE.includes("<ReleaseNotes\n")).toBe(true);
+    expect(DETAIL_SOURCE.includes("body={prev.body ?? ''}")).toBe(true);
     expect(
-      DETAIL_SOURCE.includes('<ReleaseNotes body={prev.body ?? \'\'} />')
+      DETAIL_SOURCE.includes('prevState.releases[prevIndex + 1]?.body')
     ).toBe(true);
   });
 });
@@ -249,6 +253,61 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
     );
     expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(11);
     expect(checkedIn).toContain('GENERATED at build time');
+  });
+});
+
+describe('cycle 13 — standing-info card (reviewer item 3) / cross-version prop (reviewer item 2)', () => {
+  test('the «معلومات ثابتة» card renders once, from the newest body, after the notes', () => {
+    // One card, sourced from the newest body at render time
+    // (extractStandingInfo on release.body — the bodies stay the
+    // single source of truth; no per-app values in apps.ts).
+    expect(DETAIL_SOURCE.split('معلومات ثابتة').length - 1).toBe(1);
+    expect(DETAIL_SOURCE.includes('extractStandingInfo')).toBe(true);
+    expect(DETAIL_SOURCE.includes('extractStandingInfo(release.body')).toBe(
+      true
+    );
+    // Rendered only when the newest body actually carries standing
+    // text — otherwise the card is absent, not empty.
+    expect(DETAIL_SOURCE.includes('standingInfo.length > 0')).toBe(true);
+    // Position: after the «ملاحظات الإصدار الأخير» section, before
+    // «إصدارات سابقة» — one card on the page, not per release.
+    // (The summary JSX, not the earlier prose mentions of the
+    // section name in comments.)
+    const cardAt = DETAIL_SOURCE.indexOf('معلومات ثابتة');
+    expect(cardAt).toBeGreaterThan(
+      DETAIL_SOURCE.indexOf('ملاحظات الإصدار الأخير')
+    );
+    expect(cardAt).toBeLessThan(
+      DETAIL_SOURCE.indexOf('<span>إصدارات سابقة</span>')
+    );
+  });
+
+  test('previous-release rows pass the next-older body; the latest section does not', () => {
+    // Each row's notes get the next-older row's body as
+    // previousBody, so the cross-version rule can drop repeats.
+    // The last row on screen has no next-older row loaded yet.
+    expect(DETAIL_SOURCE.includes('previousBody={')).toBe(true);
+    expect(
+      DETAIL_SOURCE.includes('prevState.releases[prevIndex + 1]?.body')
+    ).toBe(true);
+    // The latest section keeps its plain call: previous releases
+    // load lazily on open, so no previous body exists at render
+    // time (and passing one later would make notes vanish under
+    // the reader).
+    expect(
+      DETAIL_SOURCE.includes('<ReleaseNotes body={release.body} />')
+    ).toBe(true);
+    // The old no-prop row call is gone.
+    expect(
+      DETAIL_SOURCE.includes("<ReleaseNotes body={prev.body ?? ''} />")
+    ).toBe(false);
+  });
+
+  test('«ما الجديد» passes no previous body (it only holds latest releases)', () => {
+    expect(
+      WHATSNEW_SOURCE.includes('<ReleaseNotes body={release.body} compact />')
+    ).toBe(true);
+    expect(WHATSNEW_SOURCE.includes('previousBody')).toBe(false);
   });
 });
 
