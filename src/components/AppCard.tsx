@@ -43,27 +43,29 @@ interface AppCardProps {
 // Threshold derivation (HarfBuzz, repo fonts, live /api/latest snapshot
 // 2026-12-03, script /tmp/sweep315.py): the meta line is 7 atomic items
 // (category · tag · date · size) with 8px gaps; the longest loaded meta
-// (مساعد المسلم) totals 308.0px @13px and 288.0px @12px. Text column =
+// (وكيل الهاتف — cycle 15, 482, re-derived by qa/probe15-metaline.ts
+// after the four retired apps left; مساعد المسلم's 308.0/288.0 left
+// with it) totals 278.2px @13px and 260.5px @12px. Text column =
 // card − 2×card-padding − 48px icon − 14px gap = card − 110 (sm+, p-6)
-// or card − 102 (below sm, p-5). So 1 line needs card ≥ 418.0px at sm+
-// and ≥ 390.0px below sm; the sweep confirms the flip at viewport 423
-// (card 391, 1 line) and 909 (card 418.5, 1 line — by 0.5px). The
-// 430px threshold keeps a ~12px safety margin over the binding 418px
+// or card − 102 (below sm, p-5). So 1 line needs card ≥ 388.2px at sm+
+// and ≥ 362.5px below sm; the sweep confirms the flip at viewport 395
+// (card 363, 1 line — by 0.5px), 849 (card 388.5, 1 line — by 0.3px)
+// and, at lg, 1277 (card 388.3, 1 line — by 0.1px). The
+// 430px threshold keeps a ~42px safety margin over the binding 388.2px
 // boundary, so a slightly longer tag/date in a future release still
-// lands inside the reserved region instead of jumping. The researcher's
-// suggested ~400px was checked against the same sweep and is WRONG at
-// sm+: cards 400–418px (viewports ~872–908) need 2 lines but 400px
-// would reserve 1 — the jump would survive there. Cost, stated
+// lands inside the reserved region instead of jumping. Cost, stated
 // honestly (corrected in the fix round — the cycle-8 report's
 // 423–461 / 909–931 bands used the border-box model, and REVIEW-8's
 // R1 «466–525» sub-band is wrong: below 640px the main padding is
 // 16px, so the card reaches the 470px content-box boundary at viewport
 // 502, not 526): in the narrow bands just above each flip (viewports
-// 423–501 below sm, 909–1023 at md) the card reserves 2 lines for a
-// 1-line meta — one dead line, no jump. At lg (1024+) the widest card
-// is 389px, so the meta always needs 2 lines and the reserve is never
-// dead. The runtime-model sweep in tests/meta-line.test.ts replays
-// these exact bands. Exported for tests.
+// 395–501 below sm, 849–1023 at md, 1277–1920 at lg) the card reserves
+// 2 lines for a 1-line meta — one dead line, no jump. At lg the widest
+// card is 389px, whose 279px text column fits the 278.2px meta in 1
+// line from viewport 1277, so the reserve is dead there too — the old
+// «never dead at lg» line died with مساعد المسلم's 308.0px meta. The
+// runtime-model sweep in tests/meta-line.test.ts replays these exact
+// bands. Exported for tests.
 //
 // Reserve height (fix round, R2): the old 2lh reserve was 32px, but
 // a real wrapped 2-line meta is 16 + 4 + 16 = 36px — the two 16px
@@ -129,9 +131,9 @@ export function AppCard({
   // apps with a downloadable APK. Uses the app's custom URL scheme (which
   // the app must declare); falls back to the APK download when the app is
   // not installed or its installed version predates the scheme.
-  // Schemes today (src/data/apps.ts): phone-agent, sadiq-al-muslim,
-  // sibaq-al-maalumat (3/9). Web URLs: abu-jrin-market, sibaq-al-maalumat
-  // (2/9). Only Sibaq has both — cycle 6, item 6.
+  // Schemes today (src/data/apps.ts): phone-agent (1/5). Web URLs:
+  // abu-jrin-market (1/5). No app has both — cycle 15, item 482
+  // (Sibaq, the only app that had both, is retired).
   const showOpenApp =
     isAndroid() && hasApk && Boolean(app.androidPackage) && Boolean(app.androidScheme);
   // No full-width-download rule anymore (cycle 6): the old 434px rule
@@ -229,9 +231,10 @@ export function AppCard({
   };
 
   // Description min-height (cycle 6, backlog 294): the loading
-  // placeholder is 1 line while the real descriptions are 2–6 lines
-  // (measured with the real font against the live READMEs — Sibaq 5–6,
-  // market/phone-agent/مساعد المسلم 4–5), so every card grew vertically
+  // placeholder is 1 line while the real descriptions are 2–5 lines
+  // (measured with the real font against the live READMEs —
+  // market/phone-agent 4–5; Sibaq's 5–6 lines left with it in cycle
+  // 15, 482), so every card grew vertically
   // when its README arrived and the grid rows reflowed on every visit.
   // The block now reserves 3 lines (lh = the paragraph's own
   // leading-relaxed line-height, so it tracks the 14px/15px sizes):
@@ -331,7 +334,7 @@ export function AppCard({
       // contradicted the hide-empty-sections rule the detail page
       // follows. Cost, stated honestly: for a description-less app the
       // card settles from the 3-line loading placeholder to no
-      // description line once on load (none of the nine apps is in
+      // description line once on load (none of the five apps is in
       // this state today).
       return null;
     }
