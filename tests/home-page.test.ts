@@ -2,7 +2,10 @@
 // and the sort control are component wiring, not pure functions, so
 // these tests pin the source the way tests/chatbot-minimise.test.ts
 // pins the chatbot geometry — if the wiring regresses, the pin fails.
+// Cycle 10, item 459: the same treatment for the reserved row's
+// count line (never blank after loading).
 import { readFileSync } from 'node:fs';
+import { formatSearchResultCount } from '../src/lib/appSearch';
 
 const SOURCE = readFileSync(
   new URL('../src/pages/HomePage.tsx', import.meta.url),
@@ -69,5 +72,83 @@ describe('sort control (item 333)', () => {
 
   test('resetting the filters also resets the sort to newest', () => {
     expect(SOURCE.includes("setSortMode('newest')")).toBe(true);
+  });
+});
+
+describe('reserved row never blank after loading (item 459)', () => {
+  test('the count line renders with no search and no filter (not gated)', () => {
+    // Before 459 the loaded branch was gated on
+    // `searchQuery.trim() || selectedCategory !== 'الكل'`, so with no
+    // search and category «الكل» the row rendered null — 66px of pure
+    // blank on a 360px phone (Ali, 2026-12-04 screenshot). The gate
+    // must be gone: the loaded branch is unconditional now.
+    expect(
+      SOURCE.includes(
+        "searchQuery.trim() || selectedCategory !== 'الكل' ? ("
+      )
+    ).toBe(false);
+    expect(SOURCE.includes(') : null}')).toBe(false);
+    // The count line still renders from the filtered list, with the
+    // category suffix only when a filter is active.
+    expect(
+      SOURCE.includes('formatSearchResultCount(filteredApps.length)')
+    ).toBe(true);
+    expect(
+      SOURCE.includes("` في تصنيف «${selectedCategory}»`")
+    ).toBe(true);
+  });
+
+  test('branch order inside the reserved wrapper: loading, error, count', () => {
+    const wrapperAt = SOURCE.indexOf('min-h-[66px]');
+    expect(wrapperAt).toBeGreaterThan(-1);
+    const loadingAt = SOURCE.indexOf('isAnyLoading ? (', wrapperAt);
+    const errorAt = SOURCE.indexOf('hasAnyError ? (', wrapperAt);
+    const countAt = SOURCE.indexOf(
+      'formatSearchResultCount(filteredApps.length)',
+      wrapperAt
+    );
+    expect(loadingAt).toBeGreaterThan(wrapperAt);
+    expect(errorAt).toBeGreaterThan(loadingAt);
+    expect(countAt).toBeGreaterThan(errorAt);
+    // The count branch is the final else of the reserved row — no
+    // fourth branch before the section closes (the grid's own ternary
+    // lives in the next section, after </section>).
+    const sectionClose = SOURCE.indexOf('</section>', countAt);
+    const rowTail = SOURCE.slice(countAt, sectionClose);
+    expect(rowTail.includes('? (')).toBe(false);
+    expect(rowTail.includes(') : null}')).toBe(false);
+  });
+
+  test('loading state still shows the banner (not the count line)', () => {
+    expect(
+      SOURCE.includes('جاري جلب أحدث الإصدارات وملفات README مباشرة من GitHub...')
+    ).toBe(true);
+    const wrapperAt = SOURCE.indexOf('min-h-[66px]');
+    const bannerAt = SOURCE.indexOf('جاري جلب أحدث الإصدارات', wrapperAt);
+    const countAt = SOURCE.indexOf(
+      'formatSearchResultCount(filteredApps.length)',
+      wrapperAt
+    );
+    expect(bannerAt).toBeGreaterThan(wrapperAt);
+    expect(bannerAt).toBeLessThan(countAt);
+  });
+
+  test('empty state reads «لا توجد نتائج مطابقة» from the same count line', () => {
+    // formatSearchResultCount(0) is what the row shows when the filter
+    // matches nothing — the grid below shows its own empty card, and
+    // the row keeps its height instead of collapsing to blank.
+    expect(formatSearchResultCount(0)).toBe('لا توجد نتائج مطابقة');
+    expect(formatSearchResultCount(9)).toBe('9 نتائج');
+  });
+
+  test('the min-height reservation is preserved (grid never jumps)', () => {
+    // Deleting the reservation would bring back the ~64px jump once
+    // per visit (cycle 7, QA M4a follow-up c) — the fix fills the row,
+    // it does not remove it.
+    const matches = SOURCE.split(
+      'min-h-[66px] min-[455px]:min-h-[46px]'
+    );
+    expect(matches.length - 1).toBe(1);
+    expect(SOURCE.includes('flex items-center')).toBe(true);
   });
 });
