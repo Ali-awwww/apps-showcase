@@ -1,16 +1,12 @@
-export type AppCategory = 'إسلامي' | 'أدوات' | 'تسوق' | 'تطوير';
+export type AppCategory = 'أدوات' | 'تسوق' | 'تطوير';
 
 export type FilterCategory = 'الكل' | AppCategory;
 
 export type AppIconId =
-  | 'muslim-assistant'
   | 'phone-agent'
   | 'abu-jrin-market'
   | '-Vibe-coding'
   | '-AW'
-  | 'adhan-reminder'
-  | 'sadiq-al-muslim'
-  | 'sibaq-al-maalumat'
   | 'crash-diagnoser';
 
 export interface AppScreenshot {
@@ -44,7 +40,7 @@ export interface AppDefinition {
    * backlog 405 — the ordering/caption mechanism, built before any
    * real image exists so the first screenshots render correctly):
    * - `src`: site path under public/screenshots/<repo>/ (e.g.
-   *   "/screenshots/muslim-assistant/1.png").
+   *   "/screenshots/phone-agent/1.png").
    * - `order`: usefulness-first order — 1 = setup, 2 = action,
    *   3 = result, … (the detail page sorts by it; ties keep catalog
    *   order). The FIRST THREE are what ~90% of visitors ever see
