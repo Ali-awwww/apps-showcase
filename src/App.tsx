@@ -77,8 +77,14 @@ function decodePath(path: string): string {
 // page by the existing extra-segment rule, instead of the
 // «التطبيق غير موجود» card. A single decode only: '%252D' decodes
 // to the literal '%2D' and still matches nothing.
+// Cycle 20, NB2: leading slashes are collapsed on the decoded path
+// before the prefix check, so '//app/phone-agent' (literal, or from
+// an encoded '%2F' before '/app/') normalises like '/app/phone-agent'
+// instead of landing home. A redundant separator is not a different
+// route; findAppBySlug still gates the match, so no retired/unknown
+// slug is promoted by the collapse.
 function normaliseAppPath(path: string): string | null {
-  const decoded = decodePath(path);
+  const decoded = decodePath(path).replace(/^\/+/, '/');
   if (decoded.slice(0, 5).toLowerCase() !== '/app/') {
     return null;
   }
@@ -100,11 +106,26 @@ function normaliseAppPath(path: string): string | null {
   // the double-encoding pin: '#/app/phone%252Dagent' must stay
   // not-found ('%252D' → '%2D' in renderPage, which matches
   // nothing), not reach the phone-agent detail page.
-  const rawSegments = path
-    .slice('/app/'.length)
-    .split('/')
-    .filter((s) => s.length > 0);
-  return `/app/${(rawSegments[0] ?? segments[0]).toLowerCase()}`;
+  // Cycle 20, NB2: the raw slice is taken from the raw path with
+  // literal leading slashes collapsed too, so '//app/unknown' and
+  // '///app/unknown' slice correctly. When the raw path has NO
+  // literal '/app/' prefix (the encoded-prefix case, e.g.
+  // '/%2Fapp%2Funknown'), the raw slice would be misaligned, so the
+  // fallback re-encodes the decoded slug: renderPage()'s single
+  // decode then restores exactly the decoded form, never a second
+  // decode ('phone%252Dagent' → '%2D' → not-found, pin holds).
+  const rawCollapsed = path.replace(/^\/+/, '/');
+  let rawSlug: string;
+  if (rawCollapsed.slice(0, 5).toLowerCase() === '/app/') {
+    const rawSegments = rawCollapsed
+      .slice('/app/'.length)
+      .split('/')
+      .filter((s) => s.length > 0);
+    rawSlug = rawSegments[0] ?? segments[0];
+  } else {
+    rawSlug = encodeURIComponent(segments[0]);
+  }
+  return `/app/${rawSlug.toLowerCase()}`;
 }
 
 // Cycle 17, 497: '/new' and '/whats-new', each with an optional
@@ -131,6 +152,17 @@ export function parseHashRoute(): string {
   if (raw && raw !== '#' && raw !== '#/') {
     const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
     const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
+    // Cycle 20, 539: a query string or a second fragment inside the
+    // hash is not part of the route — '#/app/phone-agent?utm_source=
+    // whatsapp', '#/new#top' — so cut at the first literal '?' or
+    // '#' before routing. Shared links with tracking params land on
+    // the page instead of not-found/home. An ENCODED '?' (%3F) is
+    // NOT stripped: it only becomes '?' after the O3 single decode,
+    // inside a slug, and belongs to the decode domain.
+    // (A pathname can never contain '?' or '#', so the pathname
+    // branch below needs no equivalent strip.)
+    const cutAt = path.search(/[?#]/);
+    const cleanPath = cutAt === -1 ? path : path.slice(0, cutAt) || '/';
     // Cycle 17, 497: the hash branch is normalised the same way as
     // the pathname branch (496 covered pathnames only, and the hash
     // is the app's CANONICAL route form). '#/app/phone-agent/',
@@ -140,11 +172,11 @@ export function parseHashRoute(): string {
     // the "ما الجديد" page (#/new); the hash itself is rewritten to
     // #/new by the hashchange handler below so bookmarks and shared
     // links land on the canonical route.
-    const newRoute = normaliseNewPath(path);
+    const newRoute = normaliseNewPath(cleanPath);
     if (newRoute) {
       return newRoute;
     }
-    const appRoute = normaliseAppPath(path);
+    const appRoute = normaliseAppPath(cleanPath);
     if (appRoute) {
       return appRoute;
     }
@@ -157,12 +189,14 @@ export function parseHashRoute(): string {
     // home. Any other hash path is still returned verbatim.
     // Cycle 19, O3: the check runs on the decoded path, so
     // '#/app/%2F' (decoded '/app/') is the empty slug too.
-    if (/^\/app\/+$/i.test(decodePath(path))) {
+    // Cycle 20, NB2: leading slashes are collapsed before the
+    // check, so '#/%2Fapp%2F' and '#//app/' are the empty slug too.
+    if (/^\/app\/+$/i.test(decodePath(cleanPath).replace(/^\/+/, '/'))) {
       return '/';
     }
     // Unchanged: any other hash path ('/tutorials', …) is returned
     // verbatim — renderPage() sends it home, as before.
-    return path;
+    return cleanPath;
   }
   // Cycle 16, 489: the hash is empty, so derive the route from the
   // pathname — a clean deep link (/app/<slug>, /new, /whats-new) must
