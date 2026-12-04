@@ -13,6 +13,17 @@ export type AppIconId =
   | 'sibaq-al-maalumat'
   | 'crash-diagnoser';
 
+export interface AppScreenshot {
+  /** Site path under public/screenshots/<repo>/. */
+  src: string;
+  /** Usefulness-first order: 1 = setup, 2 = action, 3 = result, … */
+  order: number;
+  /** One short Arabic caption, shown under the image. */
+  caption: string;
+  /** Descriptive alt text for screen readers. */
+  alt: string;
+}
+
 export interface AppDefinition {
   repo: string;
   name: string;
@@ -29,14 +40,27 @@ export interface AppDefinition {
   androidPackage?: string;
   /** Custom URL scheme the Android app declares (intent-filter). Required for the "Open the app" button to launch it. */
   androidScheme?: string;
-  /** Real screenshots of the app, as site paths under
-   * public/screenshots/<repo>/ (e.g. "/screenshots/muslim-assistant/1.png").
-   * The detail page renders the screenshots section ONLY when this list
-   * is non-empty (cycle 6, backlog 257): with zero screenshots the
-   * section stays hidden instead of showing a permanent empty box, per
-   * the cycle-3 hide-empty-sections rule. Real screenshots come from
-   * Ali's phone — never invent or generate placeholder images here. */
-  screenshots?: string[];
+  /** Real screenshots of the app, as structured entries (cycle 11,
+   * backlog 405 — the ordering/caption mechanism, built before any
+   * real image exists so the first screenshots render correctly):
+   * - `src`: site path under public/screenshots/<repo>/ (e.g.
+   *   "/screenshots/muslim-assistant/1.png").
+   * - `order`: usefulness-first order — 1 = setup, 2 = action,
+   *   3 = result, … (the detail page sorts by it; ties keep catalog
+   *   order). The FIRST THREE are what ~90% of visitors ever see
+   *   (Play/ASO evidence in backlog 405), so they must be the most
+   *   useful three, in that order.
+   * - `caption`: one short Arabic caption per screenshot, shown
+   *   under the image (captions are indexed, like Play's).
+   * - `alt`: descriptive alt text for screen readers — never the
+   *   generic «لقطة شاشة من <app>».
+   * The detail page renders the screenshots section ONLY when this
+   * list is non-empty (cycle 6, backlog 257): with zero screenshots
+   * the section stays hidden instead of showing a permanent empty
+   * box, per the cycle-3 hide-empty-sections rule. Real screenshots
+   * come from Ali's phone — never invent or generate placeholder
+   * images here. */
+  screenshots?: AppScreenshot[];
 }
 
 export interface GitHubReleaseAsset {
