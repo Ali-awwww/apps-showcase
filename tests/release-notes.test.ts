@@ -2238,6 +2238,61 @@ describe('cycle 15 — 484 (the 31 missing user-thing stems, follow-up of 6a)', 
   });
 });
 
+describe('cycle 16 — 486 (the 4 missing user-thing stems: فيلم/مشروع)', () => {
+  // 65 → 69 stems. «فيلم»/«أفلام» (AW Player) + «مشروع»/«مشاريع»
+  // (Vibe Coding). Same shape as the 484 rows: [stem, possessive
+  // form as it appears after «ترحيل»].
+  const NEW_STEMS: [string, string][] = [
+    ['فيلم', 'فيلمي'],
+    ['أفلام', 'أفلامي'],
+    ['مشروع', 'مشروعي'],
+    ['مشاريع', 'مشاريعي'],
+  ];
+
+  test('all 4 new stems rescue a «قمنا بترحيل X لقاعدة البيانات» bullet', () => {
+    expect(NEW_STEMS.length).toBe(4);
+    for (const [, possessive] of NEW_STEMS) {
+      expect(
+        hasUserPossessiveThing(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(true);
+      expect(
+        isDevFacingText(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(false);
+    }
+  });
+
+  test('the two QA-named bullets stay: نقل فيلم / ترحيل مشروع', () => {
+    expect(isDevFacingText('قمنا بترحيل فيلمي إلى مكتبة جديدة')).toBe(
+      false
+    );
+    expect(isDevFacingText('قمنا بترحيل مشروعي إلى مساحة العمل')).toBe(
+      false
+    );
+  });
+
+  test('USER_THING_STEMS holds 69 stems (65 + 4) — not 67', () => {
+    // SPEC-16 §slice 1 wrote «→ 67», which is wrong arithmetic:
+    // 65 + 4 = 69. The set is not exported, so count its entries
+    // at source level (same pinning style as the 485 tests).
+    const source = readFileSync(
+      new URL('../src/components/ReleaseNotes.tsx', import.meta.url),
+      'utf8'
+    );
+    const start = source.indexOf('const USER_THING_STEMS = new Set([');
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf(']);', start);
+    const block = source.slice(start, end);
+    const entries = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("'") && l.endsWith(','));
+    expect(entries.length).toBe(69);
+    for (const stem of ['فيلم', 'أفلام', 'مشروع', 'مشاريع']) {
+      expect(entries).toContain(`'${stem}',`);
+    }
+  });
+});
+
 describe('cycle 15 — 485 (clamp the 476 preview to two lines)', () => {
   const DETAIL_SOURCE = readFileSync(
     new URL('../src/pages/AppDetailPage.tsx', import.meta.url),
@@ -2247,7 +2302,7 @@ describe('cycle 15 — 485 (clamp the 476 preview to two lines)', () => {
   test('the preview <p> carries line-clamp-2 (CSS clamp, not truncation)', () => {
     // The preview paragraph is the one rendering previewBullet
     // (AppDetailPage.tsx:1068). Two lines, not one: at 360px a
-    // 593-char Arabic bullet is ~6 lines; line-clamp-1 would cut
+    // 473-char Arabic bullet is ~6 lines; line-clamp-1 would cut
     // most bullets to a fragment. line-clamp-<number> is a core
     // Tailwind utility in v4.3.3 (verified via Context7) — no
     // plugin, no config change. Precedent in-tree: AppCard.tsx
