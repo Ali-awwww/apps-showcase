@@ -11,6 +11,12 @@
 // the corpus file stays frozen as evidence, it is simply not rendered
 // anymore.
 //
+// Cycle 16, 490: the five rel14 bodies this test reads now live in
+// tests/fixtures/standing-info/ as COMMITTED, byte-identical frozen
+// copies of the cycle-14 latest bodies — qa/corpus/ (uncommitted
+// evidence in the fix-15 worktree) is the original and remains
+// untouched; a fresh clone has no qa/ and this suite must still pass.
+//
 // The harness CAN do a full DOM render, with one honest caveat: the
 // detail page is a browser component and one render-time call,
 // buildAppShareUrl (src/lib/share.ts), reads window.location — Bun
@@ -37,7 +43,10 @@ import type {
   location: { origin: 'https://apps-showcase.pages.dev', pathname: '/' },
 };
 
-const CORPUS_DIR = new URL('../qa/corpus/', import.meta.url).pathname;
+const CORPUS_DIR = new URL(
+  './fixtures/standing-info/',
+  import.meta.url
+).pathname;
 
 const SLUGS = [
   'phone-agent',
