@@ -221,6 +221,12 @@ const DEV_TOKEN_PATTERNS: RegExp[] = [
 // a «و»/«س»-prefixed true verb such as «ونفّذ» is NOT scrubbed).
 const DEV_VERB_EXCEPTION_PATTERN = /مشغل|تنفذ|منفذ/g;
 const DEV_VERB_PATTERN = /نفذ|شغل|طبق|انقل/i;
+// «رحل» (bare + past suffixes) is a GENERAL marker: its
+// lexical meaning IS migration, so «رحلت قاعدة البيانات» is a dev
+// action. Bare imperative «قم» is a GENERAL marker too (cycle 9):
+// «قم بترحيل الملفات» drops, «قم بنقل الملفات» stays (marker
+// alone). «قم» PAST forms are NOT in this pattern — see
+// QAM_PAST_PATTERN below (cycle 11 fix round).
 const DEV_SHORT_VERB_PATTERN =
   /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(ت|نا|وا|تم|تن|تما)?(?![\p{L}\p{N}])/u;
 // Cycle 10, O1: the «رحل» alternative used to require a word boundary
@@ -229,9 +235,63 @@ const DEV_SHORT_VERB_PATTERN =
 // leaked. The optional suffix group covers «رحّلت» / «رحّلتُ» /
 // «رحّلنا» / «رحّلوا» / «رحلتم» / «رحلتن» / «رحلتما» while the
 // lookarounds still block «المرحلة» / «مرحّل» (letter before «رحل»)
-// and «رحلتنا» (a letter after the suffix). «قم» is NOT extended the
-// same way: «قمت بترحيل …» already drops via the migration context,
-// and a bare past «قمت» is not an instruction marker.
+// and «رحلتنا» (a letter after the suffix).
+// Cycle 11, N1 (first build): «قم» carried the SAME suffix group as
+// «رحل», so past first-person «قمت/قمنا/قمتم/قمتن/قمتما» forms
+// dropped next to ANY token. That broke the filter in both
+// directions at once (QA-11 F1/F2): «قمنا بـ» is narrative past —
+// the standard Arabic changelog voice («قمنا بإضافة…»، «قمنا
+// بتحسين…») — not an imperative, so it dropped user text next to
+// Supabase / «قاعدة البيانات», and the suffix group on the «قم»
+// stem missed the 3rd-person «قام» paradigm entirely.
+// Cycle 11, fix round (QA-11 §1.4): the marker test is SPLIT.
+// «قم» past forms count as a marker ONLY next to a ترحيل/migration
+// token (the N1 target itself) — «قمت بترحيل الملفات» drops, but
+// «قمنا بتحديث قاعدة البيانات» and «قمنا بإضافة أوضاع عبر Supabase»
+// stay. The past paradigm is modelled with BOTH stems: «قم» for
+// 1st/2nd person (قمت/قمنا/قمتم/قمتن/قمتما/قموا) and «قام» for 3rd
+// person (قام/قامت/قاموا/قاما). The dual «قمتا» stays out — a
+// documented gap, shared with «رحلتا».
+const QAM_PAST_PATTERN =
+  /(?<![\p{L}\p{N}])(قم(ت|نا|وا|تم|تن|تما)|قام(ت|وا|ا)?)(?![\p{L}\p{N}])/u;
+// The tokens a «قم» past form may sit next to and still count as a
+// marker: «ترحيل» / «migration» only (QA-11 §1.4 step 1). Supabase /
+// SQL / database / «قاعدة البيانات» are NOT here — next to those, a
+// «قم» past form is narration.
+const MIGRATION_TOKEN_PATTERN = /ترحيل|migration/i;
+// Cycle 11 fix round, O3-first (QA-11 §1.4 step 2): a user-count /
+// user-thing migration NEVER drops, whatever the marker — «قمنا
+// بترحيل 22 صورة من هاتفك القديم», «قمت بترحيل 22 صورة», «قمنا
+// بترحيل 5 صور», «قمنا بترحيل صورك القديمة», «قمنا بترحيل مكتبة
+// الموسيقى». Checked in isDevFacingText BEFORE the marker test (and
+// before the ترحيل-only context branch). The classes are: (a) a
+// number + a user-content unit («22 صورة», «5 صور», «22 ملفاً»);
+// (b) a second-person possessive user thing («صورك», «ملفاتك»,
+// «مكتبتك» — the ـك marks the thing as the USER's own); (c) the
+// music library by name («مكتبة الموسيقى»). A bare definite
+// «الملفات» is NOT in the carve-out — «قمت بترحيل الملفات» still
+// drops (the N1 target).
+// Cycle 11, fix round 2 (QA-11-FIXROUND D1/D2): class (b) was a
+// CLOSED 8-noun wordlist, so any other user-content noun with a
+// 2nd-person possessive dropped — «بياناتك», «إعداداتك», «جهات
+// اتصالك», «رسائلك», «سجلاتك» all dropped although all five STAYED
+// in cycle 10 (open regressions). The rule is now the SUFFIX, as
+// BUILD-11 stated it: any word ending in a 2nd-person possessive
+// suffix (ـك/ـكم/ـكما/ـكن) in the migrated-thing noun phrase after
+// «ترحيل» — with 0–2 words allowed before it for multi-word nouns
+// («جهات اتصالك», «بيانات جهات اتصالك»). The words before it must
+// NOT be prepositions: a possessive in a LATER prepositional phrase
+// («إلى هاتفك», «من هاتفك») is a destination/source, not the
+// migrated thing — «قمت بترحيل files من هاتفك» still drops (QA-11
+// mixed-language rule) and «قمت بترحيل الملفات إلى هاتفك» still
+// drops (the N1 target). Class (a) and the schema-range pattern
+// below now take Arabic-Indic digits too (D2): `[\d٠-٩]` — «قمت
+// بترحيل ٢٢ صورة» stays while «ترحيل ٢٢←٢٣» still drops.
+const USER_MIGRATION_CARVE_OUT_PATTERNS: RegExp[] = [
+  /ترحيل\s+[\d٠-٩]+\s*(صورة|صور|ملف|ملفات|أغنية|أغاني|أغان)/,
+  /ترحيل\s+(?:(?!(?:من|إلى|الى|في|على|مع|عن|لدى|عند|نحو|عبر|قبل|بعد|تحت|فوق|بين|حول|ضد|داخل|خارج|منذ|حتى)(?![\p{L}\p{N}]))\S+\s+){0,2}\S*(?:ك|كم|كما|كن)(?![\p{L}\p{N}])/u,
+  /ترحيل\s+مكتبة\s+الموسيقى/,
+];
 
 // Dev-context tokens (cycle 9, N5/D2/D5): a «SQL Editor» instruction, a
 // GitHub PR/issue reference («…/pull/5» — the Vibe v1.0.9 «What's
@@ -273,7 +333,10 @@ const DEV_CONTEXT_PATTERNS: RegExp[] = [
 // هاتفك») stays.
 const DEV_MIGRATION_CONTEXT_PATTERNS: RegExp[] = [
   /قاعدة البيانات/,
-  /ترحيل\s*\d+\s*(←|→|->|الإصدار|إلى\s*(الإصدار|\d))/,
+  // Fix round 2 (QA-11-FIXROUND D2): the digit class takes
+  // Arabic-Indic digits too (`[\d٠-٩]`) — «ترحيل ٢٢←٢٣» is a schema
+  // range just like «ترحيل 22←23» and still drops.
+  /ترحيل\s*[\d٠-٩]+\s*(←|→|->|الإصدار|إلى\s*(الإصدار|[\d٠-٩]))/,
 ];
 
 function hasDevInstructionMarker(normalized: string): boolean {
@@ -299,7 +362,26 @@ export function isDevFacingText(text: string): boolean {
   if (!DEV_TOKEN_PATTERNS.some((re) => re.test(normalized))) {
     return false;
   }
+  // Cycle 11 fix round: the O3 user-count / user-thing carve-out runs
+  // BEFORE the marker test — a user migration never drops, whatever
+  // the marker («قمنا بترحيل 22 صورة…», «قمنا بترحيل صورك القديمة»,
+  // «قمنا بترحيل مكتبة الموسيقى»).
+  if (
+    USER_MIGRATION_CARVE_OUT_PATTERNS.some((re) => re.test(normalized))
+  ) {
+    return false;
+  }
   if (hasDevInstructionMarker(normalized)) {
+    return true;
+  }
+  // Cycle 11 fix round: «قم» past forms are a marker ONLY next to a
+  // ترحيل/migration token — «قمت بترحيل الملفات» drops, «قاموا
+  // بترحيل الملفات» drops, but «قمنا بتحديث قاعدة البيانات» and
+  // «قمنا بإضافة أوضاع عبر Supabase» stay (no migration token).
+  if (
+    MIGRATION_TOKEN_PATTERN.test(normalized) &&
+    QAM_PAST_PATTERN.test(normalized)
+  ) {
     return true;
   }
   // «ترحيل»-only context: «ترحيل قاعدة البيانات 22←23» has no verb,
