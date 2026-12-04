@@ -234,16 +234,16 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
 });
 
 describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
-  test('MA payload carries delta + sizes, market its web URL, phone-agent its scheme', () => {
+  test('crash-diagnoser payload carries delta + sizes, market its web URL, phone-agent its scheme', () => {
     const releases: ReleasesMap = {
-      'muslim-assistant': {
+      'crash-diagnoser': {
         status: 'ready',
         release: {
           tagName: 'v1.3.9+324',
           publishedAt: '2026-12-03T02:54:35Z',
           formattedDate: '3 ديسمبر 2026، 5:54 ص',
           body: 'تحديث',
-          htmlUrl: 'https://example.invalid/ma',
+          htmlUrl: 'https://example.invalid/cd',
           apkUrl: MA_APK_URL,
           apkName: 'app-release.apk',
           apkSizeBytes: 91943909,
@@ -259,12 +259,16 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     };
     const readmes: ReadmesMap = {};
     const payload = buildAppsContextPayload(releases, readmes);
-    const ma = payload.find((p) => p.repo === 'muslim-assistant');
-    expect(ma?.deltaUrl).toBe(MA_DELTA_URL);
-    expect(ma?.deltaSizeBytes).toBe(8719773);
-    expect(ma?.apkSizeBytes).toBe(91943909);
-    expect(ma?.webUrl).toBeNull();
-    expect(ma?.androidScheme).toBeNull();
+    // Cycle 15, 482: the MA fixture became a crash-diagnoser one — the
+    // payload iterates APPS_CATALOG, so a retired repo's entry would
+    // vanish from it. (The MA_* URL constants are just test-local
+    // strings; the repo under test is what matters.)
+    const cd = payload.find((p) => p.repo === 'crash-diagnoser');
+    expect(cd?.deltaUrl).toBe(MA_DELTA_URL);
+    expect(cd?.deltaSizeBytes).toBe(8719773);
+    expect(cd?.apkSizeBytes).toBe(91943909);
+    expect(cd?.webUrl).toBeNull();
+    expect(cd?.androidScheme).toBeNull();
     const market = payload.find((p) => p.repo === 'abu-jrin-market');
     expect(market?.webUrl).toBe(MARKET_WEB_URL);
     expect(market?.androidScheme).toBeNull();
