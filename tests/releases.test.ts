@@ -907,6 +907,56 @@ describe('server-side exclusion (cycle 11, 454 residual) + R12 parsed last-page 
     expect(topUpCalls).toBe(2);
   });
 
+  test('cycle 12: page 2 shift check reads the newest tag from cached page 1, not a live GitHub call', async () => {
+    // BUILD-11 non-blocking 2: the shift check used to cost one live
+    // GitHub call (per_page=1&page=1) per page > 1. Page 1 now records
+    // its newest tag in its cache payload, and page 2 reads it from
+    // KV. Proof: fail the live newest check outright — page 2 must
+    // still shift correctly (start at v1.0.89, not v1.0.90).
+    const kv = fakeKv();
+    const env = { VISITS_KV: kv.kv };
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const first = await getRepoReleases(
+      env,
+      'abu-jrin-market',
+      10,
+      1,
+      'v1.0.100'
+    );
+    expect(first.excludedCurrentTag).toBe(true);
+    const page1Raw = kv.store.get(
+      'releases:abu-jrin-market:v1:limit-10:page-1:exclude-v1.0.100'
+    );
+    expect(typeof page1Raw).toBe('string');
+    expect(JSON.parse(page1Raw as string).newestTag).toBe('v1.0.100');
+    // Now break ONLY the live newest check (per_page=1&page=1): the
+    // page fetch, the last-page fetch and the top-up keep working.
+    const universe = fakeGitHubUniverse(28);
+    let newestCheckCalls = 0;
+    globalThis.fetch = (async (url: any) => {
+      const u = new URL(String(url));
+      if (
+        u.searchParams.get('per_page') === '1' &&
+        u.searchParams.get('page') === '1'
+      ) {
+        newestCheckCalls += 1;
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      return universe(url);
+    }) as any;
+    const second = await getRepoReleases(
+      env,
+      'abu-jrin-market',
+      10,
+      2,
+      'v1.0.100'
+    );
+    expect(newestCheckCalls).toBe(0);
+    expect(second.excludedCurrentTag).toBe(true);
+    expect(second.items.map((i) => i.tag)[0]).toBe('v1.0.89');
+    expect(second.items.map((i) => i.tag)[9]).toBe('v1.0.80');
+  });
+
   test('fetchPreviousReleases sends ?excludeTag= (encoded +) and trusts the server flag', async () => {
     let seenUrl = '';
     globalThis.fetch = (async (url: any) => {
