@@ -24,7 +24,7 @@ export type NoteBlock =
 // (across all lists) are shown, with a «عرض الكامل» toggle for the
 // rest. Headings and paragraphs pass through untouched — they are short
 // structural text in practice; a paragraph-heavy body is not truncated
-// (not observed in the nine apps' releases). Exported for tests.
+// (not observed in the five apps' releases). Exported for tests.
 export const COMPACT_BULLET_LIMIT = 3;
 
 // ---------------------------------------------------------------------------
@@ -478,6 +478,45 @@ const USER_THING_STEMS = new Set([
   'إشارات',
   'خطة',
   'خطط',
+  // Cycle 15, 484 (follow-up of 6a): 31 more user-thing stems a
+  // «ترحيل X» bullet could carry in the five remaining apps — media
+  // (AW Player) + personal data (phone-agent). Islamic-content stems
+  // (آية/سورة/دعاء/حديث/درس) are NOT added: their apps left the
+  // showcase in item 482; re-add them only if Rafeeq is ever listed.
+  // Noted trade-off (accepted): «صوت»/«مكتبة» have nisba-adjective
+  // readings — same class as existing stems, and in a «قمنا
+  // بترحيل…» bullet the possessive reading dominates.
+  'أغنية',
+  'أغنيات',
+  'أغاني',
+  'دردشة',
+  'دردشات',
+  'فيديو',
+  'فيديوهات',
+  'مقطع',
+  'مقاطع',
+  'تسجيل',
+  'تسجيلات',
+  'صوت',
+  'أصوات',
+  'تنزيل',
+  'تنزيلات',
+  'مكتبة',
+  'مكتبات',
+  'مجلد',
+  'مجلدات',
+  'ملاحظة',
+  'ملاحظات',
+  'تذكير',
+  'تذكيرات',
+  'مهمة',
+  'مهام',
+  'إشعار',
+  'إشعارات',
+  'خلفية',
+  'خلفيات',
+  'كتاب',
+  'كتب',
 ]);
 
 function stemIsUserThing(token: string): boolean {
@@ -998,7 +1037,7 @@ const UNIT_TEST_ANNOUNCEMENT_PATTERN = /^\s*اختبارات? (ال)?وحدة[^:
 const ENGLISH_DEV_PATTERNS: RegExp[] = [
   /^\s*CI\s*:\s*(?=.*\b(robolectric|maven|gradle|emulator|unit test|workflow|android\.yml|firestore|firebase|cach\w+|\.kt\b))/i,
   /^\s*release pipeline\s*:\s*(?=.*\b(google-services|firebase|signed apk|gradle|workflow|keystore|artifact))/i,
-  /\bdatabase schema\s+v?\d+/i,
+  /\bdatabase schema\s+v?\.?\s*[\d٠-٩]+/i,
 ];
 
 export function isEnglishDevText(text: string): boolean {
