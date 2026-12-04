@@ -199,9 +199,50 @@ export function canonicalNewHash(hash: string): string | null {
   return normaliseNewPath(cleanHashPath(hash)) ? '#/new' : null;
 }
 
+// Cycle 23, 544: the canonical /app/ rewrite decision, extracted as a
+// PURE exported helper on the 543 pattern, so it is unit-testable.
+// Returns '#/app/<canonical-slug>' when the hash resolves (per the
+// hash branch of parseHashRoute) to a KNOWN app route and the hash is
+// not already exactly that canonical hash; null otherwise. Gating on
+// the RESOLVED route covers the trailing slash, the capitalised
+// prefix/slug, the double slash, the query/fragment cut, the raw repo
+// name, the extra-segment rule and the encoded forms in one rule.
+// HARD GUARD: unknown/retired slugs NEVER rewrite —
+// normaliseAppPath returns an unmatched slug lowercased and raw,
+// which is indistinguishable from a known lowercase slug by its
+// return value alone, so the helper gates on findAppBySlug (the
+// catalog matcher): the «التطبيق غير موجود» card shows the slug as
+// written, so its hash must stay as written too. Routing behaviour is
+// unchanged: this only decides the address-bar rewrite.
+export function canonicalAppHash(hash: string): string | null {
+  const appRoute = normaliseAppPath(cleanHashPath(hash));
+  if (!appRoute) {
+    return null;
+  }
+  const canonicalHash = `#${appRoute}`;
+  if (hash === canonicalHash) {
+    return null;
+  }
+  const slug = appRoute.slice('/app/'.length);
+  if (!findAppBySlug(slug)) {
+    return null;
+  }
+  return canonicalHash;
+}
+
 export function parseHashRoute(): string {
   const raw = window.location.hash;
-  if (raw && raw !== '#' && raw !== '#/') {
+  // Cycle 23, 545 (fix B — RESEARCH-23 §3, coordinator decision):
+  // '#/' means HOME explicitly. "No hash" is '' / '#' only — the old
+  // `raw !== '#/'` repurposed '#/' (since 489) as "derive from the
+  // pathname", which made navigate('/') a no-op after a clean-pathname
+  // entry: navigate('/') sets hash '#/', and the pathname branch then
+  // re-resolved the deep pathname to the detail page. Restoring the
+  // pre-489 meaning: '#/' enters the hash branch and falls through
+  // the normalisers to '/' (cleanHashPath('#/') is '/'). '#' keeps
+  // falling through to the pathname branch (the genuine 489 deep-link
+  // behaviour), and '#/?utm=x' / '#/#top' are home too (the 539 cut).
+  if (raw && raw !== '#') {
     const cleanPath = cleanHashPath(raw);
     // Cycle 17, 497: the hash branch is normalised the same way as
     // the pathname branch (496 covered pathnames only, and the hash
@@ -356,8 +397,17 @@ export default function App() {
     // (alias, alias+query/fragment, encoded alias, /new+query/
     // fragment) to the canonical '#/new' on first load too.
     const newHash = canonicalNewHash(window.location.hash);
+    const appHash = canonicalAppHash(window.location.hash);
     if (newHash) {
       window.location.hash = newHash;
+    } else if (appHash) {
+      // Cycle 23, 544: canonicalise any hash that resolves to a known
+      // app route (trailing slash, capitalised prefix/slug, double
+      // slash, query/fragment, raw repo name, extra segment, encoded
+      // forms) to the canonical '#/app/<slug>' on first load too.
+      // Unknown/retired slugs are never rewritten (the helper returns
+      // null for them), so the not-found card keeps the slug as typed.
+      window.location.hash = appHash;
     } else if (
       !window.location.hash ||
       window.location.hash === '#' ||
@@ -383,6 +433,15 @@ export default function App() {
         // null for '#/new' itself, so the re-fired handler does not
         // rewrite again (no loop).
         window.location.hash = newHash;
+        return;
+      }
+      const appHash = canonicalAppHash(window.location.hash);
+      if (appHash) {
+        // Cycle 23, 544: redirect to the canonical app hash; the
+        // hashchange this triggers re-renders with the same app route.
+        // The helper returns null for the canonical hash itself, so
+        // the re-fired handler does not rewrite again (no loop).
+        window.location.hash = appHash;
         return;
       }
       setRoute(parseHashRoute());
