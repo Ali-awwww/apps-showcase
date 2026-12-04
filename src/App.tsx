@@ -265,6 +265,7 @@ export default function App() {
 
       return (
         <AppDetailPage
+          key={matchedApp ? matchedApp.repo : decodedRepo}
           repo={matchedApp ? matchedApp.repo : decodedRepo}
           releases={releases}
           readmes={readmes}
