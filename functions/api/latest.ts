@@ -1,4 +1,4 @@
-// GET /api/latest — latest release of each of the 9 apps, computed
+// GET /api/latest — latest release of each of the 5 apps, computed
 // server-side (fetched from GitHub, sorted newest first, times in
 // Asia/Damascus). This is the single source of truth shared by the
 // "ما الجديد" page and the assistant (functions/api/chat.ts), so the page
