@@ -14,7 +14,7 @@ import {
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
 import { MarkdownContent } from '../components/MarkdownContent';
 import { QrCodeBox } from '../components/QrCodeBox';
-import { ReleaseNotes } from '../components/ReleaseNotes';
+import { ReleaseNotes, extractStandingInfo } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
@@ -152,6 +152,14 @@ export function AppDetailPage({
 
   const readme = readmeState.readme;
   const hasReadme = readmeState.status === 'ready' && readmeState.exists && readme !== null;
+  // Cycle 13 (reviewer item 3): the standing info — fingerprint,
+  // custom scheme, install paragraph, feature list — that the
+  // filter drops from every body (466/468) lives here once, sourced
+  // from the NEWEST body at render time (extractStandingInfo on
+  // release.body; the bodies stay the single source of truth, no
+  // per-app values in apps.ts). Empty when the newest body carries
+  // no standing text, and then the card is absent, not empty.
+  const standingInfo = hasRelease ? extractStandingInfo(release.body) : [];
   // Empty sections are hidden instead of showing "غير مذكور في README":
   // Sibaq's features + install sections were empty, and the empty
   // features card left a big blank space in the right column next to
@@ -793,6 +801,33 @@ export function AppDetailPage({
         </section>
       </div>
 
+      {/* Cycle 13 (reviewer item 3): the standing-info card — the
+          fingerprint / scheme / install paragraph / feature list
+          dropped from every body by 466/468, shown ONCE here from
+          the newest body. Rendered only when the newest body
+          carries standing text; otherwise absent, not empty. */}
+      {hasRelease && standingInfo.length > 0 && (
+        <section className="rounded-2xl border border-sky-400/20 bg-[#071127]/90 p-6 space-y-4">
+          <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+            معلومات ثابتة
+          </h2>
+          <ul className="space-y-3" dir="auto">
+            {standingInfo.map((line, index) => (
+              <li
+                key={index}
+                className="flex items-start gap-3 text-sm sm:text-[15px] text-slate-200 leading-relaxed"
+              >
+                <Check
+                  className="w-4 h-4 text-[#00b4ff] shrink-0 mt-1"
+                  aria-hidden="true"
+                />
+                <span className="break-words">{line}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Previous releases (cycle 7, backlog 258): the platform used to
           show the latest release only. Collapsed by default and fetched
           lazily on first open (GET /api/releases?repo=, 5-minute KV
@@ -897,7 +932,7 @@ export function AppDetailPage({
                       والنسخ القديمة قد تفتقد إصلاحات أمان لاحقة.
                     </p>
                     <ul className="space-y-3">
-                      {prevState.releases.map((prev) => {
+                      {prevState.releases.map((prev, prevIndex) => {
                         const rowKey =
                           prev.tag ?? prev.publishedAt ?? prev.repo;
                         const isExpanded = expandedPrev.has(rowKey);
@@ -1015,10 +1050,21 @@ export function AppDetailPage({
                                 list item (no extra request), filtered
                                 like every other ReleaseNotes (331), so
                                 a rollback decision can see what changed
-                                before downloading. */}
+                                before downloading. Cycle 13 (reviewer
+                                item 2): each row also passes the NEXT-
+                                older row's body as previousBody, so the
+                                cross-version rule drops repeats — the
+                                last row on screen has no next-older row
+                                loaded yet, so it passes nothing. */}
                             {isExpanded && (
                               <div className="pt-3 border-t border-sky-400/15">
-                                <ReleaseNotes body={prev.body ?? ''} />
+                                <ReleaseNotes
+                                  body={prev.body ?? ''}
+                                  previousBody={
+                                    prevState.releases[prevIndex + 1]?.body ??
+                                    undefined
+                                  }
+                                />
                               </div>
                             )}
                           </li>
