@@ -90,17 +90,30 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
     expect(parseHashRoute()).toBe('/');
   });
 
-  test('first load canonicalises a pathname route to the hash form', () => {
-    // Pinned at source level (same style as the 481 tests): the mount
-    // effect writes window.location.hash from the derived route when
-    // the hash is empty, so refresh/bookmark/share use canonical links.
+  test('first load canonicalises a pathname route to the canonical URL (547 approach (b))', () => {
+    // PIN CHANGED BY DESIGN in cycle 24 (RESEARCH-24 §3.2): the mount
+    // effect no longer assigns window.location.hash — it replaceStates
+    // the whole URL to pathname '/' + the canonical hash in one step
+    // (approach (b)), then calls setRoute explicitly (replaceState
+    // fires no hashchange). The behaviour this pin protects — first
+    // load produces the canonical URL — becomes true in full for the
+    // first time (the old pin's wording promised the canonical form
+    // while only the hash was canonicalised); the pin text is updated
+    // to the new mechanism, not kept. The derived-route decision
+    // itself is unchanged (still `targetHash = `#${derivedRoute}``).
     const appSource = readFileSync(
       new URL('../src/App.tsx', import.meta.url),
       'utf8'
     );
     expect(
       appSource.includes("window.location.hash = `#${derivedRoute}`")
+    ).toBe(false);
+    expect(
+      appSource.includes(
+        "window.history.replaceState(null, '', canonicalUrl)"
+      )
     ).toBe(true);
+    expect(appSource.includes('setRoute(parseHashRoute())')).toBe(true);
   });
 });
 
@@ -1099,8 +1112,15 @@ describe('545 — #/ means home explicitly (cycle 23, fix B)', () => {
     // Scenario G: the user clicked Home (URL …/app/phone-agent#/), then
     // refreshed (or bookmarked the URL). The mount effect must NOT
     // re-canonicalise the deep pathname back to the detail hash: its
-    // inner `derivedRoute !== '/'` guard makes the '#/' entry a no-op,
-    // because parseHashRoute() now returns '/' for '#/'.
+    // inner `derivedRoute !== '/'` guard makes the '#/' entry a no-op
+    // for the hash, because parseHashRoute() now returns '/' for '#/'.
+    // TRANSCRIPTION CHANGED BY DESIGN in cycle 24 (RESEARCH-24 §3.2):
+    // the mount effect is now approach (b) — one replaceState to the
+    // canonical URL (pathname '/' + canonical hash) plus an explicit
+    // setRoute — so the URL after mount is '/#/', not the entry's
+    // '/app/phone-agent#/'. (This transcription omits the
+    // search-preservation: search is '' in every case here; the 547
+    // block's full-fidelity harness pins search separately.)
     // Exact transcription of the first-load effect, composed with the
     // REAL helpers.
     function mountEffect(): string {
@@ -1109,30 +1129,56 @@ describe('545 — #/ means home explicitly (cycle 23, fix B)', () => {
           window: { location: { hash: string; pathname: string } };
         }
       ).window.location;
-      const newHash = canonicalNewHash(loc.hash);
-      const appHash = canonicalAppHash(loc.hash);
+      const hash = loc.hash;
+      const newHash = canonicalNewHash(hash);
+      const appHash = canonicalAppHash(hash);
+      let targetHash: string | null = null;
       if (newHash) {
-        loc.hash = newHash;
+        targetHash = newHash;
       } else if (appHash) {
-        loc.hash = appHash;
-      } else if (!loc.hash || loc.hash === '#' || loc.hash === '#/') {
+        targetHash = appHash;
+      } else if (!hash || hash === '#' || hash === '#/') {
         const derivedRoute = parseHashRoute();
         if (derivedRoute !== '/') {
-          loc.hash = `#${derivedRoute}`;
+          targetHash = `#${derivedRoute}`;
         }
+      }
+      const canonicalHash = targetHash ?? hash;
+      const canonicalUrl = `/${canonicalHash}`;
+      const currentUrl = `${loc.pathname}${hash}`;
+      if (canonicalUrl !== currentUrl) {
+        // replaceState: pathname '/' + canonical hash, no event;
+        // then setRoute(parseHashRoute()) explicitly.
+        setLocation(canonicalHash, '/');
       }
       return parseHashRoute();
     }
+    function getLoc(): { hash: string; pathname: string } {
+      return (
+        globalThis as unknown as {
+          window: { location: { hash: string; pathname: string } };
+        }
+      ).window.location;
+    }
     setLocation('#/', '/app/phone-agent');
     expect(mountEffect()).toBe('/');
+    expect(getLoc().pathname).toBe('/');
+    expect(getLoc().hash).toBe('#/');
     setLocation('#/', '/new');
     expect(mountEffect()).toBe('/');
+    expect(getLoc().pathname).toBe('/');
+    expect(getLoc().hash).toBe('#/');
     // Controls: a hash-less clean deep link still canonicalises to
-    // the detail hash on mount (489 behaviour, unchanged).
+    // the detail hash on mount (489 behaviour, unchanged) — and now
+    // to the canonical URL, not just the canonical hash.
     setLocation('', '/app/phone-agent');
     expect(mountEffect()).toBe('/app/phone-agent');
+    expect(getLoc().pathname).toBe('/');
+    expect(getLoc().hash).toBe('#/app/phone-agent');
     setLocation('#', '/app/phone-agent');
     expect(mountEffect()).toBe('/app/phone-agent');
+    expect(getLoc().pathname).toBe('/');
+    expect(getLoc().hash).toBe('#/app/phone-agent');
   });
 
   test('545: the mount effect keeps its derivedRoute guard (source pin)', () => {
@@ -1144,5 +1190,283 @@ describe('545 — #/ means home explicitly (cycle 23, fix B)', () => {
     // under fix B — without it, a refreshed '#/' home URL would be
     // re-canonicalised to the detail hash.
     expect(appSource.includes("if (derivedRoute !== '/')")).toBe(true);
+  });
+});
+
+describe('547 — stale entry pathname reset to the root (cycle 24)', () => {
+  // Backlog 547 (HIGH, remainder of 545, found by the cycle-23 N6
+  // live-browser check): hash-only routing never touched
+  // window.location.pathname, so after a clean-pathname entry the bar
+  // kept the deep pathname — '/app/phone-agent#/app/phone-agent'
+  // after the first-load canonicalisation, '/app/phone-agent#/'
+  // after a Home click. The page was right (545 fix B); the URL was
+  // wrong. The defect generalises beyond Home (RESEARCH-24 §1.5):
+  // '/new' and detail navigation after a clean entry also left hybrid
+  // URLs ('/app/phone-agent#/new'). Decision (SPEC-24 §3, as aligned
+  // to RESEARCH-24 approach (b) generalised): on first load, ONE
+  // history.replaceState to the canonical URL — pathname '/' +
+  // canonical hash — in the mount effect only, plus an explicit
+  // setRoute (replaceState fires no hashchange); the navigate()
+  // reset is kept as belt-and-braces only (unreachable once mount
+  // runs, harmless if kept — RESEARCH-24 §2.4). replaceState (not
+  // pushState): no new entry, no event, Back behaviour unchanged.
+  //
+  // Same technique as the 545 block: a fake browser (history entries
+  // + a replaceState that edits the current entry in place, fires no
+  // event, creates no entry) with exact transcriptions of navigate()
+  // and the mount effect, composed with the REAL parseHashRoute /
+  // canonicalNewHash / canonicalAppHash. The same simulation as
+  // review/qa24-547-red.ts (RED on HEAD: 9 scenarios wrong).
+  type Entry = { pathname: string; hash: string; search: string };
+  let entries: Entry[] = [{ pathname: '/', hash: '', search: '' }];
+  let entryIndex = 0;
+  let route = '/';
+  let replaceStateCalls = 0;
+
+  function cur(): Entry {
+    return entries[entryIndex];
+  }
+  function syncWindow(): void {
+    setLocation(cur().hash, cur().pathname);
+  }
+  function setHash(hash: string): void {
+    if (cur().hash === hash) return;
+    entries = entries.slice(0, entryIndex + 1);
+    entries.push({ pathname: cur().pathname, hash, search: cur().search });
+    entryIndex++;
+    syncWindow();
+    handleHashChange();
+  }
+  function replaceState(url: string): void {
+    replaceStateCalls++;
+    const hashAt = url.indexOf('#');
+    const withoutHash = hashAt === -1 ? url : url.slice(0, hashAt);
+    const hash = hashAt === -1 ? '' : url.slice(hashAt);
+    const searchAt = withoutHash.indexOf('?');
+    const pathname =
+      searchAt === -1 ? withoutHash : withoutHash.slice(0, searchAt);
+    const search = searchAt === -1 ? '' : withoutHash.slice(searchAt);
+    entries[entryIndex] = { pathname, hash, search };
+    syncWindow();
+  }
+  function handleHashChange(): void {
+    const newHash = canonicalNewHash(cur().hash);
+    if (newHash) {
+      setHash(newHash);
+      return;
+    }
+    const appHash = canonicalAppHash(cur().hash);
+    if (appHash) {
+      setHash(appHash);
+      return;
+    }
+    route = parseHashRoute();
+  }
+  function mountEffect(): void {
+    const hash = cur().hash;
+    const newHash = canonicalNewHash(hash);
+    const appHash = canonicalAppHash(hash);
+    let targetHash: string | null = null;
+    if (newHash) {
+      targetHash = newHash;
+    } else if (appHash) {
+      targetHash = appHash;
+    } else if (!hash || hash === '#' || hash === '#/') {
+      const derivedRoute = parseHashRoute();
+      if (derivedRoute !== '/') {
+        targetHash = `#${derivedRoute}`;
+      }
+    }
+    const canonicalHash = targetHash ?? hash;
+    const canonicalUrl = `/${cur().search}${canonicalHash}`;
+    const currentUrl = `${cur().pathname}${cur().search}${hash}`;
+    if (canonicalUrl !== currentUrl) {
+      replaceState(canonicalUrl);
+      route = parseHashRoute();
+    }
+  }
+  function navigate(path: string): void {
+    const targetHash = `#${path.startsWith('/') ? path : `/${path}`}`;
+    if (cur().hash !== targetHash) {
+      setHash(targetHash);
+    } else {
+      route = parseHashRoute();
+    }
+    if (cur().pathname !== '/') {
+      replaceState(`/${cur().search}${cur().hash}`);
+    }
+  }
+  function load(hash: string, pathname: string, search = ''): void {
+    entries = [{ pathname, hash, search }];
+    entryIndex = 0;
+    replaceStateCalls = 0;
+    syncWindow();
+    route = parseHashRoute();
+    mountEffect();
+  }
+  function back(): void {
+    if (entryIndex > 0) {
+      entryIndex--;
+      syncWindow();
+      route = parseHashRoute();
+    }
+  }
+  function url(): string {
+    return `${cur().pathname}${cur().search}${cur().hash}`;
+  }
+  function resolvePage(r: string): string {
+    if (r === '/new') return 'page:/new';
+    if (r.startsWith('/app/')) {
+      let decodedRepo = r.slice('/app/'.length);
+      try {
+        decodedRepo = decodeURIComponent(decodedRepo);
+      } catch {
+        decodedRepo = r.slice('/app/'.length);
+      }
+      const matched = findAppBySlug(decodedRepo);
+      return matched ? `detail:${matched.repo}` : 'not-found-card';
+    }
+    return 'page:home';
+  }
+  function expectUrlAndPage(wantUrl: string, wantPage: string): void {
+    expect(url()).toBe(wantUrl);
+    expect(resolvePage(route)).toBe(wantPage);
+  }
+
+  test('547: a clean deep-link entry canonicalises the bar to /#/app/<slug>', () => {
+    load('', '/app/phone-agent');
+    expectUrlAndPage('/#/app/phone-agent', 'detail:phone-agent');
+    load('', '/app/AW');
+    expectUrlAndPage('/#/app/AW', 'detail:-AW');
+    load('', '/new');
+    expectUrlAndPage('/#/new', 'page:/new');
+  });
+
+  test('547: an unknown slug keeps its hash exactly as written — only the pathname is reset', () => {
+    // The not-found card shows the slug as written, so the reset must
+    // never touch the hash (the 544 guard, in its pathname form).
+    load('', '/app/muslim-assistant');
+    expectUrlAndPage('/#/app/muslim-assistant', 'not-found-card');
+    load('', '/app/Muslim-Assistant/');
+    expectUrlAndPage('/#/app/muslim-assistant', 'not-found-card');
+    load('#/app/not-a-real-app', '/app/phone-agent');
+    expectUrlAndPage('/#/app/not-a-real-app', 'not-found-card');
+  });
+
+  test('547: a bookmarked home URL with a deep pathname resets to /#/', () => {
+    // The first-load chain no-ops here (derivedRoute is '/', the
+    // inner guard blocks) — the reset alone fixes the bar.
+    load('#/', '/app/phone-agent');
+    expectUrlAndPage('/#/', 'page:home');
+    load('#/', '/new');
+    expectUrlAndPage('/#/', 'page:home');
+  });
+
+  test('547: location.search is preserved by the canonicalisation (RESEARCH-24 §2.1)', () => {
+    // Nothing in the app reads search, but dropping user-visible
+    // params (e.g. utm) would be a behaviour change — a recorded
+    // decision: the canonical URL keeps the search, before the hash.
+    load('', '/app/phone-agent', '?utm_source=whatsapp');
+    expectUrlAndPage('/?utm_source=whatsapp#/app/phone-agent', 'detail:phone-agent');
+    // ...and the canonicalised URL is stable: a refresh there is a
+    // no-op (no rewrite, no loop).
+    load(cur().hash, cur().pathname, cur().search);
+    expectUrlAndPage('/?utm_source=whatsapp#/app/phone-agent', 'detail:phone-agent');
+    expect(replaceStateCalls).toBe(0);
+    // No search at all stays no search (no '?' is ever added).
+    load('', '/new');
+    expectUrlAndPage('/#/new', 'page:/new');
+  });
+
+  test('547: the Home click leaves the canonical home URL, and a refresh keeps it', () => {
+    // The N6 case, end to end: entry → mount → logo click → refresh.
+    load('', '/app/phone-agent');
+    navigate('/');
+    expectUrlAndPage('/#/', 'page:home');
+    // Refresh: re-run the mount on the post-click URL.
+    load(cur().hash, cur().pathname);
+    expectUrlAndPage('/#/', 'page:home');
+    // Same from a clean /new entry.
+    load('', '/new');
+    navigate('/');
+    expectUrlAndPage('/#/', 'page:home');
+  });
+
+  test('547: /new and app clicks from a clean-pathname entry canonicalise the bar too', () => {
+    load('', '/app/phone-agent');
+    navigate('/new');
+    expectUrlAndPage('/#/new', 'page:/new');
+    load('', '/app/phone-agent');
+    navigate('/app/AW');
+    expectUrlAndPage('/#/app/AW', 'detail:-AW');
+    load('', '/app/muslim-assistant');
+    navigate('/app/phone-agent');
+    expectUrlAndPage('/#/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('547: controls — no reset when the pathname is already /', () => {
+    load('', '/');
+    expectUrlAndPage('/', 'page:home');
+    expect(replaceStateCalls).toBe(0);
+    load('#/app/phone-agent', '/');
+    expectUrlAndPage('/#/app/phone-agent', 'detail:phone-agent');
+    expect(replaceStateCalls).toBe(0);
+    load('#/', '/');
+    expectUrlAndPage('/#/', 'page:home');
+    expect(replaceStateCalls).toBe(0);
+  });
+
+  test('547: Back after a Home click still returns to the detail page (replaceState adds no entry)', () => {
+    load('', '/app/phone-agent');
+    const afterMountEntries = entries.length;
+    navigate('/');
+    expect(entries.length).toBe(afterMountEntries + 1);
+    expectUrlAndPage('/#/', 'page:home');
+    back();
+    expectUrlAndPage('/#/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('547: mount canonicalises via replaceState + explicit setRoute; navigate reset is belt-and-braces (source pins)', () => {
+    const appSource = readFileSync(
+      new URL('../src/App.tsx', import.meta.url),
+      'utf8'
+    );
+    // Exactly two replaceState sites: the mount effect (the fix) and
+    // navigate() (belt-and-braces, RESEARCH-24 §2.4).
+    const resets = appSource.split('window.history.replaceState');
+    expect(resets.length - 1).toBe(2);
+    // No pushState call anywhere: a rewrite must not add a history
+    // entry. (The word appears in the navigate comment below; the
+    // pin forbids the call, 'pushState(', not the word.)
+    expect(appSource.includes('pushState(')).toBe(false);
+    // The mount effect rewrites to the canonical URL in one
+    // replaceState and updates the route explicitly afterwards
+    // (replaceState fires no hashchange, so no handler runs).
+    const mountStart = appSource.indexOf(
+      '// Cycle 24, 547 (RESEARCH-24 approach (b)'
+    );
+    expect(mountStart).toBeGreaterThan(-1);
+    const mountEnd = appSource.indexOf('}, []);', mountStart);
+    const mountEffectSrc = appSource.slice(mountStart, mountEnd);
+    const replaceIdx = mountEffectSrc.indexOf(
+      "window.history.replaceState(null, '', canonicalUrl)"
+    );
+    expect(replaceIdx).toBeGreaterThan(-1);
+    const setRouteIdx = mountEffectSrc.indexOf('setRoute(parseHashRoute())');
+    expect(setRouteIdx).toBeGreaterThan(replaceIdx);
+    // The mount effect never assigns window.location.hash any more
+    // (the 489 pin change by design — RESEARCH-24 §3.2). The pin
+    // needs the trailing space: 'window.location.hash =' alone also
+    // matches the '===' comparisons in the effect's else-if.
+    expect(mountEffectSrc.includes('window.location.hash = ')).toBe(false);
+    // The navigate reset comes AFTER the hash assignment that still
+    // fires hashchange and creates the history entry (Back preserved
+    // — not the §2.2.4 replaceState-instead-of-assignment variant).
+    const navigateIdx = appSource.indexOf('const navigate = useCallback');
+    const hashSetIdx = appSource.indexOf('window.location.hash = targetHash');
+    const lastResetIdx = appSource.lastIndexOf('window.history.replaceState');
+    expect(navigateIdx).toBeGreaterThan(-1);
+    expect(hashSetIdx).toBeGreaterThan(navigateIdx);
+    expect(lastResetIdx).toBeGreaterThan(hashSetIdx);
   });
 });
