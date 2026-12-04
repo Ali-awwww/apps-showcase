@@ -188,9 +188,13 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // NOTE: the old class is built by concatenation, not written
     // literally anywhere in this repo — Tailwind scans test files
     // too, so a literal old-class string here would generate that
-    // dead rule in the built CSS.
+    // dead rule in the built CSS. Cycle 12: the 400px variant below
+    // gets the same treatment (it was the last literal class string
+    // in a negative assertion; the bare variant generated no rule
+    // today, but the pattern is the rule).
     const OLD_RESERVE_CLASS = '@max-[430px]:min-h-[' + '2lh]';
     expect(SOURCE.includes(OLD_RESERVE_CLASS)).toBe(false);
-    expect(SOURCE.includes('@max-[400px]')).toBe(false);
+    const OLD_400_VARIANT = '@max-[' + '400px]';
+    expect(SOURCE.includes(OLD_400_VARIANT)).toBe(false);
   });
 });
