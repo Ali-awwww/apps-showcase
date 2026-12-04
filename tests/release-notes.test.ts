@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import {
   COMPACT_BULLET_LIMIT,
+  dropOlderVersionSections,
   filterDevBlocks,
   isDevFacingText,
   parseBlocks,
@@ -187,7 +188,11 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     // ~/workspace/tmp-parts/fonts6/latest.json): 11 bullets in two
     // sections (v1.0.9 + v1.0.8). The old bare /ترحيل/i dropped the
     // v1.0.8 policy bullet — a user-facing promise, not an
-    // instruction. After the fix ALL 11 bullets survive.
+    // instruction. Cycle 12, 460: the v1.0.8 section is an OLDER
+    // VERSION section, so the v1.0.9 display keeps only its own 4
+    // bullets — the promise bullet is not lost, it belongs to the
+    // v1.0.8 row in «إصدارات سابقة», where it still survives the
+    // filter on its own (second half below).
     const body = [
       '## جديد في v1.0.9',
       '',
@@ -212,11 +217,26 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     const bullets = filtered
       .filter((b) => b.kind === 'list')
       .flatMap((b) => (b.kind === 'list' ? b.items : []));
-    expect(bullets.length).toBe(11);
-    expect(
-      bullets.some((b) => b.includes('ترحيل يحفظ مكتبتك'))
-    ).toBe(true);
-    expect(JSON.stringify(filtered).includes('ترحيل')).toBe(true);
+    // Cycle 12, 460: only the v1.0.9 section's 4 bullets show for
+    // v1.0.9 — the 7 v1.0.8 bullets are that version's own notes.
+    expect(bullets.length).toBe(4);
+    expect(JSON.stringify(filtered).includes('ترحيل')).toBe(false);
+    // ...and the promise still survives when v1.0.8 is displayed as
+    // its own release (the carve-out, not the version drop, saves it).
+    const v108 = filterDevBlocks(
+      parseBlocks(
+        [
+          '## جديد في v1.0.8',
+          '',
+          '- سياسة واضحة لقاعدة بيانات المكتبة: أي تغيير فيها مستقبلاً يأتي مع ترحيل يحفظ مكتبتك، ولا حذف تلقائي لها أبداً.',
+        ].join('\n')
+      )
+    );
+    const v108Bullets = v108
+      .filter((b) => b.kind === 'list')
+      .flatMap((b) => (b.kind === 'list' ? b.items : []));
+    expect(v108Bullets.length).toBe(1);
+    expect(v108Bullets[0].includes('ترحيل يحفظ مكتبتك')).toBe(true);
   });
 
   test('Sibaq v1.5.15 live body: the SQL bullet is filtered by design, not by truncation luck', () => {
@@ -224,8 +244,10 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     // the SQL instruction is bullet 5 of 6, so cycle-7 truncation hid
     // it in compact mode only by luck — full mode showed it verbatim.
     // The filter must remove it from the parsed blocks themselves, so
-    // NEITHER mode can show it, and the remaining 5 bullets are the
-    // truncation budget (3 visible + 2 hidden), not 6.
+    // NEITHER mode can show it, and the remaining 4 bullets are the
+    // truncation budget (3 visible + 1 hidden), not 6 — the 6th
+    // bullet is the standing question-bank line, dropped by cycle 12
+    // item 468 (see below).
     const body = [
       'تحديث سباق المعلومات إلى v1.5.15:',
       '- إصلاح عيب الشريط السفلي الثابت الذي كان يغطي زر «السؤال التالي» على سطح المكتب (1920×998): بطاقة الشرح تُمرَّر إلى العرض عند ظهورها، والشريط السفلي مخفي أثناء شاشة السباق (لها زر خروج خاص).',
@@ -243,15 +265,18 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     expect(text.toLowerCase().includes('migration')).toBe(false);
     expect(text.toLowerCase().includes('supabase')).toBe(false);
     expect(text.toLowerCase().includes('sql')).toBe(false);
-    // 5 user bullets remain (the SQL one is gone, not truncated).
+    // Cycle 12, 468: the last bullet («بنك الأسئلة ما زال 1000 سؤال
+    // فريد…») is a standing status line, not a change — it drops too.
+    // 4 user bullets remain (the SQL one and the status line are
+    // gone, not truncated).
     const bullets = filtered
       .filter((b) => b.kind === 'list')
       .flatMap((b) => (b.kind === 'list' ? b.items : []));
-    expect(bullets.length).toBe(5);
-    // And compact truncation now budgets over the 5, not 6.
+    expect(bullets.length).toBe(4);
+    // And compact truncation now budgets over the 4, not 6.
     const truncation = truncateCompactBlocks(filtered);
-    expect(truncation.totalBullets).toBe(5);
-    expect(truncation.hiddenBullets).toBe(2);
+    expect(truncation.totalBullets).toBe(4);
+    expect(truncation.hiddenBullets).toBe(1);
   });
 
   test('the component filters before truncating, in both modes', () => {
@@ -607,13 +632,15 @@ describe('filterDevBlocks / parseBlocks (cycle 10 — O1/O2/O3/R1/R2/R3/R10/R11)
     expect(isDevFacingText('Deploy the database migration')).toBe(true);
     // A bare English token still does not drop on its own.
     expect(isDevFacingText('our database is fast')).toBe(false);
-    // Documented limit: «update» is NOT a marker verb (it would also
-    // match user text such as «the migration update is ready»), so
-    // «Update the database schema before release» still leaks — zero
-    // live occurrences (see BUILD-10).
+    // Cycle 12, 465: the «update» leak is closed — sentence-initial
+    // imperative «update» IS a marker now, anchored to the start so
+    // the noun it was excluded for («the migration update is ready»)
+    // still stays. The old expectation below (false) pinned the
+    // documented leak; the narrow fix removes it.
     expect(isDevFacingText('Update the database schema before release')).toBe(
-      false
+      true
     );
+    expect(isDevFacingText('the migration update is ready')).toBe(false);
   });
 
   test('R1/R2: «مشغل» / «تنفذ» / «منفذ» no longer drop user text', () => {
@@ -870,5 +897,319 @@ describe('cycle 10 — 452 (machine preamble) / 453 (internal headings) / 455 (o
         3
       ).visible
     ).toEqual([{ kind: 'list', items: ['أ', 'ب', 'ج'] }]);
+  });
+});
+
+describe('cycle 12 — 460 (cumulative bodies) / fix-round-2 findings / 464 / 465', () => {
+  test('460: a cumulative AW body shows only its newest version section (RESEARCH-11 B1)', () => {
+    // Mirrors the live AW v1.0.12 shape (5 version sections, 42
+    // bullets) with short bullets: only the v1.0.12 section survives,
+    // and the compact counter counts 2, not 8.
+    const body = [
+      '## ما الجديد في v1.0.12',
+      '',
+      '- ميزة جديدة أ',
+      '- ميزة جديدة ب',
+      '',
+      '## ما الجديد في v1.0.11',
+      '',
+      '- ميزة قديمة أ',
+      '- ميزة قديمة ب',
+      '- ميزة قديمة ج',
+      '',
+      '## جديد في v1.0.10',
+      '',
+      '- ميزة أقدم أ',
+      '- ميزة أقدم ب',
+      '',
+      '## جديد في v1.0.9',
+      '',
+      '- ميزة أقدم جداً',
+    ].join('\n');
+    const blocks = filterDevBlocks(parseBlocks(body));
+    expect(blocks).toEqual([
+      { kind: 'heading', text: 'ما الجديد في v1.0.12' },
+      { kind: 'list', items: ['ميزة جديدة أ', 'ميزة جديدة ب'] },
+    ]);
+    expect(truncateCompactBlocks(blocks).totalBullets).toBe(2);
+  });
+
+  test('460: the newest section wins by version number, not position; generic headings stay', () => {
+    // Oldest-first order: the v1.0.11 section (newest by number) is
+    // kept even though it is second, and the generic «ما الجديد»
+    // section (no version number) is never a version section.
+    const body = [
+      '## ما الجديد',
+      '',
+      '- مقدمة عامة',
+      '',
+      '## جديد في v1.0.9',
+      '',
+      '- قديم',
+      '',
+      '## جديد في v1.0.11',
+      '',
+      '- جديد',
+    ].join('\n');
+    expect(filterDevBlocks(parseBlocks(body))).toEqual([
+      { kind: 'heading', text: 'ما الجديد' },
+      { kind: 'list', items: ['مقدمة عامة'] },
+      { kind: 'heading', text: 'جديد في v1.0.11' },
+      { kind: 'list', items: ['جديد'] },
+    ]);
+    // A single-section body is untouched.
+    expect(
+      dropOlderVersionSections(parseBlocks('## جديد في v1.0.8\n\n- أ'))
+    ).toEqual([
+      { kind: 'heading', text: 'جديد في v1.0.8' },
+      { kind: 'list', items: ['أ'] },
+    ]);
+    // «الجديد في هذا الإصدار» names no version: kept as-is.
+    expect(
+      dropOlderVersionSections(
+        parseBlocks('## الجديد في هذا الإصدار\n\n- أ\n\n## ملاحظات\n\n- ب')
+      )
+    ).toEqual([
+      { kind: 'heading', text: 'الجديد في هذا الإصدار' },
+      { kind: 'list', items: ['أ'] },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'list', items: ['ب'] },
+    ]);
+  });
+
+  test('cycle 12 §7: fused preposition+pronoun never rescues (QA-11-FIXROUND2 §1.4/§2.2)', () => {
+    // «إليك/منك/لك/معك/بك/فيك/عليك/عنك» end in the possessive
+    // suffix but are a destination/source phrase, not the migrated
+    // thing — all of these drop now (they stayed in cycle 11).
+    for (const fused of [
+      'إليك',
+      'منك',
+      'لك',
+      'معك',
+      'بك',
+      'فيك',
+      'عليك',
+      'عنك',
+    ]) {
+      expect(isDevFacingText(`قمت بترحيل الملفات ${fused}`)).toBe(true);
+    }
+    for (const fused of ['لكم', 'إليكم', 'منكم']) {
+      expect(isDevFacingText(`قمنا بترحيل قاعدة البيانات ${fused}`)).toBe(
+        true
+      );
+    }
+    expect(isDevFacingText('قام بترحيل قاعدة البيانات إليك')).toBe(true);
+  });
+
+  test('cycle 12 §7: partitive «من» does not block the rescue (QA-11-FIXROUND2 §1.4/§2.3)', () => {
+    // «نسخة/جزء/بعض من ملفاتك» = a copy OF your files — user text.
+    expect(isDevFacingText('قمت بترحيل نسخة من ملفاتك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل جزء من صورك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل نسخة احتياطية من بياناتك')).toBe(
+      false
+    );
+    expect(isDevFacingText('قمت بترحيل بعض من رسائلك')).toBe(false);
+    // Source-«من» still blocks: no partitive noun before it.
+    expect(isDevFacingText('قمت بترحيل الصور من ألبومك')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل files من هاتفك')).toBe(true);
+  });
+
+  test('cycle 12 §7: the 3-word gap stays (QA-11-FIXROUND2 §1.4)', () => {
+    // «بيانات المستخدم الخاصة بك» — three words before the
+    // possessive, and «بك» after «الخاصة» is "your own", not a
+    // destination. It dropped in cycle 11; it stays now.
+    expect(isDevFacingText('قمت بترحيل بيانات المستخدم الخاصة بك')).toBe(
+      false
+    );
+    expect(isDevFacingText('قمت بترحيل بيانات المستخدم الخاصة بكم')).toBe(
+      false
+    );
+    // The guards still hold: a destination «إلى» before the
+    // possessive drops, and the plain N1 target drops.
+    expect(isDevFacingText('قمت بترحيل الملفات إلى هاتفك')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل الملفات')).toBe(true);
+  });
+
+  test('465: sentence-initial imperative «update» drops next to a token; the noun stays', () => {
+    expect(
+      isDevFacingText('Update the database schema before release')
+    ).toBe(true);
+    expect(isDevFacingText('Update the migration before release')).toBe(
+      true
+    );
+    // The noun mid-sentence is not an imperative — the O2/R4 reason
+    // «update» was left out in the first place.
+    expect(isDevFacingText('the migration update is ready')).toBe(false);
+    expect(isDevFacingText('The database update is ready')).toBe(false);
+    // No token at all: no drop, even sentence-initial.
+    expect(isDevFacingText('Update the app to the latest version')).toBe(
+      false
+    );
+    // Not sentence-initial: «Please update …» is not the imperative
+    // the narrow fix targets.
+    expect(isDevFacingText('Please update the database schema')).toBe(
+      false
+    );
+  });
+
+  test('464: tombstone/SIGSEGV/ANR vocabulary stays — authoring convention, not a pattern', () => {
+    // The only live occurrences (Vibe v1.0.12/v1.0.11, RESEARCH-11
+    // §أ-4) describe a diagnostic feature's coverage — user-facing
+    // text, not an instruction. No keyword pattern is added for
+    // them; the convention lives in the ReleaseNotes header comment.
+    expect(
+      isDevFacingText(
+        'مقطع tombstone المرسَل إلى Gemini صار يحوي سطر إشارة SIGSEGV وسطور pc'
+      )
+    ).toBe(false);
+    expect(
+      isDevFacingText(
+        'استخلاص مقطع العطل صار يغطي الأعطال الأصلية SIGSEGV والتجمّد ANR'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('cycle 12 — 466 (Sadiq template) / 467 (dependency upgrades) / 468 (standing paragraphs)', () => {
+  test('466: the 7 Sadiq template bullets drop; new bullets stay (RESEARCH-12 B1)', () => {
+    const body = [
+      '## الجديد في هذا الإصدار',
+      '',
+      '- ميزة جديدة أ.',
+      '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، حفظ، وتتبع الختمة.',
+      '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، وتتبع الختمة.',
+      '- فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد مع زرّي «تحديث» و«لا تذكرني اليوم»، وقسم «التحديثات» في الإعدادات يعرض الإصدار الحالي ويتيح التحقق اليدوي من وجود تحديث.',
+      '- تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات.',
+      '- قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف.',
+      '- تذكيرات محلية بإشعارات أندرويد.',
+      '- مخطط الرابط المخصص: sadiqalmuslim (يفتح التطبيق من زر «افتح التطبيق» في المعرض).',
+      '- بصمة SHA-256 للشهادة: 04:A8:D1:6F:F7:6C:60:26:4F:DA:79:9D:22:3F:7B:57:96:3A:8D:85:06:71:26:1C:D8:C4:97:02:EB:34:B8:59',
+      '- ميزة جديدة ب.',
+    ].join('\n');
+    const filtered = filterDevBlocks(parseBlocks(body));
+    const bullets = filtered
+      .filter((b) => b.kind === 'list')
+      .flatMap((b) => (b.kind === 'list' ? b.items : []));
+    expect(bullets).toEqual(['ميزة جديدة أ.', 'ميزة جديدة ب.']);
+    // Live proof (sweep qa/sweep12-diff.ts): v1.4.17 15→8, v1.4.14
+    // 15→6 (7 template + 2 upgrade), v1.4.15 17→12 (5 template).
+  });
+
+  test('466: a similarly-worded NEW bullet stays — the AW false positive', () => {
+    // The bare prefix «فحص التحديث داخل التطبيق:» also matches two
+    // genuine AW feature bullets; the pattern requires the Sadiq
+    // template's own continuation, so these stay.
+    expect(
+      filterDevBlocks(
+        parseBlocks(
+          '- فحص التحديث داخل التطبيق: يفحص وجود إصدار جديد صامتاً عند فتح التطبيق (مرة واحدة في اليوم كحد أقصى)، ويعرض بطاقة «يوجد تحديث جديد» مع زرّي «تحديث» و«لا تذكرني اليوم».'
+        )
+      )
+        .filter((b) => b.kind === 'list')
+        .flatMap((b) => (b.kind === 'list' ? b.items : [])).length
+    ).toBe(1);
+    expect(
+      filterDevBlocks(
+        parseBlocks(
+          '- فحص التحديث عند الفتح يعيد المحاولة لاحقاً في اليوم نفسه إن فشل الاتصال.'
+        )
+      )
+        .filter((b) => b.kind === 'list')
+        .flatMap((b) => (b.kind === 'list' ? b.items : [])).length
+    ).toBe(1);
+  });
+
+  test('467: dependency/CI/workflow upgrade bullets drop — marker + token (RESEARCH-12 B2)', () => {
+    expect(
+      isDevFacingText(
+        'تحديث تقني: ترقية KSP إلى 2.3.14 لإزالة تعليق غير ضار كان يظهر في سجل البناء، وحذف دالة قديمة بلا استخدام.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'رفع رقم الإصدار إلى 1.0.13 — والحجم الدقيق يُقاس من بناء النشر التلقائي بعد النشر فقط.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'إصلاح سير عمل النشر: ملاحظات الإصدار صارت تُقرأ من ملف `RELEASE_NOTES.md` في المستودع بدل نسخة مضمّنة في سير العمل.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'سير العمل يشغّل الآن اختبارات الوحدة (testDebugUnitTest) قبل البناء — 14 اختباراً لآلة حالات الاختبار.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'إصلاح تحذيرات سير العمل: ترقية إجراءات GitHub إلى Node 24 (actions/checkout@v5 وactions/setup-node@v5 وactions/setup-java@v5).'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'حارس في CI يفشل البناء إن اختلف رقم الإصدار بين package.json وفحص التحديث وbuild.gradle وسير العمل.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'إصلاح انحراف ملف القفل (esbuild) فأصبح `npm ci` يعمل من جديد، وترقية إجراءات سير العمل المهملة (setup-java v5 وNode 24).'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'تصحيح نص ملاحظات الإصدار: إجراءات سير العمل على Node 22 (لا 24).'
+      )
+    ).toBe(true);
+    // The archive precedent the pattern catches beyond the
+    // researcher's seven: a release-workflow actions bump.
+    expect(
+      isDevFacingText(
+        'تحديث إجراءات سير الإصدار إلى actions/checkout@v5 وactions/setup-java@v5.'
+      )
+    ).toBe(true);
+  });
+
+  test('467: bare «ترقية» never drops — the v1.0.14 boot-crash fix stays', () => {
+    expect(
+      isDevFacingText(
+        'إصلاح كراش عند الإقلاع: قاعدة البيانات كانت ترفض الترقية من النسخ السابقة (جدول المهام ينقصه ثلاثة أعمدة)، فكان التطبيق يغلق فور فتحه. هذا الإصدار يرقّي قاعدة البيانات ويحفظ محادثاتك ومهامك.'
+      )
+    ).toBe(false);
+    // The borderline: a user-visible timing fix described with code
+    // terms has no upgrade token, so it stays.
+    expect(
+      isDevFacingText(
+        'تصليب: علم تحميل التوقيتات يُمسح دائماً (try/finally)؛ تكرار محدود مسلَّح بلا حدود توقيت عند نهاية المسار يُلغى بدل بقائه مسلَّحاً؛ ذاكرة توقيتات الآيات تنتهي بعد ٢٤ ساعة.'
+      )
+    ).toBe(false);
+  });
+
+  test('468: standing paragraphs drop — WorkManager, install, fingerprint, bank line (RESEARCH-12 B3)', () => {
+    const body = [
+      'ملاحظة عن الأذونات: مكتبة WorkManager 2.12.0 تدمج إذنَي FOREGROUND_SERVICE و WAKE_LOCK (عاديان، بلا طلب من المستخدم) في الـ APK المدمج؛ التطبيق نفسه لا يستدعي setForeground ولا يمسك WakeLock.',
+      '',
+      'للتثبيت: حمّل app-release.apk وثبّته فوق النسخة الحالية دون حذفها — لا تحذف التطبيق أولاً، حتى تبقى محادثاتك ومهامك.',
+      '',
+      'البصمة:',
+      '',
+      '- SHA-1: سيطبعها سجل البناء (apksigner)',
+      '- SHA-256: سيطبعها سجل البناء (apksigner)',
+      '',
+      '- بنك الأسئلة ما زال 1000 سؤال فريد (35 سؤالاً أساسياً + 965 سؤالاً موسعاً، إضافة إلى 20 سؤال حفظ)، بلا إضافة أو حذف لأي سؤال.',
+      '- إصلاح حقيقي للمستخدم.',
+    ].join('\n');
+    const filtered = filterDevBlocks(parseBlocks(body));
+    const kept = filtered.flatMap((b) =>
+      b.kind === 'list' ? b.items : b.kind === 'paragraph' ? [b.text] : []
+    );
+    expect(kept).toEqual(['إصلاح حقيقي للمستخدم.']);
+    // The old install wording drops too.
+    expect(
+      filterDevBlocks(
+        parseBlocks(
+          'للتثبيت: حمل app-release.apk وثبته على الهاتف. يفضل إزالة النسخة السابقة أولا ثم تثبيت هذه النسخة.'
+        )
+      ).length
+    ).toBe(0);
   });
 });
