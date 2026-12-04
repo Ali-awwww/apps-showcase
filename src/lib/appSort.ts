@@ -11,6 +11,15 @@
 // apkDownloadCount). Noise caveat, documented honestly: live counts
 // are 2–14 downloads, so the gap between 2 and 14 is noise until the
 // counts grow — the mode ranks what GitHub reports, nothing more.
+// Cycle 12, 462 (RESEARCH-11 B3): the count is the LATEST release's
+// APK only, so the mode is AGE-BIASED by construction — a fresh
+// release resets its app's count near zero, and the ranking favours
+// apps whose latest release has had time to accumulate downloads,
+// not the most-downloaded apps overall. There is no honest total
+// without fetching every release's history, so the mode stays as a
+// latest-release ranking and the label on the detail page now says
+// so («تنزيل لهذا الإصدار»); this comment is the honest limit,
+// kept beside the comparator it qualifies.
 import type { AppDefinition } from '../types/app';
 
 export type HomeSortMode = 'newest' | 'name' | 'size' | 'downloads';
@@ -76,6 +85,10 @@ export function sortHomeApps<T extends SortableApp>(
     return out;
   }
   if (mode === 'downloads') {
+    // Cycle 12, 462: ranks the LATEST release's download count only
+    // (see the header comment) — age-biased by construction, not a
+    // lifetime-popularity ranking. Kept, documented, not silently
+    // presented as popularity.
     out.sort((a, b) => {
       if (a.apkDownloadCount != null && b.apkDownloadCount != null) {
         return b.apkDownloadCount - a.apkDownloadCount;
