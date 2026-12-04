@@ -23,21 +23,37 @@ import {
 } from './services/readme';
 import { ReadmesMap, ReleasesMap } from './types/app';
 
-function parseHashRoute(): string {
+export function parseHashRoute(): string {
   const raw = window.location.hash;
-  if (!raw || raw === '#' || raw === '#/') {
-    return '/';
+  if (raw && raw !== '#' && raw !== '#/') {
+    const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
+    const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
+    // Alias: #/whats-new is not a real route of its own — it renders the
+    // "ما الجديد" page (#/new). The hash itself is rewritten to #/new by
+    // the hashchange handler below so bookmarks and shared links land on
+    // the canonical route.
+    if (path === '/whats-new') {
+      return '/new';
+    }
+    return path;
   }
-  const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
-  const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
-  // Alias: #/whats-new is not a real route of its own — it renders the
-  // "ما الجديد" page (#/new). The hash itself is rewritten to #/new by
-  // the hashchange handler below so bookmarks and shared links land on
-  // the canonical route.
-  if (path === '/whats-new') {
+  // Cycle 16, 489: the hash is empty, so derive the route from the
+  // pathname — a clean deep link (/app/<slug>, /new, /whats-new) must
+  // land on its page instead of home. Hash wins when both are present
+  // (the branch above). /app/<slug> reuses the existing renderPage()
+  // /app/ handling, including the «التطبيق غير موجود» card for
+  // unknown/retired slugs — nothing is duplicated here.
+  const pathname = window.location.pathname;
+  if (pathname === '/new' || pathname === '/whats-new') {
     return '/new';
   }
-  return path;
+  if (pathname.startsWith('/app/')) {
+    const slug = pathname.slice('/app/'.length);
+    if (slug) {
+      return `/app/${slug}`;
+    }
+  }
+  return '/';
 }
 
 export default function App() {
@@ -140,6 +156,19 @@ export default function App() {
       window.location.hash === '#whats-new'
     ) {
       window.location.hash = '#/new';
+    } else if (
+      !window.location.hash ||
+      window.location.hash === '#' ||
+      window.location.hash === '#/'
+    ) {
+      // Cycle 16, 489: the first load came in on a clean pathname
+      // deep link — canonicalise the URL to the hash form so
+      // refresh/bookmark/share all use the app's canonical links.
+      // The hashchange this triggers re-renders with the same route.
+      const derivedRoute = parseHashRoute();
+      if (derivedRoute !== '/') {
+        window.location.hash = `#${derivedRoute}`;
+      }
     }
   }, []);
 
