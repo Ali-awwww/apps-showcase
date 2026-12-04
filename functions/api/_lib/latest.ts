@@ -592,17 +592,34 @@ export interface RepoReleasesResult {
   // Cycle 9, (ح5) 408: exact total release count for the repo, from
   // GitHub's Link header (see below). null when it could not be
   // determined — the caller then shows the loaded count instead.
+  // The total counts ALL releases, INCLUDING the excluded current tag
+  // (cycle 11, 454): the display total is totalReleases − 1 when
+  // excludedCurrentTag is set (see the detail page).
   totalReleases: number | null;
+  // Cycle 11, 454: true when this page's items exclude the current
+  // (latest) tag — either it was removed from this page, or it sat on
+  // GitHub page 1 and shifted this page's window by one. The client
+  // ORs it across pages (cycle-10 semantics kept): false when the
+  // latest was never in the server's list (two caches racing).
+  excludedCurrentTag: boolean;
 }
 
 const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
 
-function releasesCacheKey(repo: string, limit: number, page: number): string {
+function releasesCacheKey(
+  repo: string,
+  limit: number,
+  page: number,
+  excludeTag?: string | null
+): string {
   // Cycle 8, (ح4) 329: the key carries the limit — a cached 10-item
   // list must never answer a 30-item «عرض المزيد» request. Cycle 9,
   // (ح5) 398: it also carries the page — a cached page 1 must never
-  // answer a page 2 request.
-  return `releases:${repo}:v1:limit-${limit}:page-${page}`;
+  // answer a page 2 request. Cycle 11, 454: it also carries the
+  // exclusion — a cached UNFILTERED page must never answer a request
+  // that excludes the latest tag (and vice versa).
+  const base = `releases:${repo}:v1:limit-${limit}:page-${page}`;
+  return excludeTag ? `${base}:exclude-${excludeTag}` : base;
 }
 
 // One page number out of a GitHub `Link` header
@@ -620,12 +637,20 @@ export async function getRepoReleases(
   env: any,
   repo: string,
   limit = 10,
-  page = 1
+  page = 1,
+  // Cycle 11, 454: the current (latest) tag to exclude server-side, so
+  // page 1 returns 10 PREVIOUS releases instead of 9 + the latest.
+  // Null/empty = no exclusion (the old behaviour).
+  excludeTag?: string | null
 ): Promise<RepoReleasesResult> {
   const clampedLimit = Math.min(30, Math.max(1, Math.floor(limit) || 10));
   // Cycle 9, (ح5) 398: real pagination — `page` is 1-based, clamped
   // to >= 1 like `limit` (missing/garbage → 1, never 0 or negative).
   const clampedPage = Math.max(1, Math.floor(page) || 1);
+  const excludedTag =
+    typeof excludeTag === 'string' && excludeTag.trim() !== ''
+      ? excludeTag.trim()
+      : null;
   const kv = env?.VISITS_KV as
     | {
         get(key: string): Promise<string | null>;
@@ -634,13 +659,45 @@ export async function getRepoReleases(
     | undefined;
   const token =
     typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'apps-showcase',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  // Fetch just the FIRST release of one GitHub page (per_page=1) —
+  // the cycle-11 exclusion below needs at most one item from the next
+  // page (a top-up) and one newest-release check. `pageNo` is a
+  // per_page=1 page number, i.e. the 1-based index into the whole
+  // list: the first item of GitHub page p (per_page=L) is per_page=1
+  // page (p−1)×L+1. Null on any failure: the caller falls back to a
+  // short page rather than failing the list.
+  const fetchFirstReleaseItem = async (
+    pageNo: number
+  ): Promise<LatestReleaseItem | null> => {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=1&page=${pageNo}`,
+        { headers, signal: AbortSignal.timeout(15000) }
+      );
+      if (!res.ok) return null;
+      const raw = (await res.json()) as unknown;
+      if (!Array.isArray(raw) || raw.length === 0) return null;
+      return parseReleaseRaw(raw[0] as GitHubReleaseRaw, meta);
+    } catch {
+      return null;
+    }
+  };
 
   const toResult = (
     items: LatestReleaseItem[],
     fetchedAtMs: number,
     source: RepoReleasesResult['source'],
     fetchError: boolean,
-    totalReleases: number | null = null
+    totalReleases: number | null = null,
+    excludedCurrentTag = false
   ): RepoReleasesResult => {
     const ageSeconds = Math.max(0, Math.floor((Date.now() - fetchedAtMs) / 1000));
     return {
@@ -655,6 +712,7 @@ export async function getRepoReleases(
           : `البيانات محدثة ${formatAgo(ageSeconds * 1000, 'قبل')}`,
       fetchError,
       totalReleases,
+      excludedCurrentTag,
     };
   };
 
@@ -662,7 +720,7 @@ export async function getRepoReleases(
   if (kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(
-        releasesCacheKey(repo, clampedLimit, clampedPage)
+        releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag)
       );
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
@@ -670,6 +728,7 @@ export async function getRepoReleases(
           items: LatestReleaseItem[];
           fetchError: boolean;
           totalReleases?: number | null;
+          excludedCurrentTag?: boolean;
         };
         if (
           cached &&
@@ -682,7 +741,8 @@ export async function getRepoReleases(
             cached.fetchedAt,
             'cache',
             cached.fetchError ?? false,
-            cached.totalReleases ?? null
+            cached.totalReleases ?? null,
+            cached.excludedCurrentTag ?? false
           );
         }
       }
@@ -712,14 +772,11 @@ export async function getRepoReleases(
   // Any failure of the last-page fetch leaves the total null (the
   // caller falls back to the loaded count) — it never fails the list.
   let liveTotal: number | null = null;
+  // Whether GitHub reports a next page after this one (Link
+  // rel="next") — hoisted so the exclusion below can tell a genuinely
+  // absent top-up (last page) from a failed one.
+  let pageHasNext = false;
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'apps-showcase',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
     const response = await fetch(
       `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${clampedPage}`,
       { headers, signal: AbortSignal.timeout(15000) }
@@ -733,6 +790,7 @@ export async function getRepoReleases(
         const linkHeader = response.headers?.get?.('link') ?? null;
         const lastPage = parseLinkPage(linkHeader, 'last');
         const hasNext = parseLinkPage(linkHeader, 'next') !== null;
+        pageHasNext = hasNext;
         if (hasNext && lastPage !== null && lastPage > clampedPage) {
           try {
             const lastResponse = await fetch(
@@ -742,8 +800,22 @@ export async function getRepoReleases(
             if (lastResponse.ok) {
               const lastRaw = (await lastResponse.json()) as unknown;
               if (Array.isArray(lastRaw)) {
+                // Cycle 11, R12: count the last page from PARSED
+                // entries, not raw ones — a malformed entry (no tag /
+                // no date) is dropped by parseReleaseRaw, so counting
+                // lastRaw.length would overcount the total by one.
+                // (Near-impossible from GitHub, but the count must be
+                // exact.) The no-next-link branch below already counts
+                // parsed items (liveItems.length).
+                const parsedLastCount = lastRaw
+                  .map((entry) =>
+                    parseReleaseRaw(entry as GitHubReleaseRaw, meta)
+                  )
+                  .filter(
+                    (item): item is LatestReleaseItem => item !== null
+                  ).length;
                 liveTotal =
-                  (lastPage - 1) * clampedLimit + lastRaw.length;
+                  (lastPage - 1) * clampedLimit + parsedLastCount;
               }
             }
           } catch {
@@ -770,17 +842,102 @@ export async function getRepoReleases(
     liveFetchError = true;
   }
 
+  // Cycle 11, 454 (residual): exclude the current tag SERVER-side, so
+  // page 1 returns `limit` PREVIOUS releases and pagination stays
+  // aligned — the client used to fetch 10, drop the latest, and show
+  // 9. The excluded tag removes at most ONE entry, so at most ONE
+  // top-up item (the first item of the next GitHub page, per_page=1)
+  // is ever needed. Two cases, and the flag this page reports:
+  // - REMOVAL: the tag is in this page — drop it, top up from the
+  //   next page. (Page 1, normally.)
+  // - SHIFT: the tag is the NEWEST release, so it sat on GitHub page 1
+  //   and every later window is shifted by one — this page's first
+  //   item was already shown as page 1's top-up. Detected by fetching
+  //   just the newest release (per_page=1, page=1) when page > 1: if
+  //   it IS the tag, drop this page's first item and top up.
+  // - NEITHER (tag absent, or page 1 without it): the latest is
+  //   outside the server's list (two caches racing at publish time)
+  //   — nothing is excluded, exactly the cycle-10 semantics.
+  // The RAW total (liveTotal) is untouched: it still counts all
+  // releases, and the handler subtracts 1 for hasMore/display when
+  // this flag is set. A failed top-up/newest fetch falls back to a
+  // short page (documented residual: that one item is then skipped
+  // until the next page — it needs a GitHub fetch failure mid-walk).
+  // Residual: if the client's latest is stale, the tag may sit at
+  // GitHub page-1 index 1..9 (not the newest) — the shift check misses
+  // it, so a later page repeats one row; the client de-dupes by tag,
+  // so no gap appears and the final total stays exact.
+  let liveExcludedCurrentTag = false;
+  // Cycle 11, 454 (live-walk finding): a page the exclusion left
+  // SHORT because a support fetch FAILED must NOT be cached — the
+  // short page would serve one missing release for 5 minutes (the
+  // walk's page 1 came back with 29 of 30 rows when its top-up hit a
+  // transient GitHub failure). A genuinely short page (the tail, or a
+  // top-up that truly has nothing after it) caches normally. The
+  // distinction: a top-up item exists iff the raw total says so (or,
+  // when the total is unknown, the Link header reports a next page);
+  // a newest check on a non-empty list must always find one.
+  let exclusionDegraded = false;
+  const topUpShouldExist =
+    liveTotal != null
+      ? clampedPage * clampedLimit < liveTotal
+      : pageHasNext;
+  if (excludedTag && liveItems !== null && liveItems.length > 0) {
+    if (liveItems.some((item) => item.tag === excludedTag)) {
+      liveExcludedCurrentTag = true;
+      const rest = liveItems.filter((item) => item.tag !== excludedTag);
+      if (rest.length < clampedLimit) {
+        // Top-up: the first item of the NEXT GitHub page, i.e.
+        // per_page=1 page clampedPage×limit+1 (NOT page+1 — with
+        // per_page=1, page numbers are 1-based item indices).
+        const topUp = await fetchFirstReleaseItem(
+          clampedPage * clampedLimit + 1
+        );
+        if (topUp && topUp.tag !== excludedTag) rest.push(topUp);
+        else if (topUp === null && topUpShouldExist) {
+          exclusionDegraded = true;
+        }
+      }
+      liveItems = rest;
+    } else if (clampedPage > 1) {
+      const newest = await fetchFirstReleaseItem(1);
+      if (newest && newest.tag === excludedTag) {
+        liveExcludedCurrentTag = true;
+        const rest = liveItems.slice(1);
+        if (rest.length < clampedLimit) {
+          const topUp = await fetchFirstReleaseItem(
+            clampedPage * clampedLimit + 1
+          );
+          if (topUp && topUp.tag !== excludedTag) rest.push(topUp);
+          else if (topUp === null && topUpShouldExist) {
+            exclusionDegraded = true;
+          }
+        }
+        liveItems = rest;
+      } else if (newest === null) {
+        // The newest release must exist (this page is non-empty) —
+        // a null here is a failed check, so the shift may have been
+        // missed: serve the page, but do not cache it.
+        exclusionDegraded = true;
+      }
+    }
+  }
+
   if (liveItems !== null) {
     // 3) Store in KV for the next 5 minutes (fail-open on KV errors).
-    if (kv && typeof kv.put === 'function') {
+    // A degraded page (see above) is NOT stored: the next request
+    // re-fetches live instead of serving a known-short page for 5
+    // minutes.
+    if (!exclusionDegraded && kv && typeof kv.put === 'function') {
       try {
         await kv.put(
-          releasesCacheKey(repo, clampedLimit, clampedPage),
+          releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag),
           JSON.stringify({
             fetchedAt: fetchedAtMs,
             items: liveItems,
             fetchError: liveFetchError,
             totalReleases: liveTotal,
+            excludedCurrentTag: liveExcludedCurrentTag,
           }),
           { expirationTtl: RELEASES_CACHE_TTL_SECONDS }
         );
@@ -788,14 +945,21 @@ export async function getRepoReleases(
         // Ignore KV write errors.
       }
     }
-    return toResult(liveItems, fetchedAtMs, 'live', liveFetchError, liveTotal);
+    return toResult(
+      liveItems,
+      fetchedAtMs,
+      'live',
+      liveFetchError,
+      liveTotal,
+      liveExcludedCurrentTag
+    );
   }
 
   // 4) Total failure: fall back to any stale cache, however old.
   if (kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(
-        releasesCacheKey(repo, clampedLimit, clampedPage)
+        releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag)
       );
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as {
@@ -803,6 +967,7 @@ export async function getRepoReleases(
           items: LatestReleaseItem[];
           fetchError: boolean;
           totalReleases?: number | null;
+          excludedCurrentTag?: boolean;
         };
         if (cached && Array.isArray(cached.items)) {
           return toResult(
@@ -810,7 +975,8 @@ export async function getRepoReleases(
             cached.fetchedAt,
             'stale-cache',
             true,
-            cached.totalReleases ?? null
+            cached.totalReleases ?? null,
+            cached.excludedCurrentTag ?? false
           );
         }
       }
