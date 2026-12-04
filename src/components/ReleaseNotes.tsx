@@ -4,6 +4,11 @@ import { renderInlineMarkdown } from './MarkdownContent';
 interface ReleaseNotesProps {
   body: string;
   compact?: boolean;
+  // Cycle 13 (reviewer item 2): the immediately previous
+  // version's body, when the caller has it. Bullets repeating it
+  // are dropped (see dropRepeatedFromPreviousVersion). Optional —
+  // without it the notes render exactly as before.
+  previousBody?: string;
 }
 
 export type NoteBlock =
@@ -229,7 +234,28 @@ const DEV_TOKEN_PATTERNS: RegExp[] = [
 // They are scrubbed out before the verb test (only those exact words;
 // a «و»/«س»-prefixed true verb such as «ونفّذ» is NOT scrubbed).
 const DEV_VERB_EXCEPTION_PATTERN = /مشغل|تنفذ|منفذ/g;
+// Cycle 13, 6d: «حذف» is NOT a bare dev verb — it joins the
+// marker test only as the direct object «حذف قاعدة البيانات»
+// (see DEV_DELETE_DATABASE_PATTERN below). Decided, not
+// overlooked: deleting a database is a destructive dev/ops action,
+// not a user-visible change. But a bare «حذف» next to a database
+// token over-fires: Sibaq v1.5.2's «استبعاد وحذف اسم «مؤيد عبدو»
+// من الصدارة… مع إضافة سكريبت الحذف المباشر لقاعدة البيانات»
+// is a USER-visible change (a name removed from the leaderboard)
+// whose database mention is the mechanism, not the object of the
+// deletion — it must stay. So «حذف» alone never drops:
+// «حذف الإعلانات من التطبيق» / «حذف صورك» have no dev token, and
+// «حذف … لقاعدة البيانات» (script for the database) has no direct
+// object. Only «حذف قاعدة البيانات» — the database itself deleted
+// — drops.
 const DEV_VERB_PATTERN = /نفذ|شغل|طبق|انقل/i;
+// Cycle 13, 6d: deletion with the database as its DIRECT object —
+// «قام بحذف قاعدة البيانات», «يحذف قاعدة البيانات». The exact
+// phrase «قاعدة البيانات» (WITH the «ال», as in the token list)
+// must follow «حذف» directly: «حذف قاعدة بياناتك» (no «ال») and
+// «الحذف المباشر لقاعدة البيانات» (an adjective intervenes) do
+// not match.
+const DEV_DELETE_DATABASE_PATTERN = /حذف\s+قاعدة\s+البيانات/;
 // «رحل» (bare + past suffixes) is a GENERAL marker: its
 // lexical meaning IS migration, so «رحلت قاعدة البيانات» is a dev
 // action. Bare imperative «قم» is a GENERAL marker too (cycle 9):
@@ -237,7 +263,10 @@ const DEV_VERB_PATTERN = /نفذ|شغل|طبق|انقل/i;
 // alone). «قم» PAST forms are NOT in this pattern — see
 // QAM_PAST_PATTERN below (cycle 11 fix round).
 const DEV_SHORT_VERB_PATTERN =
-  /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(ت|نا|وا|تم|تن|تما)?(?![\p{L}\p{N}])/u;
+  /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(ت|نا|وا|تم|تن|تما|ا|تا)?(?![\p{L}\p{N}])/u;
+// Cycle 13, 6c: the dual forms join the suffix group — «رحلا»
+// (رحل + ا) and «رحلتا» (رحل + تا). The lookahead still blocks
+// «رحلات» (a letter follows the suffix) and «رحلتنا».
 // Cycle 10, O1: the «رحل» alternative used to require a word boundary
 // right after «رحل», so the suffixed past forms escaped — «رحّلت»
 // (→ «رحلت» after tashkeel stripping) carried the ت suffix and
@@ -259,10 +288,11 @@ const DEV_SHORT_VERB_PATTERN =
 // «قمنا بتحديث قاعدة البيانات» and «قمنا بإضافة أوضاع عبر Supabase»
 // stay. The past paradigm is modelled with BOTH stems: «قم» for
 // 1st/2nd person (قمت/قمنا/قمتم/قمتن/قمتما/قموا) and «قام» for 3rd
-// person (قام/قامت/قاموا/قاما). The dual «قمتا» stays out — a
-// documented gap, shared with «رحلتا».
+// person (قام/قامت/قاموا/قاما). Cycle 13, 6c closed the documented
+// dual gap: «قمتا» and «قامتا» now join (as do «رحلا»/«رحلتا» in
+// DEV_SHORT_VERB_PATTERN above).
 const QAM_PAST_PATTERN =
-  /(?<![\p{L}\p{N}])(قم(ت|نا|وا|تم|تن|تما)|قام(ت|وا|ا)?)(?![\p{L}\p{N}])/u;
+  /(?<![\p{L}\p{N}])(قم(ت|نا|وا|تم|تن|تما|تا)|قام(ت|وا|ا|تا)?)(?![\p{L}\p{N}])/u;
 // The tokens a «قم» past form may sit next to and still count as a
 // marker: «ترحيل» / «migration» only (QA-11 §1.4 step 1). Supabase /
 // SQL / database / «قاعدة البيانات» are NOT here — next to those, a
@@ -294,8 +324,12 @@ const MIGRATION_TOKEN_PATTERN = /ترحيل|migration/i;
 // thing, partitive «من» («نسخة من ملفاتك») does not block the
 // rescue, and «بك» after «الخاص/الخاصة» is "your own".
 const USER_MIGRATION_CARVE_OUT_PATTERNS: RegExp[] = [
-  /ترحيل\s+[\d٠-٩]+\s*(صورة|صور|ملف|ملفات|أغنية|أغاني|أغان)/,
+  // Cycle 13, 6b: English units too — «ترحيل 22 photos» is user
+  // text exactly like «ترحيل 22 صورة».
+  /ترحيل\s+[\d٠-٩]+\s*(صورة|صور|ملف|ملفات|أغنية|أغاني|أغان|photo|photos|file|files|image|images|video|videos|song|songs|contact|contacts|message|messages|note|notes|app|apps)/i,
   /ترحيل\s+مكتبة\s+الموسيقى/,
+  // Cycle 13, 6b: the count in words — «ترحيل عشرين صورة».
+  /ترحيل\s+(واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثمان|تسعة|تسع|عشرة|عشر|عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين|مئة|مائة|ألف|مليون)\s*(صورة|صور|ملف|ملفات|أغنية|أغاني|أغان)/,
 ];
 
 // Cycle 12 (QA-11-FIXROUND2 §1.4/§2.2/§5): class (b) above used to be
@@ -330,7 +364,38 @@ const FUSED_PREPOSITION_FORMS = new Set<string>(
     ['ك', 'كم', 'كما', 'كن'].map((suffix) => stem + suffix)
   )
 );
-const B_PRONOUN_FORMS = new Set(['بك', 'بكم', 'بكما', 'بكن']);
+// Cycle 13, 6a: first-person possessive suffixes (ـي «my», ـنا
+// «our») — «ملفاتي/ملفاتنا/صورنا» are user text exactly like
+// «ملفاتك». Two guards, because ـي is also the nisba (adjective)
+// suffix: (1) a fused 1st-person preposition+pronoun («إليّ/مني/
+// لي/معي/بي/عليّ/عني» + plurals) is a destination/source phrase,
+// not the thing — it never rescues (same rule as 2nd person);
+// (2) a token ending in ـي/ـنا rescues only when it does NOT
+// start with «ال» — a noun with a possessive suffix never carries
+// the definite article, while nisba adjectives in this position
+// almost always do («النسخ الاحتياطي», «التخزين السحابي»).
+// Notes: «فيّ» strips to «في», so the preposition branch above
+// catches it before this branch; «إليّ» strips to «إلي», so that
+// collapsed form is listed explicitly.
+const FIRST_PERSON_SUFFIX = /(?:نا|ي)$/u;
+const FUSED_FIRST_PERSON_FORMS = new Set<string>([
+  'إلي',
+  'مني',
+  'لي',
+  'معي',
+  'بي',
+  'علي',
+  'عني',
+  'إلينا',
+  'منا',
+  'لنا',
+  'معنا',
+  'بنا',
+  'فينا',
+  'علينا',
+  'عنا',
+]);
+const B_PRONOUN_FORMS = new Set(['بك', 'بكم', 'بكما', 'بكن', 'بي', 'بنا']);
 const KHASS_WORDS = new Set(['الخاص', 'الخاصة', 'خاص', 'خاصة']);
 const PARTITIVE_NOUNS = new Set(['نسخة', 'نسخ', 'جزء', 'أجزاء', 'بعض']);
 const CARVE_OUT_PREPOSITIONS = new Set([
@@ -364,7 +429,8 @@ function stripTokenPunctuation(token: string): string {
 
 // Class (b) of the user-migration carve-out, as a scan: is the
 // migrated thing (within 0–3 words after «ترحيل») a user thing
-// marked by a 2nd-person possessive suffix? See the comment above.
+// marked by a 2nd-person possessive suffix (cycle 11/12) or a
+// 1st-person one (cycle 13, 6a: ـي/ـنا)? See the comment above.
 export function hasUserPossessiveThing(normalized: string): boolean {
   const start = normalized.indexOf('ترحيل');
   if (start === -1) return false;
@@ -391,7 +457,32 @@ export function hasUserPossessiveThing(normalized: string): boolean {
       }
       return false;
     }
-    if (!SECOND_PERSON_SUFFIX.test(token)) continue;
+    if (!SECOND_PERSON_SUFFIX.test(token)) {
+      // Cycle 13, 6a: first-person possessive (ـي/ـنا) — «ملفاتي»,
+      // «ملفاتنا», «صورنا». Same destination rule as 2nd person
+      // (a fused preposition never rescues), plus the no-«ال»
+      // guard against nisba adjectives («الاحتياطي»). A token that
+      // fails the guard is skipped, not fatal — the scan continues.
+      if (
+        FIRST_PERSON_SUFFIX.test(token) &&
+        !token.startsWith('ال')
+      ) {
+        if (FUSED_FIRST_PERSON_FORMS.has(token)) {
+          // «بـ+pronoun» after «الخاص/الخاصة» is "your own", not a
+          // destination — the same exception as 2nd person.
+          if (
+            B_PRONOUN_FORMS.has(token) &&
+            i > 0 &&
+            KHASS_WORDS.has(tokens[i - 1])
+          ) {
+            return true;
+          }
+          return false;
+        }
+        return true;
+      }
+      continue;
+    }
     if (FUSED_PREPOSITION_FORMS.has(token)) {
       // «بك» after «الخاص/الخاصة» is "your own", not a destination.
       if (B_PRONOUN_FORMS.has(token) && i > 0 && KHASS_WORDS.has(tokens[i - 1])) {
@@ -467,6 +558,8 @@ function hasDevInstructionMarker(normalized: string): boolean {
   )
     return true;
   if (DEV_SHORT_VERB_PATTERN.test(normalized)) return true;
+  // Cycle 13, 6d: deleting the database itself (direct object).
+  if (DEV_DELETE_DATABASE_PATTERN.test(normalized)) return true;
   if (DEV_CONTEXT_PATTERNS.some((re) => re.test(normalized))) return true;
   // A migration file path: «migration» AND «.sql» in the same
   // bullet/paragraph (Sibaq v1.5.15/v1.5.12 «supabase/migration-*.sql
@@ -487,6 +580,12 @@ export function isDevFacingText(text: string): boolean {
   // migration/SQL/Supabase tokens, so the gate would return false
   // before ever reaching them.
   if (isDependencyUpgradeText(text)) {
+    return true;
+  }
+  // Cycle 13, 472: English dev bullets carry no Arabic dev token,
+  // so the gate below would return false before ever reaching
+  // them — same placement reason as 467 above.
+  if (isEnglishDevText(text)) {
     return true;
   }
   if (!DEV_TOKEN_PATTERNS.some((re) => re.test(normalized))) {
@@ -631,22 +730,24 @@ export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
 // general cross-version rule (previous body as input), which does
 // not fit this single-body filter — see BUILD-12.
 const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
-  // 466 — Sadiq template. The «مصحف» prefix covers both wordings
-  // («…، تفسير، حفظ، وتتبع الختمة» vs «…، تفسير، وتتبع
-  // الختمة»); the «فحص التحديث» pattern requires the template's own
-  // continuation («بطاقة عند فتح التطبيق عند وجود تحديث جديد») —
-  // the bare prefix also matches two genuine AW feature bullets
-  // («…: يفحص وجود إصدار جديد صامتاً…»، «…: إشعار عند توفر إصدار
-  // جديد…»), which must stay. The must-stay Sadiq bullet «فحص
-  // التحديث عند الفتح يعيد المحاولة…» starts differently and is
-  // untouched.
-  /^مصحف متكامل على الويب:/,
+  // 466 — Sadiq template. Cycle 13, 7b (QA-12 O1): the first three
+  // prefixes used to be bare, so a genuine new feature starting
+  // with the template's own opening words would drop. Each now
+  // requires the template's full distinctive continuation, the way
+  // «فحص التحديث» was tightened in cycle 12. The «مصحف» pattern
+  // covers both live wordings («…، تفسير، حفظ، وتتبع الختمة.» ×16
+  // and «…، تفسير، وتتبع الختمة.» ×5); the «مخطط» pattern requires
+  // the «(يفتح التطبيق من زر …)» continuation (×20, one wording);
+  // the «بصمة» pattern requires a colon-separated hex fingerprint
+  // (×20, one value) — so «بصمة SHA-256 للشهادة: تحقق الآن من داخل
+  // التطبيق» stays.
+  /^مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، (حفظ، )?وتتبع الختمة\./,
   /^فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد/,
   /^تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات\.?$/,
   /^قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف\.?$/,
   /^تذكيرات محلية بإشعارات أندرويد\.?$/,
-  /^مخطط الرابط المخصص: sadiqalmuslim/,
-  /^بصمة SHA-256 للشهادة:/,
+  /^مخطط الرابط المخصص: sadiqalmuslim \(يفتح التطبيق من زر «افتح التطبيق» في المعرض\)/,
+  /^بصمة SHA-256 للشهادة: [0-9A-F]{2}(?::[0-9A-F]{2})+/,
   // 468 — phone-agent standing paragraphs (single lines in the
   // bodies; the fingerprint block is a «البصمة:» paragraph plus two
   // «SHA-…: سيطبعها سجل البناء» bullets).
@@ -656,6 +757,13 @@ const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
   /SHA-\d+: سيطبعها سجل البناء/,
   // 468 — Sibaq question-bank status line (a bullet, v1.5.10–16).
   /^بنك الأسئلة ما زال [\d٠-٩]+ سؤال فريد/,
+  // Cycle 13 (found while verifying the CRLF check): the old/mid
+  // install wordings are TWO lines — the filter dropped the first
+  // («للتثبيت: حمل…») and left the tail «يفضل إزالة النسخة السابقة
+  // أولا/أولاً ثم تثبيت هذه النسخة.» visible in 11 bodies
+  // (v1.0.3–v1.0.13). After tashkeel stripping «أولاً» → «أولا»,
+  // so one anchored pattern covers both wordings.
+  /^يفضل إزالة النسخة السابقة أولا ثم تثبيت هذه النسخة\.?$/,
 ];
 
 export function isStandingBoilerplate(text: string): boolean {
@@ -689,12 +797,21 @@ export function isStandingBoilerplate(text: string): boolean {
 // The borderline «تصليب: علم تحميل التوقيتات يُمسح دائماً
 // (try/finally)…» (Sadiq v1.4.17) stays: a user-visible timing fix
 // described with code terms, with no upgrade token.
+// Cycle 13, 471 (RESEARCH-13 §ج-3/1): two more AW bullets of this
+// class carry NO marker — «حذف اعتماديات ميتة…» (v1.0.9) and
+// «تحديث أدوات البناء…» (v1.0.8). Two narrow markers cover them:
+// «حذف (ال)?اعتماد» (deleting dependencies) and «تحديث أدوات»
+// (updating build tools) — each still needs an upgrade token
+// («النشر التلقائي» in both live bullets), so a bare «حذف» never
+// drops on its own either.
 const UPGRADE_MARKER_PATTERN =
-  /ترقي|تحديث تقني|رفع رقم|حارس|إصلاح سير|يشغل الآن|إجراءات/;
+  /ترقي|تحديث تقني|رفع رقم|حارس|إصلاح سير|يشغل الآن|إجراءات|حذف (ال)?اعتماد|تحديث أدوات/;
 const UPGRADE_TOKEN_PATTERNS: RegExp[] = [
   /KSP/i,
   /testDebugUnitTest/,
-  /Node\s*[\d٠-٩]/,
+  // Cycle 13, F1 (QA-12 F1): «ترقية Node إلى 24» escaped — the token
+  // required a digit right after Node. «إلى» may sit between them.
+  /Node\s*(إلى\s*)?[\d٠-٩]/,
   /setup-java/i,
   /actions\//i,
   /package\.json/i,
@@ -702,7 +819,11 @@ const UPGRADE_TOKEN_PATTERNS: RegExp[] = [
   /npm ci/i,
   /RELEASE_NOTES\.md/i,
   /\bCI\b/,
-  /سير العمل/,
+  // Cycle 13, F2/F3 (QA-12): the generic «سير العمل» token is gone.
+  // It made «إصلاح سير العمل اليومي للمستخدمين» and «أضفنا حارس
+  // تذكيرات ينظّم سير العمل اليومي» drop, and QA proved it
+  // non-load-bearing: all 15 live 467 bullets also match a
+  // dev-specific token (probe qa/probe13-467.ts, genericOnly=0).
   /إجراءات GitHub/,
   /النشر التلقائي/,
   /سجل البناء/,
@@ -714,6 +835,133 @@ export function isDependencyUpgradeText(text: string): boolean {
     UPGRADE_MARKER_PATTERN.test(normalized) &&
     UPGRADE_TOKEN_PATTERNS.some((re) => re.test(normalized))
   );
+}
+
+// Cycle 13, 472 (RESEARCH-13 §ج-3/2): English dev bullets escape
+// the Arabic-only filter — Vibe v1.0.5 shows three, one of them
+// publishing an internal Firebase project ID
+// (gen-lang-client-0258473942) in public notes. Three narrow
+// English-dev patterns; each names dev vocabulary, never a bare
+// file token (a bare «google-services.json» / «.kt» never drops on
+// its own, per the cycle-9 rule). Deliberately NOT here: the
+// Security bullet («removed the legacy decrypt function and
+// hardcoded key seed…») — a security fix is user-relevant even
+// when phrased in dev terms, so it stays.
+const ENGLISH_DEV_PATTERNS: RegExp[] = [
+  /^\s*CI\s*:/i,
+  /release pipeline/i,
+  /\bdatabase schema\s+v?\d+/i,
+];
+
+export function isEnglishDevText(text: string): boolean {
+  return ENGLISH_DEV_PATTERNS.some((re) => re.test(text));
+}
+
+// Cycle 13 (reviewer item 2): cross-version drop — a bullet in this
+// version that repeats the immediately previous version's bullet is
+// not a change in this version. NARROWED to preservation statements
+// (see the note below): the bullet must assert continuity —
+// /الحفاظ (الكامل )?على/ («الحفاظ الكامل على كل مميزات v1.5.5…»)
+// — AND its normalized form must match a previous bullet's, either
+// exactly (stripTashkeel + trim + collapsed whitespace) or after
+// deleting version references (vX.Y[.Z][+N]) from both sides —
+// this catches Sibaq's «الحفاظ الكامل على كل مميزات v1.5.5…»
+// against v1.5.4's «…v1.5.4…», which differ only in the version
+// they name. Bullets only — paragraphs and headings are untouched.
+// Compared FILTERED against FILTERED (both bodies through
+// filterDevBlocks first): a bullet already dropped from vN-1 must
+// not take its twin from vN, or the content would vanish from both
+// rows. For a chain (v1.5.6–8) the content stays visible in the
+// nearest earlier row that keeps it (v1.5.5, whose bullet differs in
+// content from v1.5.4's and so stays).
+// WHY NARROWED — the general rule (drop ANY bullet identical to
+// the previous version's) was built first and measured on the
+// frozen corpus: it dropped 105 bullets (visible 600 → 489),
+// gutting Muslim Assistant's rows (its 3 delta bullets repeat in
+// all 28 versions — the file name and size DO change per version,
+// so they are that version's content) and Sibaq v1.1–v1.3's whole
+// feature lists, and cascading identical bullets violate the
+// "visible in vN-1's own row" contract down the chain. The
+// preservation marker is the distinction the string match alone
+// cannot make: «الحفاظ الكامل على…» says "we kept the previous
+// version's features" — a backwards-looking statement, not a change
+// — while a repeated feature announcement IS the version's content.
+// The Sadiq limit is documented, not hidden: v1.4.17 repeats
+// v1.4.15's two notes, but its immediate previous version v1.4.16
+// has neither — so this single-previous-body rule does NOT drop
+// them; catching a repeat that skips a version needs comparison
+// against all earlier bodies.
+const PRESERVATION_MARKER_PATTERN = /الحفاظ (الكامل )?على/;
+function normalizeBulletText(text: string): string {
+  return stripTashkeel(text).trim().replace(/\s+/g, ' ');
+}
+
+const VERSION_REFERENCE_PATTERN = /v?\d+\.\d+(?:\.\d+)?(?:\+\d+)?/g;
+
+function normalizeBulletTextWithoutVersions(text: string): string {
+  return normalizeBulletText(text)
+    .replace(VERSION_REFERENCE_PATTERN, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function dropRepeatedFromPreviousVersion(
+  blocks: NoteBlock[],
+  previousBody: string | undefined
+): NoteBlock[] {
+  if (!previousBody || !previousBody.trim()) return blocks;
+  const prevBullets = filterDevBlocks(parseBlocks(previousBody))
+    .filter((b): b is { kind: 'list'; items: string[] } => b.kind === 'list')
+    .flatMap((b) => b.items);
+  if (prevBullets.length === 0) return blocks;
+  const prevExact = new Set(prevBullets.map(normalizeBulletText));
+  const prevNoVersion = new Set(
+    prevBullets.map(normalizeBulletTextWithoutVersions)
+  );
+  const out: NoteBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== 'list') {
+      out.push(block);
+      continue;
+    }
+    const items = block.items.filter((item) => {
+      // Preservation statements only (see the comment above): a
+      // repeated feature announcement IS the version's content.
+      if (!PRESERVATION_MARKER_PATTERN.test(stripTashkeel(item))) {
+        return true;
+      }
+      if (prevExact.has(normalizeBulletText(item))) return false;
+      if (prevNoVersion.has(normalizeBulletTextWithoutVersions(item))) {
+        return false;
+      }
+      return true;
+    });
+    if (items.length > 0) {
+      out.push({ kind: 'list', items });
+    }
+  }
+  return out;
+}
+
+// Cycle 13 (reviewer item 3): the standing-info card — the same
+// boilerplate lines isStandingBoilerplate matches, extracted from
+// the NEWEST body at render time. The bodies stay the single source
+// of truth: no per-app values are hardcoded anywhere (not in
+// src/data/apps.ts, not here). Exact-duplicate lines collapse to
+// one; order is the body's order.
+export function extractStandingInfo(body: string): string[] {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const block of parseBlocks(body)) {
+    const texts = block.kind === 'list' ? block.items : [block.text];
+    for (const text of texts) {
+      if (isStandingBoilerplate(text) && !seen.has(text)) {
+        seen.add(text);
+        lines.push(text);
+      }
+    }
+  }
+  return lines;
 }
 
 // Drop developer-facing blocks from parsed release notes, in both
@@ -951,7 +1199,11 @@ export function parseBlocks(body: string): NoteBlock[] {
   return kept;
 }
 
-export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
+export function ReleaseNotes({
+  body,
+  compact = false,
+  previousBody,
+}: ReleaseNotesProps) {
   const trimmed = body.trim();
   // Compact toggle (cycle 7, backlog 263): collapsed to the first 3
   // bullets until the visitor asks for the full notes.
@@ -965,7 +1217,10 @@ export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
     );
   }
 
-  const blocks = filterDevBlocks(parseBlocks(trimmed));
+  const blocks = dropRepeatedFromPreviousVersion(
+    filterDevBlocks(parseBlocks(trimmed)),
+    previousBody
+  );
   // Cycle 8, (ح4) 331: a body that filters down to nothing is
   // developer-only — say so instead of an empty section.
   if (blocks.length === 0) {
