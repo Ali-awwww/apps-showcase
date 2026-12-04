@@ -5,8 +5,11 @@
 // WRONG pages. This test renders the REAL AppDetailPage to HTML
 // (react-dom/server renderToStaticMarkup) with the frozen latest
 // bodies (rel14) and asserts on the rendered DOM: the card is
-// PRESENT where standing info exists (Sadiq 7 lines, phone-agent 2
-// lines) and ABSENT where it does not (the other 7 apps).
+// PRESENT where standing info exists (phone-agent 2 lines) and
+// ABSENT where it does not (the other 4 apps).
+// Cycle 15, 482: Sadiq (7 lines) is retired and its test is deleted;
+// the corpus file stays frozen as evidence, it is simply not rendered
+// anymore.
 //
 // The harness CAN do a full DOM render, with one honest caveat: the
 // detail page is a browser component and one render-time call,
@@ -37,15 +40,11 @@ import type {
 const CORPUS_DIR = new URL('../qa/corpus/', import.meta.url).pathname;
 
 const SLUGS = [
-  'sadiq-al-muslim',
   'phone-agent',
   '-AW',
   '-Vibe-coding',
   'abu-jrin-market',
-  'adhan-reminder',
   'crash-diagnoser',
-  'muslim-assistant',
-  'sibaq-al-maalumat',
 ] as const;
 
 function fileFor(slug: string): string {
@@ -115,19 +114,8 @@ function latestBody(slug: string): string {
 }
 
 describe('standing-info card — rendered DOM (cycle 14, item 8)', () => {
-  test('Sadiq: the card renders with all 7 standing lines (RESEARCH-14 §7)', () => {
-    const { html, latestTag } = renderDetailPage('sadiq-al-muslim');
-    expect(latestTag).toBe('v1.4.17');
-    const expected = extractStandingInfo(latestBody('sadiq-al-muslim'));
-    expect(expected.length).toBe(7);
-    expect(html.includes('معلومات ثابتة')).toBe(true);
-    for (const line of expected) {
-      expect(html.includes(line)).toBe(true);
-    }
-    // Exactly one card — the heading text occurs once.
-    expect(html.split('معلومات ثابتة').length - 1).toBe(1);
-  });
-
+  // Cycle 15, 482: the Sadiq test (7 standing lines, v1.4.17) is
+  // DELETED — the app is retired; its corpus file stays frozen.
   test('phone-agent: the card renders with its 2 standing lines', () => {
     const { html, latestTag } = renderDetailPage('phone-agent');
     expect(latestTag).toBe('v1.0.28');
@@ -140,7 +128,7 @@ describe('standing-info card — rendered DOM (cycle 14, item 8)', () => {
     expect(html.split('معلومات ثابتة').length - 1).toBe(1);
   });
 
-  test('the other 7 apps: no card in the rendered DOM', () => {
+  test('the other 4 apps: no card in the rendered DOM', () => {
     // Cycle 13's live check first looked at the wrong pages — this
     // pins the absence per app, so a future regression (a card
     // appearing where the newest body carries no standing text)
@@ -149,10 +137,7 @@ describe('standing-info card — rendered DOM (cycle 14, item 8)', () => {
       '-AW',
       '-Vibe-coding',
       'abu-jrin-market',
-      'adhan-reminder',
       'crash-diagnoser',
-      'muslim-assistant',
-      'sibaq-al-maalumat',
     ] as const) {
       const expected = extractStandingInfo(latestBody(slug));
       expect(expected.length).toBe(0);
