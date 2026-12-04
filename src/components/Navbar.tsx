@@ -8,7 +8,11 @@ interface NavbarProps {
 
 export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const isHome = currentPath === '/' || currentPath === '';
-  const isNew = currentPath === '/new' || currentPath === '/whats-new';
+  // Cycle 23: the '/whats-new' disjunct was dead — currentPath is a
+  // parseHashRoute() return value, and it maps '/whats-new' to '/new'
+  // in both branches (pinned by the 489/497 tests) — so it can never
+  // be '/whats-new'. Removed; zero rendered-output change.
+  const isNew = currentPath === '/new';
 
   return (
     <header className="sticky top-0 z-40 min-h-14 bg-[#030712]/90 backdrop-blur-md border-b border-sky-400/20">
