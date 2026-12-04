@@ -19,10 +19,22 @@ import type { ReleasesMap, ReadmesMap } from '../src/types/app';
 
 type CtxItem = Parameters<typeof formatAppsContextJson>[0][number];
 
-const CD_DELTA_URL =
+const MA_DELTA_URL =
   'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/qabas-1.3.9%2B324-from-1.3.8%2B323.delta';
-const CD_APK_URL =
+const MA_APK_URL =
   'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/app-release.apk';
+// Cycle 17, 495: the CD_* constants below are HONEST synthetic values
+// for the crash-diagnoser payload test only — `example.invalid` URLs,
+// never another app's real release. (Cycle 16 renamed MA_* to CD_*
+// on the false premise that the fixture data was crash-diagnoser's;
+// the data is muslim-assistant's, so the names reverted. Renaming
+// the MA fixtures to crash-diagnoser instead would be dishonest the
+// other way: crash-diagnoser has never shipped a delta — its latest
+// release is v1.0.9, APK only — so a CD delta URL would invent a
+// release that does not exist.)
+const CD_DELTA_URL =
+  'https://example.invalid/crash-diagnoser/v1.0.9-from-v1.0.8.delta';
+const CD_APK_URL = 'https://example.invalid/crash-diagnoser.apk';
 const MARKET_WEB_URL = 'https://ali-awwww.github.io/abu-jrin-market/';
 const SIBAQ_WEB_URL = 'https://ali-awwww.github.io/sibaq-al-maalumat/';
 
@@ -37,11 +49,11 @@ function maServerItem(): LatestReleaseItem {
     damascus: '3 ديسمبر 2026، 5:54 ص',
     damascusDate: '3 ديسمبر 2026',
     relative: 'منذ 11 ساعة',
-    apkUrl: CD_APK_URL,
+    apkUrl: MA_APK_URL,
     apkName: 'app-release.apk',
     apkSizeBytes: 91943909,
     apkDownloadCount: 1234,
-    deltaUrl: CD_DELTA_URL,
+    deltaUrl: MA_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
     webUrl: null,
@@ -94,10 +106,10 @@ function ctxItem(overrides: Partial<CtxItem>): CtxItem {
     publishedAt: '2026-12-03T02:54:35Z',
     formattedDate: '3 ديسمبر 2026، 5:54 ص',
     releaseBody: 'تحديث',
-    apkUrl: CD_APK_URL,
+    apkUrl: MA_APK_URL,
     apkSizeBytes: 91943909,
     apkDownloadCount: 1234,
-    deltaUrl: CD_DELTA_URL,
+    deltaUrl: MA_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
     webUrl: null,
@@ -135,7 +147,7 @@ describe('256/289/290 — buildLatestJsonTable (server table)', () => {
       buildLatestJsonTable(snapshotOf([maServerItem(), marketServerItem()]))
     ) as Array<Record<string, unknown>>;
     const ma = rows.find((r) => r['المستودع'] === 'muslim-assistant');
-    expect(ma?.['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
+    expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
     // Cycle 8, (ح4) 335: the APK download count rides the same table.
@@ -200,7 +212,7 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
       )
     ) as Array<Record<string, unknown>>;
     const ma = rows.find((r) => r['المستودع'] === 'muslim-assistant');
-    expect(ma?.['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
+    expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
     // Cycle 8, (ح4) 335: the client fallback path carries the count too
@@ -227,7 +239,7 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
         snapshotOf([maServerItem()])
       )
     ) as Array<Record<string, unknown>>;
-    expect(rows[0]['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
+    expect(rows[0]['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
     expect(rows[0]['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(rows[0]['حجم APK']).toBe('87.7 MB');
   });
@@ -239,9 +251,17 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
       'crash-diagnoser': {
         status: 'ready',
         release: {
-          tagName: 'v1.3.9+324',
-          publishedAt: '2026-12-03T02:54:35Z',
-          formattedDate: '3 ديسمبر 2026، 5:54 ص',
+          // Synthetic crash-diagnoser entry: tag v1.0.9 is the app's
+          // real latest tag (APK only — no delta has ever shipped),
+          // so the delta URL/name below are example.invalid dummies
+          // exercising the pass-through, not real release data. The
+          // byte counts are arbitrary pass-through magnitudes, not
+          // measured sizes. A muslim-assistant entry would vanish
+          // from the payload — buildAppsContextPayload iterates
+          // APPS_CATALOG, and MA is retired (cycle 15, 482).
+          tagName: 'v1.0.9',
+          publishedAt: '2026-12-03T22:24:37Z',
+          formattedDate: '3 ديسمبر 2026، 1:24 م',
           body: 'تحديث',
           htmlUrl: 'https://example.invalid/cd',
           apkUrl: CD_APK_URL,
@@ -249,7 +269,7 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
           apkSizeBytes: 91943909,
           apkDownloadCount: 1234,
           deltaUrl: CD_DELTA_URL,
-          deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
+          deltaName: 'crash-diagnoser-1.0.9-from-1.0.8.delta',
           deltaSizeBytes: 8719773,
           isNew: true,
         },
@@ -259,10 +279,6 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     };
     const readmes: ReadmesMap = {};
     const payload = buildAppsContextPayload(releases, readmes);
-    // Cycle 15, 482: the MA fixture became a crash-diagnoser one — the
-    // payload iterates APPS_CATALOG, so a retired repo's entry would
-    // vanish from it. (The CD_* URL constants are just test-local
-    // strings; the repo under test is what matters.)
     const cd = payload.find((p) => p.repo === 'crash-diagnoser');
     expect(cd?.deltaUrl).toBe(CD_DELTA_URL);
     expect(cd?.deltaSizeBytes).toBe(8719773);
@@ -275,6 +291,42 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     const agent = payload.find((p) => p.repo === 'phone-agent');
     expect(agent?.androidScheme).toBe('phoneagent');
     expect(agent?.webUrl).toBeNull();
+  });
+});
+
+describe('495 — every fixture URL is named for the app whose data it carries (cycle 17)', () => {
+  test('MA_* constants hold muslim-assistant URLs; CD_* constants hold only example.invalid URLs', () => {
+    // The cycle-16 CD_* rename was misleading (REVIEW-16 F2): the
+    // constants held MA release URLs inside MA fixtures in 7 of 10
+    // use-sites. The revert (MA_*) plus honest synthetic CD_* values
+    // is pinned here so the names cannot drift from the data again.
+    expect(MA_DELTA_URL).toContain('muslim-assistant');
+    expect(MA_APK_URL).toContain('muslim-assistant');
+    expect(CD_DELTA_URL).toContain('example.invalid');
+    expect(CD_APK_URL).toContain('example.invalid');
+    expect(CD_DELTA_URL).toContain('crash-diagnoser');
+    expect(CD_APK_URL).toContain('crash-diagnoser');
+    for (const url of [CD_DELTA_URL, CD_APK_URL]) {
+      expect(url).not.toContain('muslim-assistant');
+      expect(url).not.toContain('github.com');
+    }
+  });
+
+  test('the CD_* constants are used only by the crash-diagnoser payload test', () => {
+    const source = readFileSync(
+      new URL('./chat-context.test.ts', import.meta.url),
+      'utf8'
+    );
+    // Count only the code BEFORE this 495 describe (this test's own
+    // references would otherwise inflate the count).
+    const before = source.slice(0, source.indexOf("describe('495"));
+    const uses = before
+      .split('\n')
+      .filter((l) => l.includes('CD_DELTA_URL') || l.includes('CD_APK_URL'));
+    // 2 definitions + 3 payload-test use-sites (apkUrl, deltaUrl,
+    // the deltaUrl assertion). Every other URL in this file is an
+    // MA_* (MA fixtures), MARKET_WEB_URL, or SIBAQ_WEB_URL.
+    expect(uses.length).toBe(5);
   });
 });
 
