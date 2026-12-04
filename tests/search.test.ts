@@ -84,27 +84,30 @@ describe('rankAppSearch (cycle 9, (ح5) 406 — relevance first)', () => {
   });
 
   test('a name match outranks a body match for the same query', () => {
-    // «سباق» in the name of Sibaq vs «سباق» in another app's body:
-    // the name match must sort first even if the body match is newer.
-    const sibaq: AppDefinition = {
-      repo: 'sibaq-al-maalumat',
-      name: 'سباق المعلومات',
-      category: 'إسلامي',
-      iconId: 'sibaq-al-maalumat',
-    };
-    const other: AppDefinition = {
+    // «وكيل» in the name of the phone agent vs «وكيل» in another
+    // app's body: the name match must sort first even if the body
+    // match is newer. (Cycle 15, 482: the fixture was Sibaq — the
+    // retired app — swapped to a remaining one; the ranking rule
+    // under test is unchanged.)
+    const agent: AppDefinition = {
       repo: 'phone-agent',
-      name: 'تطبيق آخر',
+      name: 'وكيل الهاتف',
       category: 'أدوات',
       iconId: 'phone-agent',
+    };
+    const other: AppDefinition = {
+      repo: '-AW',
+      name: 'تطبيق آخر',
+      category: 'أدوات',
+      iconId: '-AW',
     };
     const otherRelease: ParsedRelease = {
       ...RELEASE,
       tagName: 'v1.0.0',
-      body: '- أضفنا وضع سباق جديد',
+      body: '- أضفنا وضع وكيل جديد',
     };
-    expect(rankAppSearch(sibaq, null, null, 'سباق')).toBe(0);
-    expect(rankAppSearch(other, null, otherRelease, 'سباق')).toBe(1);
+    expect(rankAppSearch(agent, null, null, 'وكيل')).toBe(0);
+    expect(rankAppSearch(other, null, otherRelease, 'وكيل')).toBe(1);
   });
 });
 
