@@ -523,6 +523,47 @@ const USER_THING_STEMS = new Set([
   'أفلام',
   'مشروع',
   'مشاريع',
+  // Cycle 17, 492 (RESEARCH-16 §5, follow-up of 484/486): 31 more
+  // user-thing stems a «ترحيل X» bullet could carry in the five
+  // remaining apps — market + crash-diagnoser + phone-agent + Vibe +
+  // AW Player. 69 → 100 stems. Deliberately NOT added: «عطل»/
+  // «أعطال» (a fault is not a user possession; crash-log migration
+  // is already rescued by «سجل») and «مرور»/«اتصال» as bare stems
+  // (item 493 — far too broad). Noted trade-off (accepted, same
+  // class as «صوت»/«مكتبة» in 484): «تقويم»/«نموذج»/«منتج» have
+  // nisba-adjective readings — in a «قمنا بترحيل…» bullet the
+  // possessive reading dominates.
+  'منتج',
+  'منتجات',
+  'طلب',
+  'طلبات',
+  'متجر',
+  'متاجر',
+  'دكان',
+  'دكاكين',
+  'عنوان',
+  'عناوين',
+  'سلة',
+  'تقرير',
+  'تقارير',
+  'مكالمة',
+  'مكالمات',
+  'منبه',
+  'منبهات',
+  'تقويم',
+  'تقاويم',
+  'اختصار',
+  'اختصارات',
+  'كود',
+  'أكواد',
+  'صفحة',
+  'صفحات',
+  'نموذج',
+  'نماذج',
+  'بودكاست',
+  'بودكاستات',
+  'قناة',
+  'قنوات',
 ]);
 
 function stemIsUserThing(token: string): boolean {
