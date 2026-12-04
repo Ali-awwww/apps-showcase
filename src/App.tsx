@@ -51,8 +51,15 @@ export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
 // '/app/Vibe-coding'). An unknown/retired slug is returned
 // lowercased, so renderPage() still shows the «التطبيق غير موجود»
 // card for it. Returns null when there is no slug ('/app/', '/app//').
+// Cycle 18, 534: the '/app/' PREFIX itself is folded
+// case-insensitively here, so '/APP/phone-agent' and
+// '/App/phone-agent' normalise exactly like '/app/phone-agent'.
+// (The slug casing was already fixed by 498 — this is the prefix
+// only.) The fold is for matching only: the returned route is always
+// the canonical lowercase-prefix form, so renderPage()'s
+// startsWith('/app/') check needs no change.
 function normaliseAppPath(path: string): string | null {
-  if (!path.startsWith('/app/')) {
+  if (path.slice(0, 5).toLowerCase() !== '/app/') {
     return null;
   }
   const segments = path
@@ -104,6 +111,16 @@ export function parseHashRoute(): string {
     const appRoute = normaliseAppPath(path);
     if (appRoute) {
       return appRoute;
+    }
+    // Cycle 18, 532: '#/app/' (empty slug, any prefix casing, any
+    // number of trailing slashes) means home — the same as the
+    // pathname branch, which returns '/' whenever normaliseAppPath
+    // is null. Before this fix the hash branch fell through to
+    // `return path`, so '#/app/' reached renderPage() as '/app/'
+    // and showed the «التطبيق غير موجود» card while '/app/' showed
+    // home. Any other hash path is still returned verbatim.
+    if (/^\/app\/+$/i.test(path)) {
+      return '/';
     }
     // Unchanged: any other hash path ('/tutorials', …) is returned
     // verbatim — renderPage() sends it home, as before.
