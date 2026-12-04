@@ -326,8 +326,10 @@ export function HomePage({
 
           {/* Cycle 8, (ح4) 333: sort control (F-Droid-style). Newest
               first is the default — the old hard-coded order. Name and
-              size sort the same filtered list; no «الأكثر تنزيلاً» yet
-              (needs the download counts (ح4) 335 starts collecting). */}
+              size sort the same filtered list; «الأكثر تنزيلاً» (cycle
+              9, (ح5) 400) sorts by the download counts (ح4) 335
+              collects — still noisy while counts are 2–20, see the
+              note in appSort.ts. */}
           <div className="flex items-center gap-2 shrink-0">
             <label
               htmlFor="home-sort"
@@ -360,12 +362,13 @@ export function HomePage({
             never moves: 66px while the banner wraps to two lines
             (viewport < 455px — banner text measures 362.5px, inner
             width is viewport − 92px) and 46px once it fits on one line.
-            Cost, stated honestly: the row stays as blank space after
-            loading when no search is active — the grid trades one jump
-            per visit for a fixed gap. While loading it holds the
-            banner; once loaded it holds the «N نتيجة» line (cycle 7,
-            backlog 261) whenever a search or a category filter is
-            active, so the reserved space is used, not just blank.
+            Cycle 10, backlog 459: the «N نتيجة» line (cycle 7,
+            backlog 261) now renders in EVERY loaded state — including
+            no search and category «الكل» — so the row is never blank
+            after loading. Before 459 it rendered only with a search
+            or a filter active, leaving 66px of pure blank (+ the
+            main's space-y-8) on a 360px phone. The min-height
+            reservation stays: the grid still never jumps.
             Cycle 8, (ح4) 330: the ERROR banner lives in this row too
             now (it used to render below it and shove the grid down
             whenever a fetch failed). It is a COMPACT single line —
@@ -415,7 +418,13 @@ export function HomePage({
                 <span>إعادة المحاولة</span>
               </button>
             </div>
-          ) : searchQuery.trim() || selectedCategory !== 'الكل' ? (
+          ) : (
+            // Cycle 10, backlog 459: the count line renders in EVERY
+            // loaded state — including no search and category «الكل» —
+            // so this row is never blank after loading (it was 66px of
+            // pure blank on a 360px phone, plus the main's space-y-8).
+            // The min-height reservation above stays: the grid still
+            // never jumps when the loading banner unmounts.
             <p
               role="status"
               aria-live="polite"
@@ -424,7 +433,7 @@ export function HomePage({
               {formatSearchResultCount(filteredApps.length)}
               {selectedCategory !== 'الكل' ? ` في تصنيف «${selectedCategory}»` : ''}
             </p>
-          ) : null}
+          )}
         </div>
       </section>
 
