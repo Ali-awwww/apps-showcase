@@ -459,6 +459,117 @@ describe('filterDevBlocks (cycle 9 — backlog 394/395/396/397, D2/D5/D6/D7/D8/N
 });
 
 describe('filterDevBlocks / parseBlocks (cycle 10 — O1/O2/O3/R1/R2/R3/R10/R11)', () => {
+  test('N1 (cycle 11 fix round): «قم» past forms are a marker ONLY next to ترحيل/migration — QA-11 F1/F2', () => {
+    // Fix round (QA-11 §1.4): the first build let «قم» past forms
+    // drop next to ANY token, which broke the filter both ways —
+    // «قمنا بـ» is narrative past (the standard Arabic changelog
+    // voice), not an imperative, and the «قم» stem missed the 3rd
+    // person «قام» paradigm. The marker test is split now.
+    // (1) The N1 target still drops: «قم» past + ترحيل.
+    expect(isDevFacingText('قمت بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('قمنا بترحيل قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('قمتم بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمتن بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمتما بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قموا بترحيل الملفات')).toBe(true);
+    // Diacritics and mixed Arabic/English still drop (no carve-out:
+    // «files» is not a user-thing noun).
+    expect(isDevFacingText('قُمتُ بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل files من هاتفك')).toBe(true);
+    // (2) The «قام» paradigm drops too (F2): 3rd-person past uses
+    // the «قام» stem, not «قم» + suffix.
+    expect(isDevFacingText('قام بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قامت بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قاموا بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قاما بترحيل الملفات')).toBe(true);
+    // (3) Bare imperative «قم» is still a general marker (cycle 9):
+    // «قم بترحيل الملفات» drops; the marker-alone rule is unchanged.
+    expect(isDevFacingText('قم بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قم بنقل الملفات')).toBe(false);
+    expect(isDevFacingText('قمت بحفظ نسختك')).toBe(false);
+    expect(isDevFacingText('قمنا بتحديث التطبيق')).toBe(false);
+    // (4) «قم» past + Supabase / «قاعدة البيانات» is narration and
+    // stays (F1): the Supabase feature-name protection (cycle 9) and
+    // the DB-narrative protection (cycle 10) are restored.
+    expect(
+      isDevFacingText('قمنا بإضافة أوضاع أونلاين عبر Supabase Realtime')
+    ).toBe(false);
+    expect(isDevFacingText('قمنا بتحسين المزامنة عبر Supabase')).toBe(false);
+    expect(isDevFacingText('قمنا بإزالة Supabase نهائياً')).toBe(false);
+    expect(isDevFacingText('قمت بإصلاح مشكلة في Supabase')).toBe(false);
+    expect(isDevFacingText('قمنا بتحديث قاعدة البيانات')).toBe(false);
+    expect(isDevFacingText('قمنا بإصلاح قاعدة البيانات')).toBe(false);
+    expect(isDevFacingText('قمنا بتحسين قاعدة البيانات')).toBe(false);
+    // «رحل» past forms are unchanged — a general marker, because
+    // «رحل» MEANS migration: «رحلت قاعدة البيانات» still drops.
+    expect(isDevFacingText('رحلت قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('رحلنا قاعدة البيانات')).toBe(true);
+    // The dual «-تا» is not in either group (shared gap).
+    expect(isDevFacingText('قمتا بترحيل الملفات')).toBe(false);
+    expect(isDevFacingText('رحلتا قاعدة البيانات')).toBe(false);
+  });
+
+  test('N1 fix round: the O3 user-count / user-thing carve-out runs before the marker test', () => {
+    // A user-count / user-thing migration NEVER drops, whatever the
+    // marker — the whole «قمنا بترحيل <user thing>» class, with and
+    // without numbers (QA-11 F1, §1.2a). The first build documented
+    // «قمنا بترحيل 22 صورة…» as a trade-off; the fix round removes
+    // the trade-off entirely.
+    expect(
+      isDevFacingText('قمنا بترحيل 22 صورة من هاتفك القديم')
+    ).toBe(false);
+    expect(isDevFacingText('قمت بترحيل 22 صورة')).toBe(false);
+    expect(isDevFacingText('قمنا بترحيل 5 صور')).toBe(false);
+    expect(isDevFacingText('قمنا بترحيل صورك القديمة')).toBe(false);
+    expect(isDevFacingText('قمنا بترحيل مكتبة الموسيقى')).toBe(false);
+    expect(isDevFacingText('قمنا بترحيل 22 صورة إلى هاتفك')).toBe(false);
+    // The same count without the marker still stays (O3).
+    expect(isDevFacingText('ترحيل 22 صورة من هاتفك القديم')).toBe(false);
+    // The boundary: a bare definite «الملفات» is NOT a user thing —
+    // «قمت بترحيل الملفات» still drops (the N1 target).
+    expect(isDevFacingText('قمت بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمنا بترحيل الملفات')).toBe(true);
+    // ...and a schema number is NOT a user count: «ترحيل 22←23»
+    // still drops via the migration-context branch.
+    expect(isDevFacingText('ترحيل قاعدة البيانات 22←23')).toBe(true);
+  });
+
+  test('N1 fix round 2: the possessive carve-out is a suffix rule, not a noun list (QA-11-FIXROUND D1) + Arabic-Indic digits (D2)', () => {
+    // Fix round 2 (QA-11-FIXROUND §6): class (b) was a closed
+    // 8-noun wordlist, so any other user-content noun with a
+    // 2nd-person possessive dropped — all five cases below STAYED in
+    // cycle 10 (open regressions). The rule is the suffix now.
+    expect(isDevFacingText('قمت بترحيل بياناتك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل إعداداتك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل جهات اتصالك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل رسائلك')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل سجلاتك')).toBe(false);
+    // The rule is general, not a list: other nouns and the plural
+    // suffix, and two words before the possessive.
+    expect(isDevFacingText('قمت بترحيل مكتبتكم')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل سجلاتكم')).toBe(false);
+    expect(isDevFacingText('قمت بترحيل بيانات جهات اتصالك')).toBe(false);
+    // D2: Arabic-Indic digits count as a number in the carve-out.
+    expect(isDevFacingText('قمت بترحيل ٢٢ صورة')).toBe(false);
+    expect(isDevFacingText('قمنا بترحيل ٢٢ ملفاً')).toBe(false);
+    expect(isDevFacingText('ترحيل ٢٢ صورة')).toBe(false);
+    // Counter-cases that still drop: bare definite «الملفات» (the
+    // N1 target), the DB phrase, and schema ranges in either digit
+    // system.
+    expect(isDevFacingText('قمت بترحيل الملفات')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('ترحيل ٢٢←٢٣')).toBe(true);
+    expect(isDevFacingText('ترحيل ٢٢ إلى الإصدار الجديد')).toBe(true);
+    // The possessive must be the migrated thing, not a later
+    // prepositional phrase: a destination/source possessive does
+    // NOT rescue the N1 target or a mixed-language bullet.
+    expect(isDevFacingText('قمت بترحيل الملفات إلى هاتفك')).toBe(true);
+    expect(isDevFacingText('قمت بترحيل files من هاتفك')).toBe(true);
+    // ...and a noun phrase with no possessive at all still drops.
+    expect(isDevFacingText('قمت بترحيل ملفات التطبيق')).toBe(true);
+  });
+
   test('O1: suffixed past «رحّلت» forms drop — the marker-alone rule still keeps «قم بنقل الملفات»', () => {
     expect(isDevFacingText('رحّلت قاعدة البيانات إلى الخادم الجديد')).toBe(true);
     expect(isDevFacingText('رحّلتُ قاعدة البيانات إلى الخادم الجديد')).toBe(true);
