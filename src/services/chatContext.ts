@@ -84,6 +84,12 @@ export function buildAppsContextPayload(
 // input with «بلغت حد 20 سؤالاً اليوم — عُد غداً». A malformed body
 // parses to «no reply» (the caller's generic error), never to a
 // fake rate-limit.
+//
+// Cycle 10, item 451: the daily allowance itself — 20 questions/day
+// (must match DAILY_QUESTIONS_PER_VISITOR in functions/api/chat.ts;
+// the server also reports it as `dailyLimit` on GET /api/chat).
+// The chatbot shows «متبقٍّ X من 20 سؤالاً اليوم» from `remaining`.
+export const DAILY_QUESTION_LIMIT = 20;
 export interface ChatApiResponse {
   reply: string | null;
   error: string | null;
