@@ -136,8 +136,20 @@ function normaliseAppPath(path: string): string | null {
 // mixed case all mean '/new'. The segments.length === 1 guard is
 // untouched, so '/NEW/extra' still is not a /new route (home, like
 // '/new/extra').
+// Cycle 21, 542: the path is decoded ONCE and leading slashes are
+// collapsed before the segment check, mirroring the NB2 collapse in
+// normaliseAppPath — '#/%2Fnew' (decoded '//new') means '/new' like
+// its literal twin '#//new', instead of landing home. The decode is
+// safe here: this function returns only the literal '/new' or null,
+// never user data, so there is no raw-return / double-decode surface
+// (unlike normaliseAppPath). '#/%252Fnew' stays home (one decode
+// leaves the literal '%2Fnew'), and '#/%2Fnew/extra' stays home
+// (two segments after the collapse).
 function normaliseNewPath(path: string): string | null {
-  const segments = path.split('/').filter((s) => s.length > 0);
+  const segments = decodePath(path)
+    .replace(/^\/+/, '/')
+    .split('/')
+    .filter((s) => s.length > 0);
   if (segments.length === 1) {
     const first = segments[0].toLowerCase();
     if (first === 'new' || first === 'whats-new') {
@@ -162,7 +174,10 @@ export function parseHashRoute(): string {
     // (A pathname can never contain '?' or '#', so the pathname
     // branch below needs no equivalent strip.)
     const cutAt = path.search(/[?#]/);
-    const cleanPath = cutAt === -1 ? path : path.slice(0, cutAt) || '/';
+    // Cycle 21, N2: the old `|| '/'` fallback is dropped — path[0]
+    // is always '/' (the hash branch forces a leading slash), so
+    // cutAt can never be 0 and the fallback could never fire.
+    const cleanPath = cutAt === -1 ? path : path.slice(0, cutAt);
     // Cycle 17, 497: the hash branch is normalised the same way as
     // the pathname branch (496 covered pathnames only, and the hash
     // is the app's CANONICAL route form). '#/app/phone-agent/',
