@@ -22,7 +22,6 @@ export const APPS: Array<{
   webUrl?: string;
   androidScheme?: string;
 }> = [
-  { repo: 'muslim-assistant', name: 'مساعد المسلم', category: 'إسلامي' },
   {
     repo: 'phone-agent',
     name: 'وكيل الهاتف',
@@ -37,26 +36,12 @@ export const APPS: Array<{
   },
   { repo: '-Vibe-coding', name: 'فيب كودينغ', category: 'تطوير' },
   { repo: '-AW', name: 'AW', category: 'أدوات' },
-  { repo: 'adhan-reminder', name: 'مذكر الأذان', category: 'إسلامي' },
-  {
-    repo: 'sadiq-al-muslim',
-    name: 'صديق المسلم',
-    category: 'إسلامي',
-    androidScheme: 'sadiqalmuslim',
-  },
-  {
-    repo: 'sibaq-al-maalumat',
-    name: 'سباق المعلومات',
-    category: 'إسلامي',
-    webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
-    androidScheme: 'sibaqalmaalumat',
-  },
   // Present in the live deployed /api/latest but missing from this checkout —
   // restored here so a rebuild from this tree cannot silently drop it.
   { repo: 'crash-diagnoser', name: 'مشخّص الكراش', category: 'أدوات' },
 ];
 
-// The nine repos, as a set — the single source of truth for which repos
+// The five repos, as a set — the single source of truth for which repos
 // the assistant may talk about (cycle 7, backlog 262). The Functions
 // endpoint (functions/api/chat.ts) and the local dev server (server.ts)
 // both import this instead of carrying their own copies (server.ts used
@@ -86,7 +71,9 @@ export interface LatestReleaseItem {
   // them to null below). Enables a «الأكثر تنزيلاً» sort later.
   apkDownloadCount: number | null;
   // Differential-update file (xdelta), when the release attaches one
-  // (e.g. qabas-1.3.9+324-from-1.3.8+323.delta for مساعد المسلم).
+  // (e.g. <new-tag>-from-<old-tag>.delta — the shape of a delta
+  // filename; no remaining app has shipped one yet, so no live
+  // example exists to cite here).
   // Null when the release has no `.delta` asset — callers must treat
   // the absence as "no delta file", never as a broken link. Old KV
   // cache entries (key v1) predate these fields and arrive without
@@ -123,7 +110,7 @@ export interface LatestSnapshot {
   partialFailure: boolean; // true if at least one repo could not be fetched
 }
 
-const LATEST_CACHE_KEY = 'latest:releases:v1';
+const LATEST_CACHE_KEY = 'latest:releases:v2';
 const LATEST_CACHE_TTL_SECONDS = 5 * 60;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
