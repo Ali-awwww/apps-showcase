@@ -591,6 +591,38 @@ async function generateChatReplyRest(
   return replyText;
 }
 
+// GET /api/chat — quota status only (cycle 10, item 451): how many of
+// the visitor's 20 daily questions are left, WITHOUT consuming one.
+// The chatbot reads it when the window opens so the counter shows the
+// correct number before the first question; after each reply the POST
+// response carries the updated `remaining` instead. Fail-closed like
+// POST: if the quota cannot be checked (KV unreachable) the status is
+// unavailable (503) rather than a guessed number — the client then
+// hides the counter instead of showing a wrong one.
+export async function onRequestGet(context: any): Promise<Response> {
+  const quota = await checkDailyQuestionQuota(
+    context?.env?.VISITS_KV,
+    context?.request
+  );
+  if (quota.unavailable) {
+    return jsonResponse(
+      { error: 'تعذّر التحقق من رصيد الأسئلة حالياً.' },
+      503
+    );
+  }
+  return jsonResponse(
+    {
+      remaining: Math.max(
+        0,
+        DAILY_QUESTIONS_PER_VISITOR - quota.used
+      ),
+      dailyLimit: DAILY_QUESTIONS_PER_VISITOR,
+      rateLimited: !quota.allowed,
+    },
+    200
+  );
+}
+
 export async function onRequestPost(context: any): Promise<Response> {
   const apiKey =
     typeof context?.env?.GEMINI_API_KEY === 'string'
@@ -891,7 +923,23 @@ export async function onRequestPost(context: any): Promise<Response> {
               { role: 'assistant' as const, text: reply },
             ]);
           }
-          return jsonResponse({ reply, model }, 200);
+          // Cycle 10, item 451: every successful reply reports the
+          // remaining allowance AFTER this question consumed one
+          // (quota.used was counted before it), so the chat window
+          // can show «متبقٍّ X من 20 سؤالاً اليوم» and keep it
+          // current without another round-trip. The rate-limit reply
+          // above reports it too (0 there).
+          return jsonResponse(
+            {
+              reply,
+              model,
+              remaining: Math.max(
+                0,
+                DAILY_QUESTIONS_PER_VISITOR - quota.used - 1
+              ),
+            },
+            200
+          );
         } catch (err) {
           lastError = err;
           const { status, message } = extractErrorDetails(err);
