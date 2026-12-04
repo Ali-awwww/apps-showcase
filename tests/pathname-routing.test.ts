@@ -316,11 +316,95 @@ describe('498 — end-to-end routing: URL → parseHashRoute → renderPage matc
     expectPage('#/app/not-a-real-app', '/', '/app/not-a-real-app', 'not-found-card');
   });
 
+  test('532 + 534 end-to-end (cycle 18): empty slug → home; capitalised prefix → the detail page', () => {
+    // 532: the empty slug lands on HOME on both branches now (the
+    // hash branch used to show the not-found card).
+    expectPage('#/app/', '/', '/', 'page:home');
+    expectPage('#/APP/', '/', '/', 'page:home');
+    expectPage('', '/app/', '/', 'page:home');
+    // 534: the capitalised PREFIX reaches the detail page on both
+    // branches, with the canonical clean slug.
+    expectPage('#/APP/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/App/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('', '/APP/phone-agent', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('', '/App/phone-agent', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/APP/AW', '/', '/app/AW', 'detail:-AW');
+    expectPage('', '/APP/AW', '/app/AW', 'detail:-AW');
+    // …while an unknown slug under a capitalised prefix still gets
+    // the not-found card, not home.
+    expectPage('#/APP/muslim-assistant', '/', '/app/muslim-assistant', 'not-found-card');
+    expectPage('', '/APP/muslim-assistant', '/app/muslim-assistant', 'not-found-card');
+  });
+
   test('renderPage() itself uses the case-insensitive matcher (source pin)', () => {
     const appSource = readFileSync(
       new URL('../src/App.tsx', import.meta.url),
       'utf8'
     );
     expect(appSource.includes('const matchedApp = findAppBySlug(decodedRepo);')).toBe(true);
+  });
+});
+
+describe('532 + 534 — cycle 18: empty slug and prefix casing (parseHashRoute)', () => {
+  // 532 (coordinator decision: the pathname behaviour wins — /app/
+  // is the app-list root, empty slug means "no app selected", so the
+  // hash branch returns home like the pathname branch does). 534:
+  // the /app/ PREFIX is folded case-insensitively when parsing, in
+  // BOTH branches — the slug casing was already fixed by 498, this
+  // is the prefix only.
+  test('532: hash #/app/ (empty slug) → home, like pathname /app/', () => {
+    setLocation('#/app/', '/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/app//', '/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/APP/', '/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/App/', '/');
+    expect(parseHashRoute()).toBe('/');
+    // The pathname side was already pinned (489, line 51-52) and
+    // must stay home too.
+    setLocation('', '/app/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('', '/APP/');
+    expect(parseHashRoute()).toBe('/');
+  });
+
+  test('534: all-caps / mixed-case /app/ prefix routes like /app/ (hash branch)', () => {
+    setLocation('#/APP/phone-agent', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/App/phone-agent', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/APP/AW', '/');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('#/aPp/Vibe-coding', '/');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+    setLocation('#/APP/phone-agent/', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/APP//phone-agent/extra', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('534: all-caps / mixed-case /app/ prefix routes like /app/ (pathname branch)', () => {
+    setLocation('', '/APP/phone-agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('', '/App/phone-agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('', '/APP/AW');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('', '/aPp/Vibe-coding');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+    setLocation('', '/APP/phone-agent/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('', '/APP//phone-agent/extra');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('534: unknown/retired slug with a capitalised prefix still reaches the not-found route, not home', () => {
+    setLocation('#/APP/muslim-assistant', '/');
+    expect(parseHashRoute()).toBe('/app/muslim-assistant');
+    setLocation('', '/APP/muslim-assistant');
+    expect(parseHashRoute()).toBe('/app/muslim-assistant');
+    setLocation('', '/App/not-a-real-app');
+    expect(parseHashRoute()).toBe('/app/not-a-real-app');
   });
 });
