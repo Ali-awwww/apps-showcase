@@ -7,6 +7,7 @@ import {
   filterDevBlocks,
   isDevFacingText,
   parseBlocks,
+  stripMachinePreamble,
   stripTashkeel,
   truncateCompactBlocks,
   type NoteBlock,
@@ -454,5 +455,309 @@ describe('filterDevBlocks (cycle 9 — backlog 394/395/396/397, D2/D5/D6/D7/D8/N
         items: ['ميزة أولى', 'نقطة فرعية', 'ميزة ثانية'],
       },
     ]);
+  });
+});
+
+describe('filterDevBlocks / parseBlocks (cycle 10 — O1/O2/O3/R1/R2/R3/R10/R11)', () => {
+  test('O1: suffixed past «رحّلت» forms drop — the marker-alone rule still keeps «قم بنقل الملفات»', () => {
+    expect(isDevFacingText('رحّلت قاعدة البيانات إلى الخادم الجديد')).toBe(true);
+    expect(isDevFacingText('رحّلتُ قاعدة البيانات إلى الخادم الجديد')).toBe(true);
+    expect(isDevFacingText('رحّلنا قاعدة البيانات إلى الخادم الجديد')).toBe(true);
+    expect(isDevFacingText('رحّلوا قاعدة البيانات إلى الخادم الجديد')).toBe(true);
+    expect(isDevFacingText('رحلتم قاعدة البيانات إلى الخادم الجديد')).toBe(true);
+    // …but a bare short verb with NO dev token still keeps the text:
+    // «قم بنقل الملفات» has the marker «قم» and nothing else.
+    expect(isDevFacingText('قم بنقل الملفات')).toBe(false);
+    expect(isDevFacingText('رحّل ملفاتك إلى الهاتف الجديد')).toBe(false);
+    // And the lookarounds still block «المرحلة» / «مرحّل» / «رحلتنا».
+    expect(isDevFacingText('المرحلة الجديدة من التطبيق')).toBe(false);
+    expect(isDevFacingText('رحلتنا إلى مكة المكرمة')).toBe(false);
+  });
+
+  test('O3: «ترحيل <عدد>» drops only as a schema range now', () => {
+    // Schema ranges still drop (live Vibe v1.0.12 cases + variants).
+    expect(isDevFacingText('ترحيل 22←23 قبل النشر')).toBe(true);
+    expect(isDevFacingText('اختبارات جديدة لترحيل 22←23')).toBe(true);
+    expect(isDevFacingText('ترحيل 23 إلى 24 قبل النشر')).toBe(true);
+    expect(isDevFacingText('ترحيل 22 → 23 قبل النشر')).toBe(true);
+    expect(isDevFacingText('ترحيل 22 -> 23 قبل النشر')).toBe(true);
+    expect(isDevFacingText('ترحيل 22 إلى الإصدار الجديد')).toBe(true);
+    // …but an ordinary user count stays (the O3 false positive).
+    expect(isDevFacingText('ترحيل 22 صورة من هاتفك القديم')).toBe(false);
+    expect(isDevFacingText('ترحيل 5 صور')).toBe(false);
+    expect(isDevFacingText('ترحيل 22 صورة إلى هاتفك')).toBe(false);
+  });
+
+  test('O2/R4: English migration verbs drop, the database token exists', () => {
+    expect(isDevFacingText('Run the migration before release')).toBe(true);
+    expect(isDevFacingText('Apply the migration before release')).toBe(true);
+    expect(isDevFacingText('Deploy the migration before release')).toBe(true);
+    expect(isDevFacingText('Execute the migration before release')).toBe(true);
+    expect(isDevFacingText('Deploy the database migration')).toBe(true);
+    // A bare English token still does not drop on its own.
+    expect(isDevFacingText('our database is fast')).toBe(false);
+    // Documented limit: «update» is NOT a marker verb (it would also
+    // match user text such as «the migration update is ready»), so
+    // «Update the database schema before release» still leaks — zero
+    // live occurrences (see BUILD-10).
+    expect(isDevFacingText('Update the database schema before release')).toBe(
+      false
+    );
+  });
+
+  test('R1/R2: «مشغل» / «تنفذ» / «منفذ» no longer drop user text', () => {
+    expect(isDevFacingText('مشغل الموسيقى عبر Supabase')).toBe(false);
+    expect(isDevFacingText('تنفذ الخطة عبر Supabase')).toBe(false);
+    expect(isDevFacingText('ستنفذ الخطة عبر Supabase')).toBe(false);
+    expect(isDevFacingText('منفذ الشحن عبر Supabase')).toBe(false);
+    // …while real instructions still drop — including a «و»-prefixed
+    // true verb, which the exception scrub deliberately does not touch.
+    expect(isDevFacingText('نفّذ ترحيلات قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('طبّقها على قاعدة البيانات')).toBe(true);
+    expect(isDevFacingText('شغّل الترحيل قبل النشر')).toBe(true);
+    expect(isDevFacingText('ونفّذ ترحيل قاعدة البيانات')).toBe(true);
+  });
+
+  test('R3: a thanks heading keeps its section; bare boundaries bite too', () => {
+    const withHeading = (heading: string): NoteBlock[] => [
+      { kind: 'heading', text: heading },
+      { kind: 'paragraph', text: 'شكراً لكم على الدعم.' },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'بعد الشكر.' },
+    ];
+    const keptSection = (heading: string): NoteBlock[] => [
+      { kind: 'heading', text: heading },
+      { kind: 'paragraph', text: 'شكراً لكم على الدعم.' },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'بعد الشكر.' },
+    ];
+    // «للمطورين» IS a whole word here, so boundaries alone do not
+    // save it — the thanks carve-out is what keeps the section.
+    expect(filterDevBlocks(withHeading('شكراً للمطورين'))).toEqual(
+      keptSection('شكراً للمطورين')
+    );
+    expect(filterDevBlocks(withHeading('شكراً للمطورين على الدعم'))).toEqual(
+      keptSection('شكراً للمطورين على الدعم')
+    );
+    expect(filterDevBlocks(withHeading('Thanks to the developers'))).toEqual(
+      keptSection('Thanks to the developers')
+    );
+    // Boundary effect on the first alternative: «للمطورون» is no
+    // longer a dev heading (letter after «للمطور»), while the
+    // standalone «المطورون» still opens a dev section.
+    expect(filterDevBlocks(withHeading('للمطورون'))).toEqual(
+      keptSection('للمطورون')
+    );
+    expect(
+      filterDevBlocks(withHeading('ملاحظات المطورون'))
+    ).toEqual([
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'بعد الشكر.' },
+    ]);
+  });
+
+  test('R10: a ##### / ###### line after a bullet is a heading, not a join', () => {
+    expect(parseBlocks('- ميزة\n  ##### عنوان')).toEqual([
+      { kind: 'list', items: ['ميزة'] },
+      { kind: 'heading', text: 'عنوان' },
+    ]);
+    expect(parseBlocks('- ميزة\n  ###### عنوان')).toEqual([
+      { kind: 'list', items: ['ميزة'] },
+      { kind: 'heading', text: 'عنوان' },
+    ]);
+    expect(parseBlocks('##### عنوان')).toEqual([
+      { kind: 'heading', text: 'عنوان' },
+    ]);
+    expect(parseBlocks('###### عنوان')).toEqual([
+      { kind: 'heading', text: 'عنوان' },
+    ]);
+  });
+
+  test('R11: a dev-worded heading drops alone — its section is filtered bullet by bullet', () => {
+    const blocks: NoteBlock[] = [
+      { kind: 'heading', text: 'ترحيل قاعدة البيانات' },
+      { kind: 'paragraph', text: 'أصلحنا الخطأ في الشاشة الرئيسية.' },
+      { kind: 'list', items: ['نفّذ الترحيل قبل النشر', 'ميزة جديدة'] },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ];
+    // The heading itself is dev-facing text, so it goes — but the
+    // user paragraph and the user bullet under it survive; only the
+    // dev bullet drops.
+    expect(filterDevBlocks(blocks)).toEqual([
+      { kind: 'paragraph', text: 'أصلحنا الخطأ في الشاشة الرئيسية.' },
+      { kind: 'list', items: ['ميزة جديدة'] },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ]);
+    // Control: a real dev heading (DEV_HEADING_PATTERN) still drops
+    // its whole section, user paragraph included.
+    expect(
+      filterDevBlocks([
+        { kind: 'heading', text: 'ملاحظات المطوّر' },
+        { kind: 'paragraph', text: 'أصلحنا الخطأ في الشاشة الرئيسية.' },
+        { kind: 'heading', text: 'ملاحظات' },
+        { kind: 'paragraph', text: 'شكراً لكم.' },
+      ])
+    ).toEqual([
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ]);
+  });
+});
+
+describe('cycle 10 — 452 (machine preamble) / 453 (internal headings) / 455 (orphan headings)', () => {
+  // MA v1.4.1+326 preamble, reconstructed from the live body
+  // (RESEARCH-10 §أ-2/1): label + raw commit line + build line +
+  // APK-details label + 4 build bullets + xdelta line + literal ---,
+  // then the real changelog.
+  const MA_PREAMBLE_BODY = [
+    '📝 رسالة commit التي بُني منها هذا التحديث:',
+    '`v1.4.1: delete app/src/test/java/com/qabas/app/VibeCostTrackerTest.kt [skip ci]`',
+    '🚀 Automated build from commit 4f2aebc...',
+    '📦 APK Details:',
+    '- Build Number: 326',
+    '- Built at: 2026-12-04 08:33 UTC',
+    '- Branch: main',
+    '- Workflow Run: 123456',
+    '👇 xdelta updates are generated from this release.',
+    '---',
+    '⚡ تحديث فائق السرعة عبر xdelta3 يوفّر البيانات.',
+    '- ملف Patch صغير للتنزيل',
+    '- توفير 67% من البيانات',
+    '- توافق تلقائي مع الإصدارات السابقة',
+  ].join('\n');
+
+  test('452: the machine preamble is stripped before filtering/truncation', () => {
+    const blocks = parseBlocks(MA_PREAMBLE_BODY);
+    const stripped = stripMachinePreamble(blocks);
+    const text = JSON.stringify(stripped);
+    expect(text).not.toContain('رسالة commit');
+    expect(text).not.toContain('VibeCostTrackerTest');
+    expect(text).not.toContain('Automated build');
+    expect(text).not.toContain('APK Details');
+    expect(text).not.toContain('Build Number');
+    expect(text).not.toContain('xdelta updates are generated');
+    expect(text).not.toContain('---');
+    // The user-facing xdelta section and the real changelog survive.
+    expect(text).toContain('تحديث فائق السرعة عبر xdelta3');
+    expect(text).toContain('توفير 67% من البيانات');
+    // Through the real pipeline (filter → truncate, compact mode):
+    // the 3-bullet budget is spent on USER bullets, not build data.
+    const filtered = filterDevBlocks(blocks);
+    const { visible, totalBullets, hiddenBullets } =
+      truncateCompactBlocks(filtered);
+    expect(totalBullets).toBe(3);
+    expect(hiddenBullets).toBe(0);
+    expect(visible).toEqual([
+      {
+        kind: 'paragraph',
+        text: '⚡ تحديث فائق السرعة عبر xdelta3 يوفّر البيانات.',
+      },
+      {
+        kind: 'list',
+        items: [
+          'ملف Patch صغير للتنزيل',
+          'توفير 67% من البيانات',
+          'توافق تلقائي مع الإصدارات السابقة',
+        ],
+      },
+    ]);
+  });
+
+  test('452: a lone «---» paragraph drops anywhere; user dashes do not', () => {
+    expect(
+      stripMachinePreamble([
+        { kind: 'paragraph', text: 'نص للمستخدم' },
+        { kind: 'paragraph', text: '---' },
+        { kind: 'paragraph', text: 'نص آخر' },
+      ])
+    ).toEqual([
+      { kind: 'paragraph', text: 'نص للمستخدم' },
+      { kind: 'paragraph', text: 'نص آخر' },
+    ]);
+    // A dash inside real text is not a rule line.
+    expect(
+      stripMachinePreamble([
+        { kind: 'paragraph', text: 'خيار جديد — الوضع الليلي' },
+      ])
+    ).toEqual([{ kind: 'paragraph', text: 'خيار جديد — الوضع الليلي' }]);
+  });
+
+  test('453: «إصلاحات داخلية» and exact «اختبارات» headings open dev sections', () => {
+    const withHeading = (heading: string): NoteBlock[] => [
+      { kind: 'heading', text: heading },
+      { kind: 'paragraph', text: 'مرساة مقطع tombstone، signal 11 (SIGSEGV).' },
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ];
+    const after = [
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'شكراً لكم.' },
+    ];
+    expect(
+      filterDevBlocks(withHeading('إصلاحات داخلية (لا تغيير ظاهري مباشر)'))
+    ).toEqual(after);
+    expect(filterDevBlocks(withHeading('إصلاحات داخلية'))).toEqual(after);
+    expect(filterDevBlocks(withHeading('اختبارات'))).toEqual(after);
+    // …but plain «إصلاحات» is MIXED (user fixes live under it) and
+    // «اختبارات جديدة» is not the exact heading — both stay.
+    const mixed = withHeading('إصلاحات');
+    expect(JSON.stringify(filterDevBlocks(mixed))).toContain(
+      'مرساة مقطع tombstone'
+    );
+    expect(
+      JSON.stringify(filterDevBlocks(withHeading('اختبارات جديدة')))
+    ).toContain('مرساة مقطع tombstone');
+    // «ملاحظات» stays user-facing.
+    expect(
+      JSON.stringify(filterDevBlocks(withHeading('ملاحظات')))
+    ).toContain('مرساة مقطع tombstone');
+  });
+
+  test('455: a heading whose section shows zero bullets drops in compact mode', () => {
+    const blocks: NoteBlock[] = [
+      { kind: 'heading', text: 'قسم أول' },
+      {
+        kind: 'list',
+        items: ['أ', 'ب', 'ج', 'د', 'هـ'],
+      },
+      { kind: 'heading', text: 'جديد في v1.0.8' },
+      { kind: 'list', items: ['و', 'ز'] },
+    ];
+    const { visible, totalBullets, hiddenBullets } = truncateCompactBlocks(
+      blocks,
+      3
+    );
+    expect(totalBullets).toBe(7);
+    expect(hiddenBullets).toBe(4);
+    expect(visible).toEqual([
+      { kind: 'heading', text: 'قسم أول' },
+      { kind: 'list', items: ['أ', 'ب', 'ج'] },
+    ]);
+    // A heading above a visible paragraph stays; a trailing heading
+    // with nothing after it goes.
+    expect(
+      truncateCompactBlocks(
+        [
+          { kind: 'heading', text: 'ملاحظات' },
+          { kind: 'paragraph', text: 'نص يراه المستخدم.' },
+          { kind: 'list', items: ['أ', 'ب', 'ج', 'د'] },
+        ],
+        0
+      ).visible
+    ).toEqual([
+      { kind: 'heading', text: 'ملاحظات' },
+      { kind: 'paragraph', text: 'نص يراه المستخدم.' },
+    ]);
+    expect(
+      truncateCompactBlocks(
+        [
+          { kind: 'list', items: ['أ', 'ب', 'ج'] },
+          { kind: 'heading', text: 'النهاية' },
+        ],
+        3
+      ).visible
+    ).toEqual([{ kind: 'list', items: ['أ', 'ب', 'ج'] }]);
   });
 });
