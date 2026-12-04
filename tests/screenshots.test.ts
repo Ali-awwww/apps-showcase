@@ -1,6 +1,6 @@
 // Cycle 11 — screenshots (backlog 257 + 405).
 // 257 was already built in cycle 6 (the section renders only when an
-// app defines screenshots); these tests PIN that behaviour — all 9
+// app defines screenshots); these tests PIN that behaviour — all 5
 // apps define zero screenshots, so the section must stay hidden for
 // every one of them — and prove the 405 ordering/caption mechanism
 // with fixtures, since no real image exists yet (content still waits
@@ -40,8 +40,8 @@ const FIXTURE: AppScreenshot[] = [
 ];
 
 describe('257: the screenshots section stays hidden with zero screenshots', () => {
-  test('all 9 catalog apps define no screenshots, and no screenshots directory exists', () => {
-    expect(APPS_CATALOG.length).toBe(9);
+  test('all 5 catalog apps define no screenshots, and no screenshots directory exists', () => {
+    expect(APPS_CATALOG.length).toBe(5);
     for (const app of APPS_CATALOG) {
       expect(app.screenshots ?? []).toEqual([]);
     }
