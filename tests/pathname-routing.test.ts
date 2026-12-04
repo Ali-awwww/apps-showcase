@@ -408,3 +408,115 @@ describe('532 + 534 — cycle 18: empty slug and prefix casing (parseHashRoute)'
     expect(parseHashRoute()).toBe('/app/not-a-real-app');
   });
 });
+
+describe('cycle 19 — O2 /new/ prefix casing + O3 encoded slash in a slug', () => {
+  // O2 (QA-18 O2, excluded by SPEC-18 §5): the /new/ PREFIX is
+  // folded case-insensitively, like the /app/ prefix was in cycle 18
+  // (534). O3 (QA-18 O3, pre-existing at cycle-18 HEAD): an encoded
+  // slash in a slug is a slash — SPEC-19 §3 decides it is a defect
+  // and fixes it by decoding the path once inside normaliseAppPath.
+  // Page decisions use the same resolvePage composition as the 498
+  // describe (REAL parseHashRoute + REAL findAppBySlug, the same
+  // composition the app performs).
+  function resolvePage(route: string): string {
+    if (route === '/new') return 'page:/new';
+    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
+      return 'page:home';
+    }
+    if (route.startsWith('/app/')) {
+      const encodedRepo = route.slice('/app/'.length);
+      let decodedRepo = encodedRepo;
+      try {
+        decodedRepo = decodeURIComponent(encodedRepo);
+      } catch {
+        decodedRepo = encodedRepo;
+      }
+      const matched = findAppBySlug(decodedRepo);
+      return matched ? `detail:${matched.repo}` : 'not-found-card';
+    }
+    return 'page:home';
+  }
+
+  function expectPage(
+    hash: string,
+    pathname: string,
+    route: string,
+    page: string
+  ): void {
+    setLocation(hash, pathname);
+    const gotRoute = parseHashRoute();
+    expect(gotRoute).toBe(route);
+    expect(resolvePage(gotRoute)).toBe(page);
+  }
+
+  test('O2: /NEW/ (any casing) lands on the What\'s New page, hash + pathname', () => {
+    expectPage('#/NEW', '/', '/new', 'page:/new');
+    expectPage('#/NEW/', '/', '/new', 'page:/new');
+    expectPage('#/New', '/', '/new', 'page:/new');
+    expectPage('#/nEw', '/', '/new', 'page:/new');
+    expectPage('#/WHATS-NEW', '/', '/new', 'page:/new');
+    expectPage('#/Whats-New/', '/', '/new', 'page:/new');
+    expectPage('', '/NEW', '/new', 'page:/new');
+    expectPage('', '/NEW/', '/new', 'page:/new');
+    expectPage('', '/WHATS-NEW', '/new', 'page:/new');
+    expectPage('', '/Whats-New/', '/new', 'page:/new');
+  });
+
+  test('O2: extra segment after a capitalised /new/ still → home, like /new/extra', () => {
+    // Pinned in 497: '#/new/extra' → home. The capitalised form
+    // must behave identically — the segments.length === 1 guard is
+    // untouched, only the case fold is new.
+    expectPage('#/NEW/extra', '/', '/NEW/extra', 'page:home');
+    expectPage('', '/NEW/extra', '/', 'page:home');
+    expectPage('#/NEW/phone-agent', '/', '/NEW/phone-agent', 'page:home');
+  });
+
+  test('O2: lowercase /new/ behaviour is unchanged', () => {
+    expectPage('#/new', '/', '/new', 'page:/new');
+    expectPage('#/new/', '/', '/new', 'page:/new');
+    expectPage('#/whats-new/', '/', '/new', 'page:/new');
+    expectPage('', '/new/', '/new', 'page:/new');
+    expectPage('#/new/extra', '/', '/new/extra', 'page:home');
+  });
+
+  test('O3: encoded slash in a slug is a slash — the detail page, not not-found', () => {
+    // The QA-18 O3 case: '#/app/phone-agent%2Fextra' used to show
+    // the not-found card. Decoded it is /app/phone-agent/extra,
+    // which by the 496/497 extra-segment rule lands on detail.
+    expectPage('#/app/phone-agent%2Fextra', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/phone-agent%2fextra', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('', '/app/phone-agent%2Fextra', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/%2Fphone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/phone-agent%2Fmuslim-assistant', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/phone-agent%2F', '/', '/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('O3: %2D canonicalises at parse time now; single decode only', () => {
+    // '#/app/phone%2Dagent' already reached the detail page via
+    // renderPage's decode; the route string is now canonical too.
+    expectPage('#/app/phone%2Dagent', '/', '/app/phone-agent', 'detail:phone-agent');
+    // Double-encoded: one decode leaves the literal '%2D', which
+    // matches nothing — the QA-18 break-it pin is preserved. (The
+    // route string carries the RAW '%252d': an unmatched slug is
+    // returned raw, and renderPage's single decode turns it into
+    // '%2D' — never into 'phone-agent'.)
+    expectPage('#/app/phone%252Dagent', '/', '/app/phone%252dagent', 'not-found-card');
+  });
+
+  test('O3: %20, malformed escapes and unknown encoded slugs stay not-found', () => {
+    // Same raw-return rule: the route string carries the raw '%20';
+    // renderPage decodes it once to a trailing space, which matches
+    // nothing.
+    expectPage('#/app/phone-agent%20', '/', '/app/phone-agent%20', 'not-found-card');
+    expectPage('#/app/phone-agent%2', '/', '/app/phone-agent%2', 'not-found-card');
+    expectPage('#/app/%', '/', '/app/%', 'not-found-card');
+    expectPage('#/app/muslim%2Dassistant', '/', '/app/muslim%2dassistant', 'not-found-card');
+  });
+
+  test('O3: an encoded slash as the whole slug is the empty slug → home', () => {
+    // Decoded, '#/app/%2F' is '/app/' — the 532 empty-slug rule
+    // (home) applies, on both branches.
+    expectPage('#/app/%2F', '/', '/', 'page:home');
+    expectPage('', '/app/%2F', '/', 'page:home');
+  });
+});
