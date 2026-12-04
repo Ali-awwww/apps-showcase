@@ -60,6 +60,9 @@ export function AppDetailPage({
         // repo's exact total release count when known (null otherwise).
         page: number;
         totalReleases: number | null;
+        // Cycle 10, 454: the latest tag was in a fetched page, so the
+        // server total counts one release this list excludes.
+        excludedCurrentTag: boolean;
         loadingMore: boolean;
         moreFailed: boolean;
       }
@@ -179,6 +182,7 @@ export function AppDetailPage({
                 limit: result.limit,
                 page: result.page,
                 totalReleases: result.totalReleases,
+                excludedCurrentTag: result.excludedCurrentTag,
                 loadingMore: false,
                 moreFailed: false,
               }
@@ -229,12 +233,27 @@ export function AppDetailPage({
           limit: result.limit,
           page: result.page,
           totalReleases: result.totalReleases,
+          // Cycle 10, 454: the exclusion sticks once any page had
+          // the latest tag — later pages never contain it.
+          excludedCurrentTag:
+            prev.excludedCurrentTag || result.excludedCurrentTag,
           loadingMore: false,
           moreFailed: false,
         };
       });
     });
   };
+
+  // Cycle 10, 454: the server total counts the latest release; this
+  // list excludes it — show total − 1 when the latest was actually
+  // excluded from a fetched page, so a fully-loaded history reads
+  // «226 إصداراً» in the header and «عُرض 226 من أصل 226» below it,
+  // never «226 من أصل 227» with no button left to fetch the missing
+  // one (the latest lives in its own section above).
+  const prevTotalReleases =
+    prevState.status === 'ready' && prevState.totalReleases != null
+      ? prevState.totalReleases - (prevState.excludedCurrentTag ? 1 : 0)
+      : null;
 
   return (
     <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-10 pb-8 space-y-8">
@@ -347,8 +366,16 @@ export function AppDetailPage({
                         The CARD meta line does NOT carry it: measured
                         with the real fonts, «· 14 تنزيل» grows the
                         longest loaded meta from 308.0px to 363.3px
-                        @13px, past the 430px reserve threshold, so the
-                        card would jump again (see BUILD-9). */}
+                        @13px, so the line needs a card ≥ 473.3px for
+                        one line — and the live safety margin shrinks
+                        to ~4.7px at sm+ (~28px below sm), not a jump
+                        returning in 430–473 (the 430px figure is the
+                        meta-line TEST's conservative reserve model —
+                        the live content-box reserve covers the card
+                        up to 478px at sm+ / 470px below sm). The
+                        practical constraint is that conservative test
+                        model: it would go red if the element were
+                        added (REVIEW-9 §4, R7). */}
                     {release.apkDownloadCount != null && (
                       <span className="inline-flex items-center gap-x-2.5 whitespace-nowrap">
                         <span aria-hidden="true">·</span>
@@ -760,8 +787,10 @@ export function AppDetailPage({
                       : formatReleaseCount(
                           // Cycle 9, (ح5) 408: the TOTAL when GitHub's
                           // Link header supplied it, else the loaded
-                          // count (the old behaviour).
-                          prevState.totalReleases ??
+                          // count (the old behaviour). Cycle 10, 454:
+                          // minus the latest release, which this list
+                          // excludes (see prevTotalReleases above).
+                          prevTotalReleases ??
                             prevState.releases.length
                         )}
                   </span>
@@ -814,14 +843,14 @@ export function AppDetailPage({
                         When the total is unknown, the loaded count in
                         the summary + the «عرض المزيد» button below are
                         the honest state (the cycle-8 fallback). */}
-                    {prevState.totalReleases != null &&
+                    {prevTotalReleases != null &&
                       prevState.releases.length <
-                        prevState.totalReleases && (
+                        prevTotalReleases && (
                         <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
                           عُرض{' '}
                           {formatReleaseCount(prevState.releases.length)}{' '}
                           من أصل{' '}
-                          {formatReleaseCount(prevState.totalReleases)}
+                          {formatReleaseCount(prevTotalReleases)}
                         </p>
                       )}
                     {/* Cycle 8, (ح4) 329 (Uptodown pattern): rolling back
@@ -1006,7 +1035,12 @@ export function AppDetailPage({
                         JSON feed the visitor can follow — the same
                         endpoint this section reads. Always visible,
                         not gated on hasMore: even a fully-loaded
-                        history is worth following. */}
+                        history is worth following. Cycle 10, 456: the
+                        Atom feed beside it — GitHub serves
+                        /<repo>/releases.atom free for every public
+                        repo, and unlike our JSON it subscribes in a
+                        feed reader (Feeder/Feedly/Inoreader), no
+                        account needed. */}
                     <p className="text-xs text-slate-400 leading-relaxed">
                       <a
                         href={`/api/releases?repo=${encodeURIComponent(app.repo)}`}
@@ -1015,6 +1049,16 @@ export function AppDetailPage({
                         className="text-sky-300 hover:text-white hover:underline font-semibold"
                       >
                         خلاصة إصدارات هذا التطبيق (JSON)
+                      </a>
+                      {' — '}
+                      <a
+                        href={`${githubRepoUrl}/releases.atom`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        type="application/atom+xml"
+                        className="text-sky-300 hover:text-white hover:underline font-semibold"
+                      >
+                        خلاصة Atom
                       </a>
                     </p>
                   </div>
