@@ -106,11 +106,13 @@ describe('expandable old-release rows (item 336)', () => {
     expect(DETAIL_SOURCE.includes('ملاحظات الإصدار')).toBe(true);
     expect(DETAIL_SOURCE.includes('aria-expanded={isExpanded}')).toBe(true);
     // Cycle 13: the row call now also passes the next-older row's
-    // body as previousBody (multi-line JSX).
+    // body as previousBody (multi-line JSX). Cycle 14, 479 (V5):
+    // ALL older rows' bodies, so a repeat skipping a version drops.
     expect(DETAIL_SOURCE.includes("<ReleaseNotes\n")).toBe(true);
     expect(DETAIL_SOURCE.includes("body={prev.body ?? ''}")).toBe(true);
+    expect(DETAIL_SOURCE.includes('previousBodies={')).toBe(true);
     expect(
-      DETAIL_SOURCE.includes('prevState.releases[prevIndex + 1]?.body')
+      DETAIL_SOURCE.includes('.slice(prevIndex + 1)')
     ).toBe(true);
   });
 });
@@ -283,13 +285,14 @@ describe('cycle 13 — standing-info card (reviewer item 3) / cross-version prop
   });
 
   test('previous-release rows pass the next-older body; the latest section does not', () => {
-    // Each row's notes get the next-older row's body as
-    // previousBody, so the cross-version rule can drop repeats.
+    // Each row's notes get ALL older rows' bodies as
+    // previousBodies (cycle 14, 479 V5 — was the single next-older
+    // body as previousBody in cycle 13), so the cross-version rule
+    // can drop repeats, including repeats that skip a version.
     // The last row on screen has no next-older row loaded yet.
-    expect(DETAIL_SOURCE.includes('previousBody={')).toBe(true);
-    expect(
-      DETAIL_SOURCE.includes('prevState.releases[prevIndex + 1]?.body')
-    ).toBe(true);
+    expect(DETAIL_SOURCE.includes('previousBodies={')).toBe(true);
+    expect(DETAIL_SOURCE.includes('.slice(prevIndex + 1)')).toBe(true);
+    expect(DETAIL_SOURCE.includes('previousBody={')).toBe(false);
     // The latest section keeps its plain call: previous releases
     // load lazily on open, so no previous body exists at render
     // time (and passing one later would make notes vanish under
@@ -308,6 +311,32 @@ describe('cycle 13 — standing-info card (reviewer item 3) / cross-version prop
       WHATSNEW_SOURCE.includes('<ReleaseNotes body={release.body} compact />')
     ).toBe(true);
     expect(WHATSNEW_SOURCE.includes('previousBody')).toBe(false);
+  });
+});
+
+describe('cycle 14 — 476 (one-line preview in older-release rows)', () => {
+  test('the preview uses firstVisibleBullet with the same next-older bodies, collapsed only', () => {
+    expect(DETAIL_SOURCE.includes('firstVisibleBullet(')).toBe(true);
+    expect(DETAIL_SOURCE.includes('previewBullet')).toBe(true);
+    // Collapsed only: computed when !isExpanded, rendered only
+    // while collapsed (the expanded notes replace it).
+    expect(DETAIL_SOURCE.includes('!isExpanded')).toBe(true);
+    expect(DETAIL_SOURCE.includes('{previewBullet && (')).toBe(true);
+    // Same next-older bodies as the expanded ReleaseNotes call —
+    // the preview and the expanded view run the same pipeline.
+    expect(DETAIL_SOURCE.includes('.slice(prevIndex + 1)')).toBe(true);
+    // The preview sits between the header close and the expanded
+    // notes block: its render comes before `{isExpanded && (`.
+    const previewAt = DETAIL_SOURCE.indexOf('{previewBullet && (');
+    const expandedAt = DETAIL_SOURCE.indexOf('{isExpanded && (');
+    expect(previewAt).toBeGreaterThan(-1);
+    expect(expandedAt).toBeGreaterThan(-1);
+    expect(previewAt).toBeLessThan(expandedAt);
+  });
+
+  test('«ما الجديد» has no row preview (latest only, no older rows)', () => {
+    expect(WHATSNEW_SOURCE.includes('firstVisibleBullet')).toBe(false);
+    expect(WHATSNEW_SOURCE.includes('previewBullet')).toBe(false);
   });
 });
 
