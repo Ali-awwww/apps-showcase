@@ -12,6 +12,7 @@ import {
 import {
   buildSystemInstruction,
   formatAppsContextJson,
+  onRequestGet as chatQuotaOnRequestGet,
 } from '../functions/api/chat';
 import { buildAppsContextPayload, parseChatResponse } from '../src/services/chatContext';
 import type { ReleasesMap, ReadmesMap } from '../src/types/app';
@@ -345,5 +346,103 @@ describe('401 — parseChatResponse (daily quota plumbing)', () => {
     expect(
       source.includes("'بلغت حد 20 سؤالاً اليوم — عُد غداً'")
     ).toBe(true);
+  });
+});
+
+describe('451 — the remaining allowance is shown (cycle 10, backlog 451)', () => {
+  test('a successful reply parses with its remaining count (not null)', () => {
+    // Cycle 10 server shape: { reply, model, remaining } — the count
+    // AFTER this question consumed one (used 0 → 19 left).
+    expect(
+      parseChatResponse({ reply: 'أهلاً بك!', model: 'gemini', remaining: 19 })
+    ).toEqual({
+      reply: 'أهلاً بك!',
+      error: null,
+      rateLimited: false,
+      remaining: 19,
+    });
+  });
+
+  test('the chatbot reads the quota on open and refreshes it after each reply (source pin)', () => {
+    const source = readFileSync(
+      new URL('../src/components/GeminiChatbot.tsx', import.meta.url),
+      'utf8'
+    );
+    // On open: GET /api/chat (consumes nothing) fills `remaining`.
+    expect(source.includes("fetch('/api/chat'")).toBe(true);
+    expect(source.includes("method: 'GET'")).toBe(true);
+    // After each reply: the POST response's `remaining` refreshes it.
+    expect(source.includes('if (data.remaining !== null)')).toBe(true);
+    expect(source.includes('setRemaining(data.remaining)')).toBe(true);
+    // Rendered: «متبقٍّ X من 20 سؤالاً اليوم», hidden while unknown.
+    expect(source.includes('متبقٍّ {remaining} من')).toBe(true);
+    expect(source.includes('DAILY_QUESTION_LIMIT')).toBe(true);
+    expect(source.includes('remaining !== null')).toBe(true);
+    // At 0 the same state also locks the input (existing behaviour).
+    expect(source.includes('if (parsed.remaining <= 0)')).toBe(true);
+  });
+
+  test('the success reply carries remaining = 20 − used − 1 (source pin)', () => {
+    const source = readFileSync(
+      new URL('../functions/api/chat.ts', import.meta.url),
+      'utf8'
+    );
+    expect(
+      source.includes('DAILY_QUESTIONS_PER_VISITOR - quota.used - 1')
+    ).toBe(true);
+  });
+
+  test('GET /api/chat reports the remaining allowance without consuming it', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const store = new Map<string, string>();
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+    const contextFor = (ip: string) => ({
+      request: new Request('https://example.invalid/api/chat', {
+        headers: { 'cf-connecting-ip': ip },
+      }),
+      env: { VISITS_KV: kv },
+    });
+
+    // Fresh visitor: 20 left, not limited — and the read consumed nothing.
+    const fresh = await chatQuotaOnRequestGet(contextFor('1.2.3.4'));
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toEqual({
+      remaining: 20,
+      dailyLimit: 20,
+      rateLimited: false,
+    });
+    expect(store.size).toBe(0);
+
+    // 19 used: 1 left.
+    store.set(`rate:1.2.3.4:${today}`, '19');
+    const oneLeft = await chatQuotaOnRequestGet(contextFor('1.2.3.4'));
+    expect(await oneLeft.json()).toEqual({
+      remaining: 1,
+      dailyLimit: 20,
+      rateLimited: false,
+    });
+
+    // 20 used: 0 left + limited (the client locks on this).
+    store.set(`rate:1.2.3.4:${today}`, '20');
+    const exhausted = await chatQuotaOnRequestGet(contextFor('1.2.3.4'));
+    expect(await exhausted.json()).toEqual({
+      remaining: 0,
+      dailyLimit: 20,
+      rateLimited: true,
+    });
+
+    // KV unavailable: fail-closed (503), never a guessed number.
+    const down = await chatQuotaOnRequestGet({
+      request: new Request('https://example.invalid/api/chat', {
+        headers: { 'cf-connecting-ip': '1.2.3.4' },
+      }),
+      env: {},
+    });
+    expect(down.status).toBe(503);
   });
 });
