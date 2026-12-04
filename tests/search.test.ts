@@ -190,3 +190,29 @@ describe('rankAppSearch (cycle 20, 540 — Arabic orthography normalisation)', (
     expect(normaliseArabicSearchText('Phone-Agent')).toBe('phone-agent');
   });
 });
+
+describe('normaliseArabicSearchText (cycle 21, N4 — combining hamza/maddah marks)', () => {
+  // Cycle-20 reviewer's N4: the strip set omitted U+0653 (combining
+  // maddah), U+0654 (combining hamza above) and U+0655 (combining
+  // hamza below), so a DECOMPOSED input (bare alef + combining hamza)
+  // did not collapse. Phone keyboards produce precomposed forms, so
+  // this is polish, not a real-world gap — verified here with
+  // decomposed input.
+  test('decomposed alef + combining hamza above (U+0654) collapses to plain alef', () => {
+    expect(normaliseArabicSearchText('ا\u0654بو جرين')).toBe('ابو جرين');
+    expect(rankAppSearch(APP, README, RELEASE, 'ا\u0654بو جرين')).toBe(0);
+  });
+
+  test('decomposed alef + combining maddah (U+0653) / hamza below (U+0655) collapse', () => {
+    expect(normaliseArabicSearchText('ا\u0653')).toBe('ا');
+    expect(normaliseArabicSearchText('ا\u0655')).toBe('ا');
+    expect(normaliseArabicSearchText('ا\u0654')).toBe('ا');
+  });
+
+  test('precomposed forms still collapse exactly as before (no regression)', () => {
+    expect(normaliseArabicSearchText('أإآٱ')).toBe('اااا');
+    expect(normaliseArabicSearchText('مشخّص')).toBe('مشخص');
+    expect(rankAppSearch(APP, README, RELEASE, 'ابو جرين')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'كلمة غائبة')).toBe(-1);
+  });
+});
