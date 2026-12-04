@@ -1,6 +1,7 @@
 // Cycle 7 — search covers version + changelog, with a result count
 // (backlog 261).
 import {
+  normaliseArabicSearchText,
   formatSearchResultCount,
   matchesAppSearch,
   rankAppSearch,
@@ -119,5 +120,73 @@ describe('formatSearchResultCount', () => {
     expect(formatSearchResultCount(3)).toBe('3 نتائج');
     expect(formatSearchResultCount(9)).toBe('9 نتائج');
     expect(formatSearchResultCount(11)).toBe('11 نتيجة');
+  });
+});
+
+describe('rankAppSearch (cycle 20, 540 — Arabic orthography normalisation)', () => {
+  // Backlog 540: «ابو جرين» / «مشخص» / «قريه» ranked −1 against the
+  // indexed «أبو جرين» / «مشخّص» / «قرية». The query AND the indexed
+  // text are normalised (plain alef, ة→ه, ى→ي, ؤ→و, ئ→ي, tashkeel
+  // stripped), so unvowelled / plain-alef forms match.
+  const DIAGNOSER: AppDefinition = {
+    repo: 'crash-diagnoser',
+    name: 'مشخّص الكراش',
+    category: 'أدوات',
+    iconId: 'crash-diagnoser',
+  };
+
+  test('plain-alef query matches a hamza-alef name', () => {
+    expect(rankAppSearch(APP, README, RELEASE, 'ابو جرين')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'أبو جرين')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'إبو جرين')).toBe(0);
+  });
+
+  test('teh-marbuta query matches a ة name, and vice versa', () => {
+    expect(rankAppSearch(APP, README, RELEASE, 'قريه')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'قرية')).toBe(0);
+  });
+
+  test('unvowelled query matches a shaddad name', () => {
+    expect(rankAppSearch(DIAGNOSER, null, null, 'مشخص')).toBe(0);
+    expect(rankAppSearch(DIAGNOSER, null, null, 'مشخّص')).toBe(0);
+  });
+
+  test('a vowelled query matches the unvowelled index', () => {
+    expect(rankAppSearch(DIAGNOSER, null, null, 'مُشخَّص')).toBe(0);
+    expect(rankAppSearch(APP, README, RELEASE, 'سُوق')).toBe(0);
+  });
+
+  test('hamza-on-waw / hamza-on-yeh collapse to the bare letter', () => {
+    expect(rankAppSearch(DIAGNOSER, null, null, 'مشخص الكراش')).toBe(0);
+    // «مؤذن»-style form: ؤ in the query matches و in the index.
+    const wawApp: AppDefinition = {
+      repo: 'phone-agent',
+      name: 'تطبيق واعد',
+      category: 'أدوات',
+      iconId: 'phone-agent',
+    };
+    expect(rankAppSearch(wawApp, null, null, 'واعد')).toBe(0);
+    expect(rankAppSearch(wawApp, null, null, 'ؤاعد')).toBe(0);
+  });
+
+  test('normalisation preserves the rank (name match stays rank 0)', () => {
+    expect(rankAppSearch(APP, README, RELEASE, 'ابو جرين')).toBe(0);
+    expect(rankAppSearch(DIAGNOSER, null, null, 'مشخص')).toBe(0);
+  });
+
+  test('a genuinely absent query still ranks −1 after normalisation', () => {
+    expect(rankAppSearch(APP, README, RELEASE, 'كلمة غائبة')).toBe(-1);
+    expect(rankAppSearch(DIAGNOSER, null, null, 'غير موجود')).toBe(-1);
+  });
+
+  test('normaliseArabicSearchText itself: the full collapse set', () => {
+    expect(normaliseArabicSearchText('أإآٱ')).toBe('اااا');
+    expect(normaliseArabicSearchText('قرية')).toBe('قريه');
+    expect(normaliseArabicSearchText('مشخّص')).toBe('مشخص');
+    expect(normaliseArabicSearchText('مُشخَّص')).toBe('مشخص');
+    expect(normaliseArabicSearchText('مؤذن')).toBe('موذن');
+    expect(normaliseArabicSearchText('قارئ')).toBe('قاري');
+    expect(normaliseArabicSearchText('ســوق')).toBe('سوق');
+    expect(normaliseArabicSearchText('Phone-Agent')).toBe('phone-agent');
   });
 });
