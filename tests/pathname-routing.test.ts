@@ -13,7 +13,7 @@
 // renderPage() /app/ handling (AppDetailPage «التطبيق غير موجود»),
 // reused, not duplicated: pinned at source level below.
 import { readFileSync } from 'node:fs';
-import { canonicalNewHash, findAppBySlug, parseHashRoute } from '../src/App';
+import { canonicalAppHash, canonicalNewHash, findAppBySlug, parseHashRoute } from '../src/App';
 
 function setLocation(hash: string, pathname: string): void {
   (globalThis as unknown as { window: unknown }).window = {
@@ -69,7 +69,17 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
     expect(parseHashRoute()).toBe('/new');
   });
 
-  test('hash-only behaviour is unchanged', () => {
+  // Cycle 23, 545 (fix B — RESEARCH-23 §3, coordinator decision):
+  // '#/' means HOME explicitly. The 489 pin's fourth assertion used
+  // to pin the 489 repurposing of '#/' as "no hash" (derive from the
+  // pathname) — but that repurposing was accidental: before 489 there
+  // was no pathname branch, so '#/' could not have resolved to a
+  // detail page. Fix B restores the pre-489 meaning, so exactly ONE
+  // assertion in this test changes (the fourth: '#/' + deep pathname
+  // now expects '/'); the other three are untouched, and the test is
+  // renamed to record the new meaning. The pathname derivation now
+  // applies to '' and '#' only.
+  test("'#/' means home explicitly; '' and '#' still derive from the pathname (545 fix B)", () => {
     setLocation('#/app/phone-agent', '/');
     expect(parseHashRoute()).toBe('/app/phone-agent');
     setLocation('#/whats-new', '/');
@@ -77,7 +87,7 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
     setLocation('#', '/app/phone-agent');
     expect(parseHashRoute()).toBe('/app/phone-agent');
     setLocation('#/', '/app/phone-agent');
-    expect(parseHashRoute()).toBe('/app/phone-agent');
+    expect(parseHashRoute()).toBe('/');
   });
 
   test('first load canonicalises a pathname route to the hash form', () => {
@@ -860,5 +870,279 @@ describe('543 — canonical /new rewrite helper (cycle 22)', () => {
     const helperEnd = appSource.indexOf('\n}\n', helperStart);
     const helperBody = appSource.slice(helperStart, helperEnd);
     expect(helperBody.includes('window.')).toBe(false);
+  });
+});
+
+describe('544 — canonical /app/ rewrite helper (cycle 23)', () => {
+  // Backlog 544 (the 543 family, on the /app/ path): after the 543
+  // fix (cycle 22) there is no rewrite logic for app routes —
+  // '#/app/phone-agent/', '#/APP/phone-agent', '#/app//phone-agent'
+  // and '#/app/phone-agent?utm=x' all display the detail page
+  // correctly (routing normalises them) but the address bar keeps the
+  // non-canonical form. Decision (SPEC-23 §2): a second PURE exported
+  // helper on the 543 pattern, canonicalAppHash (hash string →
+  // '#/app/<canonical-slug>' or null), gating on the RESOLVED route
+  // via cleanHashPath + normaliseAppPath, with a HARD guard that it
+  // NEVER rewrites unknown/retired slugs (gated on findAppBySlug,
+  // because normaliseAppPath returns an unknown slug lowercased and
+  // raw — indistinguishable from a known lowercase slug by its return
+  // value alone). Routing behaviour is unchanged: this only decides
+  // the address-bar rewrite.
+  test('544: every non-canonical /app/ form rewrites to the canonical hash', () => {
+    // Trailing slash.
+    expect(canonicalAppHash('#/app/phone-agent/')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/app/AW/')).toBe('#/app/AW');
+    // Capitalised prefix / slug casing (534 + 498).
+    expect(canonicalAppHash('#/APP/phone-agent')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/App/Phone-Agent')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/APP/AW')).toBe('#/app/AW');
+    // Double slash.
+    expect(canonicalAppHash('#/app//phone-agent')).toBe('#/app/phone-agent');
+    // Query string / second fragment (539 cut).
+    expect(canonicalAppHash('#/app/phone-agent?utm=x')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/app/phone-agent#top')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/APP/AW?utm=x')).toBe('#/app/AW');
+    // Raw repo name → clean slug.
+    expect(canonicalAppHash('#/app/-AW')).toBe('#/app/AW');
+    expect(canonicalAppHash('#/app/-AW/')).toBe('#/app/AW');
+    expect(canonicalAppHash('#/app/-Vibe-coding/extra')).toBe('#/app/Vibe-coding');
+    // Rule consequence (SPEC-23 §7): the extra-segment rule already
+    // resolves to the detail page, so the address bar canonicalises.
+    expect(canonicalAppHash('#/app/phone-agent/extra')).toBe('#/app/phone-agent');
+    // Encoded forms (O3 decode, NB2 collapse).
+    expect(canonicalAppHash('#/app/phone%2Dagent')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/%2Fapp%2Fphone-agent')).toBe('#/app/phone-agent');
+    expect(canonicalAppHash('#/%2Fapp%2Fphone-agent?utm=x')).toBe('#/app/phone-agent');
+  });
+
+  test('544: guards — no rewrite when the hash is already canonical or the slug is unknown/retired', () => {
+    // Already canonical: the loop guard — setting the hash to the
+    // canonical form re-fires hashchange, and the helper must return
+    // null on the second pass, or the rewrite would loop forever.
+    expect(canonicalAppHash('#/app/phone-agent')).toBe(null);
+    expect(canonicalAppHash('#/app/AW')).toBe(null);
+    expect(canonicalAppHash('#/app/Vibe-coding')).toBe(null);
+    // Unknown/retired slugs are NEVER rewritten — the not-found card
+    // shows the slug as written.
+    expect(canonicalAppHash('#/app/muslim-assistant')).toBe(null);
+    expect(canonicalAppHash('#/APP/muslim-assistant')).toBe(null);
+    expect(canonicalAppHash('#/app/Muslim-Assistant/')).toBe(null);
+    expect(canonicalAppHash('#/app/not-a-real-app')).toBe(null);
+    expect(canonicalAppHash('#/app/not-a-real-app?utm=x')).toBe(null);
+    // Double-encoded slug stays not-found (one-decode-total
+    // invariant): findAppBySlug finds nothing, so no rewrite.
+    expect(canonicalAppHash('#/app/phone%252Dagent')).toBe(null);
+    // Empty slug → home, not an app route.
+    expect(canonicalAppHash('#/app/')).toBe(null);
+    expect(canonicalAppHash('#/app/?utm=x')).toBe(null);
+    expect(canonicalAppHash('#/APP/')).toBe(null);
+    // Not an /app/ route at all (the 543 helper owns /new).
+    expect(canonicalAppHash('#/new')).toBe(null);
+    expect(canonicalAppHash('#/whats-new')).toBe(null);
+    expect(canonicalAppHash('#/tutorials')).toBe(null);
+    // No hash route to canonicalise (the first-load effect's
+    // pathname → hash branch still handles these).
+    expect(canonicalAppHash('')).toBe(null);
+    expect(canonicalAppHash('#')).toBe(null);
+    expect(canonicalAppHash('#/')).toBe(null);
+  });
+
+  test('544: the helper agrees with the page the user actually sees (expectPage composition)', () => {
+    // For every firing form, the route really is that app route; for
+    // every guard, the route really is NOT that app route. The helper
+    // must never disagree with parseHashRoute — the rewrite decision
+    // IS the resolved route.
+    const firing: Array<[string, string]> = [
+      ['#/app/phone-agent/', '/app/phone-agent'],
+      ['#/APP/phone-agent', '/app/phone-agent'],
+      ['#/App/Phone-Agent', '/app/phone-agent'],
+      ['#/APP/AW', '/app/AW'],
+      ['#/app//phone-agent', '/app/phone-agent'],
+      ['#/app/phone-agent?utm=x', '/app/phone-agent'],
+      ['#/app/phone-agent#top', '/app/phone-agent'],
+      ['#/APP/AW?utm=x', '/app/AW'],
+      ['#/app/-AW', '/app/AW'],
+      ['#/app/-AW/', '/app/AW'],
+      ['#/app/-Vibe-coding/extra', '/app/Vibe-coding'],
+      ['#/app/phone-agent/extra', '/app/phone-agent'],
+      ['#/app/phone%2Dagent', '/app/phone-agent'],
+      ['#/%2Fapp%2Fphone-agent', '/app/phone-agent'],
+      ['#/%2Fapp%2Fphone-agent?utm=x', '/app/phone-agent'],
+    ];
+    for (const [hash, route] of firing) {
+      setLocation(hash, '/');
+      expect(parseHashRoute()).toBe(route);
+      expect(canonicalAppHash(hash)).toBe(`#${route}`);
+    }
+    const guards: Array<[string, string]> = [
+      ['#/app/muslim-assistant', '/app/muslim-assistant'],
+      ['#/APP/muslim-assistant', '/app/muslim-assistant'],
+      ['#/app/Muslim-Assistant/', '/app/muslim-assistant'],
+      ['#/app/not-a-real-app', '/app/not-a-real-app'],
+      ['#/app/not-a-real-app?utm=x', '/app/not-a-real-app'],
+      ['#/app/phone%252Dagent', '/app/phone%252dagent'],
+      ['#/app/', '/'],
+      ['#/app/?utm=x', '/'],
+      ['#/new', '/new'],
+      ['#/whats-new', '/new'],
+      ['#/tutorials', '/tutorials'],
+    ];
+    for (const [hash, route] of guards) {
+      setLocation(hash, '/');
+      expect(parseHashRoute()).toBe(route);
+      expect(canonicalAppHash(hash)).toBe(null);
+    }
+  });
+
+  test('544: BOTH useEffect sites call the helper, and the helper is pure', () => {
+    const appSource = readFileSync(
+      new URL('../src/App.tsx', import.meta.url),
+      'utf8'
+    );
+    // Two call sites: the first-load effect and the hashchange
+    // handler — no other place decides the rewrite.
+    const calls = appSource.split('canonicalAppHash(window.location.hash)');
+    expect(calls.length - 1).toBe(2);
+    // The helper is exported and pure: it takes the hash string and
+    // returns the canonical hash or null (no window access inside).
+    const helperStart = appSource.indexOf(
+      'export function canonicalAppHash(hash: string)'
+    );
+    expect(helperStart).toBeGreaterThan(-1);
+    const helperEnd = appSource.indexOf('\n}\n', helperStart);
+    const helperBody = appSource.slice(helperStart, helperEnd);
+    expect(helperBody.includes('window.')).toBe(false);
+    // The unknown-slug guard is in the helper: it gates on the
+    // catalog matcher, not on the normaliser's return value alone.
+    expect(helperBody.includes('findAppBySlug')).toBe(true);
+  });
+});
+
+describe('545 — #/ means home explicitly (cycle 23, fix B)', () => {
+  // Backlog 545 (HIGH): navigate('/') sets hash '#/', but
+  // parseHashRoute() treated '#/' as "no hash" and fell through to the
+  // pathname branch, so after a clean-pathname entry the Home buttons
+  // never left the detail page (scenarios B/C/D/F stuck, A/E ok —
+  // RED probe review/qa23-545-red.ts). Decision (RESEARCH-23 §3,
+  // coordinator decision): fix B — '#/' means HOME explicitly,
+  // restoring its pre-489 meaning. The guard becomes "no hash" =
+  // '' / '#' only; exactly ONE 489 pin assertion changed (the fourth
+  // in the test above, now renamed). The first-load effect's '#/'
+  // entry stays as written — its inner `derivedRoute !== '/'` guard
+  // makes it a no-op for '#/' (parseHashRoute() now returns '/'), so
+  // a bookmarked or refreshed '#/' home URL is NOT re-canonicalised
+  // to the detail hash; that guard is pinned at source level below.
+  test("545: '#/' means home whatever the pathname is", () => {
+    setLocation('#/', '/app/phone-agent');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/', '/new');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/', '/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/', '/app/AW');
+    expect(parseHashRoute()).toBe('/');
+    // After the 539 cut, a tracking suffix on a home link is still
+    // home (RESEARCH-23 §3 guard note).
+    setLocation('#/?utm=x', '/app/phone-agent');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('#/#top', '/app/phone-agent');
+    expect(parseHashRoute()).toBe('/');
+  });
+
+  test("545: '' and '#' still derive the route from the pathname (489 behaviour preserved)", () => {
+    setLocation('#', '/app/phone-agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('', '/app/phone-agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#', '/new');
+    expect(parseHashRoute()).toBe('/new');
+    setLocation('', '/new');
+    expect(parseHashRoute()).toBe('/new');
+    setLocation('#', '/');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('', '/');
+    expect(parseHashRoute()).toBe('/');
+  });
+
+  test('545: the Home click now reaches home from every entry (navigate + hashchange composition)', () => {
+    // Exact transcription of navigate('/') + the hashchange handler's
+    // setRoute(parseHashRoute()), composed with the REAL
+    // parseHashRoute — the same simulation as review/qa23-545-red.ts.
+    function navigateHome(): string {
+      const loc = (
+        globalThis as unknown as {
+          window: { location: { hash: string; pathname: string } };
+        }
+      ).window.location;
+      const targetHash = '#/';
+      if (loc.hash !== targetHash) {
+        loc.hash = targetHash;
+      }
+      return parseHashRoute();
+    }
+    function expectHome(hash: string, pathname: string): void {
+      setLocation(hash, pathname);
+      expect(navigateHome()).toBe('/');
+    }
+    // A: hash entry, pathname '/'. B: clean entry post-canonicalisation.
+    // C: clean entry pre-canonicalisation. D: clean /new post-canon.
+    // E: control. F: clean /new pre-canonicalisation.
+    expectHome('#/app/phone-agent', '/');
+    expectHome('#/app/phone-agent', '/app/phone-agent');
+    expectHome('', '/app/phone-agent');
+    expectHome('#/new', '/new');
+    expectHome('#/app/AW', '/');
+    expectHome('', '/new');
+  });
+
+  test('545: a bookmarked / refreshed #/ home URL stays home through the first-load effect', () => {
+    // Scenario G: the user clicked Home (URL …/app/phone-agent#/), then
+    // refreshed (or bookmarked the URL). The mount effect must NOT
+    // re-canonicalise the deep pathname back to the detail hash: its
+    // inner `derivedRoute !== '/'` guard makes the '#/' entry a no-op,
+    // because parseHashRoute() now returns '/' for '#/'.
+    // Exact transcription of the first-load effect, composed with the
+    // REAL helpers.
+    function mountEffect(): string {
+      const loc = (
+        globalThis as unknown as {
+          window: { location: { hash: string; pathname: string } };
+        }
+      ).window.location;
+      const newHash = canonicalNewHash(loc.hash);
+      const appHash = canonicalAppHash(loc.hash);
+      if (newHash) {
+        loc.hash = newHash;
+      } else if (appHash) {
+        loc.hash = appHash;
+      } else if (!loc.hash || loc.hash === '#' || loc.hash === '#/') {
+        const derivedRoute = parseHashRoute();
+        if (derivedRoute !== '/') {
+          loc.hash = `#${derivedRoute}`;
+        }
+      }
+      return parseHashRoute();
+    }
+    setLocation('#/', '/app/phone-agent');
+    expect(mountEffect()).toBe('/');
+    setLocation('#/', '/new');
+    expect(mountEffect()).toBe('/');
+    // Controls: a hash-less clean deep link still canonicalises to
+    // the detail hash on mount (489 behaviour, unchanged).
+    setLocation('', '/app/phone-agent');
+    expect(mountEffect()).toBe('/app/phone-agent');
+    setLocation('#', '/app/phone-agent');
+    expect(mountEffect()).toBe('/app/phone-agent');
+  });
+
+  test('545: the mount effect keeps its derivedRoute guard (source pin)', () => {
+    const appSource = readFileSync(
+      new URL('../src/App.tsx', import.meta.url),
+      'utf8'
+    );
+    // The inner guard is what makes the effect's '#/' entry a no-op
+    // under fix B — without it, a refreshed '#/' home URL would be
+    // re-canonicalised to the detail hash.
+    expect(appSource.includes("if (derivedRoute !== '/')")).toBe(true);
   });
 });
