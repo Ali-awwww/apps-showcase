@@ -19,9 +19,9 @@ import type { ReleasesMap, ReadmesMap } from '../src/types/app';
 
 type CtxItem = Parameters<typeof formatAppsContextJson>[0][number];
 
-const MA_DELTA_URL =
+const CD_DELTA_URL =
   'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/qabas-1.3.9%2B324-from-1.3.8%2B323.delta';
-const MA_APK_URL =
+const CD_APK_URL =
   'https://github.com/Ali-awwww/muslim-assistant/releases/download/v1.3.9%2B324/app-release.apk';
 const MARKET_WEB_URL = 'https://ali-awwww.github.io/abu-jrin-market/';
 const SIBAQ_WEB_URL = 'https://ali-awwww.github.io/sibaq-al-maalumat/';
@@ -37,11 +37,11 @@ function maServerItem(): LatestReleaseItem {
     damascus: '3 ديسمبر 2026، 5:54 ص',
     damascusDate: '3 ديسمبر 2026',
     relative: 'منذ 11 ساعة',
-    apkUrl: MA_APK_URL,
+    apkUrl: CD_APK_URL,
     apkName: 'app-release.apk',
     apkSizeBytes: 91943909,
     apkDownloadCount: 1234,
-    deltaUrl: MA_DELTA_URL,
+    deltaUrl: CD_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
     webUrl: null,
@@ -94,10 +94,10 @@ function ctxItem(overrides: Partial<CtxItem>): CtxItem {
     publishedAt: '2026-12-03T02:54:35Z',
     formattedDate: '3 ديسمبر 2026، 5:54 ص',
     releaseBody: 'تحديث',
-    apkUrl: MA_APK_URL,
+    apkUrl: CD_APK_URL,
     apkSizeBytes: 91943909,
     apkDownloadCount: 1234,
-    deltaUrl: MA_DELTA_URL,
+    deltaUrl: CD_DELTA_URL,
     deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
     deltaSizeBytes: 8719773,
     webUrl: null,
@@ -135,7 +135,7 @@ describe('256/289/290 — buildLatestJsonTable (server table)', () => {
       buildLatestJsonTable(snapshotOf([maServerItem(), marketServerItem()]))
     ) as Array<Record<string, unknown>>;
     const ma = rows.find((r) => r['المستودع'] === 'muslim-assistant');
-    expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
+    expect(ma?.['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
     // Cycle 8, (ح4) 335: the APK download count rides the same table.
@@ -200,7 +200,7 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
       )
     ) as Array<Record<string, unknown>>;
     const ma = rows.find((r) => r['المستودع'] === 'muslim-assistant');
-    expect(ma?.['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
+    expect(ma?.['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
     expect(ma?.['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(ma?.['حجم APK']).toBe('87.7 MB');
     // Cycle 8, (ح4) 335: the client fallback path carries the count too
@@ -227,7 +227,7 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
         snapshotOf([maServerItem()])
       )
     ) as Array<Record<string, unknown>>;
-    expect(rows[0]['رابط التحديث التفاضلي']).toBe(MA_DELTA_URL);
+    expect(rows[0]['رابط التحديث التفاضلي']).toBe(CD_DELTA_URL);
     expect(rows[0]['حجم التحديث التفاضلي']).toBe('8.3 MB');
     expect(rows[0]['حجم APK']).toBe('87.7 MB');
   });
@@ -244,11 +244,11 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
           formattedDate: '3 ديسمبر 2026، 5:54 ص',
           body: 'تحديث',
           htmlUrl: 'https://example.invalid/cd',
-          apkUrl: MA_APK_URL,
+          apkUrl: CD_APK_URL,
           apkName: 'app-release.apk',
           apkSizeBytes: 91943909,
           apkDownloadCount: 1234,
-          deltaUrl: MA_DELTA_URL,
+          deltaUrl: CD_DELTA_URL,
           deltaName: 'qabas-1.3.9+324-from-1.3.8+323.delta',
           deltaSizeBytes: 8719773,
           isNew: true,
@@ -261,10 +261,10 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     const payload = buildAppsContextPayload(releases, readmes);
     // Cycle 15, 482: the MA fixture became a crash-diagnoser one — the
     // payload iterates APPS_CATALOG, so a retired repo's entry would
-    // vanish from it. (The MA_* URL constants are just test-local
+    // vanish from it. (The CD_* URL constants are just test-local
     // strings; the repo under test is what matters.)
     const cd = payload.find((p) => p.repo === 'crash-diagnoser');
-    expect(cd?.deltaUrl).toBe(MA_DELTA_URL);
+    expect(cd?.deltaUrl).toBe(CD_DELTA_URL);
     expect(cd?.deltaSizeBytes).toBe(8719773);
     expect(cd?.apkSizeBytes).toBe(91943909);
     expect(cd?.webUrl).toBeNull();
