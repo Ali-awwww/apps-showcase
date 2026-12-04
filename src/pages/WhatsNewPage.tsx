@@ -255,11 +255,13 @@ export function WhatsNewPage({
           )}
           {olderApps.length > 0 && (
             <section className="space-y-6" aria-label="الإصدارات الأقدم">
-              {newApps.length > 0 && (
-                <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                  الإصدارات الأقدم
-                </h2>
-              )}
+              {/* Cycle 10, R9: the title shows whenever older releases
+                  exist — it used to be gated on `newApps.length > 0`,
+                  so a week with no new release showed the older list
+                  under no visible heading (aria-label only). */}
+              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                الإصدارات الأقدم
+              </h2>
               {renderEntries(olderApps)}
             </section>
           )}
