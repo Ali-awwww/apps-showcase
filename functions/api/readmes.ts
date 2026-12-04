@@ -6,7 +6,7 @@
 // The frontend parses the markdown with the same parser it used client-side;
 // on any failure it falls back to the direct GitHub fetch.
 
-import { ALLOWED_REPOS, APPS, GITHUB_OWNER } from './_lib/latest';
+import { APPS, GITHUB_OWNER, resolveRepoParam } from './_lib/latest';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
@@ -146,13 +146,20 @@ export async function onRequestGet(context: any): Promise<Response> {
     const url = new URL(context?.request?.url ?? '');
     const param = (url.searchParams.get('repo') ?? '').trim();
     if (param) {
-      if (!ALLOWED_REPOS.has(param)) {
+      // Cycle 18, 535: `?repo=` is normalised the way the router
+      // does (clean slug + any casing → raw repo name) before the
+      // existing ALLOWED_REPOS check — CONTRACT CHANGE (SPEC-18 §3).
+      // Retired/unknown repos still 400 here, before any fetch;
+      // the raw repo name is what the filter below compares, exactly
+      // as before.
+      const resolved = resolveRepoParam(param);
+      if (!resolved) {
         return jsonResponse(
           { ok: false, error: 'يرجى تحديد تطبيق صحيح من تطبيقات المنصة.' },
           400
         );
       }
-      requestedRepo = param;
+      requestedRepo = resolved;
     }
   } catch {
     // An unparsable request URL falls through to the no-param path
