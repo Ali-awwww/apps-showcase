@@ -13,7 +13,7 @@
 // renderPage() /app/ handling (AppDetailPage «التطبيق غير موجود»),
 // reused, not duplicated: pinned at source level below.
 import { readFileSync } from 'node:fs';
-import { parseHashRoute } from '../src/App';
+import { findAppBySlug, parseHashRoute } from '../src/App';
 
 function setLocation(hash: string, pathname: string): void {
   (globalThis as unknown as { window: unknown }).window = {
@@ -59,8 +59,12 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
   });
 
   test('hash still wins when both are present', () => {
+    // Cycle 17, 497: a hash app slug is now normalised to its
+    // canonical clean slug, like a pathname slug — '#/app/-AW' gives
+    // the route '/app/AW' (same detail page; the clean slug is the
+    // app's canonical link form).
     setLocation('#/app/-AW', '/app/phone-agent');
-    expect(parseHashRoute()).toBe('/app/-AW');
+    expect(parseHashRoute()).toBe('/app/AW');
     setLocation('#/new', '/app/phone-agent');
     expect(parseHashRoute()).toBe('/new');
   });
@@ -87,5 +91,236 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
     expect(
       appSource.includes("window.location.hash = `#${derivedRoute}`")
     ).toBe(true);
+  });
+});
+
+describe('496 — pathname normalisation (parseHashRoute)', () => {
+  test('trailing slash: /app/phone-agent/ → the detail route', () => {
+    setLocation('', '/app/phone-agent/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('double slash: /app//phone-agent → the detail route', () => {
+    setLocation('', '/app//phone-agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('case: /app/Phone-Agent → the detail route (lowercased)', () => {
+    setLocation('', '/app/Phone-Agent');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('extra segment: /app/phone-agent/extra → the detail route', () => {
+    setLocation('', '/app/phone-agent/extra');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('combined: /app//Phone-Agent/extra/ → the detail route', () => {
+    setLocation('', '/app//Phone-Agent/extra/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('mixed-case clean slugs still resolve (no blind-lowercase regression)', () => {
+    // /app/AW, /app/-AW and /app/Vibe-coding resolve at HEAD
+    // (verbatim slug matches the repo / clean slug in renderPage).
+    // A blind toLowerCase() of the returned slug would break them
+    // ('aw' / 'vibe-coding' match nothing) — so the case fold is
+    // for matching only, and a match returns the canonical slug.
+    setLocation('', '/app/AW');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('', '/app/aw');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('', '/app/-AW');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('', '/app/-aw');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('', '/app/Vibe-coding');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+    setLocation('', '/app/vibe-coding');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+    setLocation('', '/app/VIBE-CODING');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+    setLocation('', '/app/-Vibe-coding');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+  });
+
+  test('unknown slug is still normalised, so the not-found card renders for it', () => {
+    // Normalisation happens before matching; an unknown/retired slug
+    // is returned (lowercased, first segment) and renderPage() shows
+    // the «التطبيق غير موجود» card for it — reuse, do not duplicate.
+    setLocation('', '/app/Muslim-Assistant/');
+    expect(parseHashRoute()).toBe('/app/muslim-assistant');
+    setLocation('', '/app/muslim-assistant/extra');
+    expect(parseHashRoute()).toBe('/app/muslim-assistant');
+  });
+
+  test('empty-slug shapes still → home (even with extra slashes)', () => {
+    setLocation('', '/app//');
+    expect(parseHashRoute()).toBe('/');
+    setLocation('', '/app///');
+    expect(parseHashRoute()).toBe('/');
+  });
+});
+
+describe('497 — hash-branch normalisation (parseHashRoute)', () => {
+  // The hash is the app's CANONICAL route form (clean pathnames are
+  // canonicalised TO it on first load), so a trailing slash / case /
+  // extra segment in a shared #/app/ link must not hit the not-found
+  // card. Same normalisation as the pathname branch (496): strip the
+  // trailing slash, collapse double slashes, case-fold at match time,
+  // drop extra segments — and '/new/' means '/new' in both branches.
+  // (The 12 cases mirror the researcher's qa17-routing-hash.ts probe,
+  // with the FIXED expectations — that probe encodes the HEAD buggy
+  // behaviour, so it reads 3/12 after this fix, by design.)
+  test('hash trailing slash / case / extra segment / double slash → the detail route', () => {
+    setLocation('#/app/phone-agent/', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/app/Phone-Agent', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/app/phone-agent/extra', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+    setLocation('#/app//phone-agent', '/');
+    expect(parseHashRoute()).toBe('/app/phone-agent');
+  });
+
+  test('hash raw repo + trailing slash → the canonical clean slug', () => {
+    setLocation('#/app/-AW/', '/');
+    expect(parseHashRoute()).toBe('/app/AW');
+    setLocation('#/app/-Vibe-coding/extra', '/');
+    expect(parseHashRoute()).toBe('/app/Vibe-coding');
+  });
+
+  test("hash '/new/' and '/whats-new/' → /new", () => {
+    setLocation('#/new/', '/');
+    expect(parseHashRoute()).toBe('/new');
+    setLocation('#/whats-new/', '/');
+    expect(parseHashRoute()).toBe('/new');
+  });
+
+  test("pathname '/new/' and '/whats-new/' → /new", () => {
+    setLocation('', '/new/');
+    expect(parseHashRoute()).toBe('/new');
+    setLocation('', '/whats-new/');
+    expect(parseHashRoute()).toBe('/new');
+  });
+
+  test('other hash paths are still returned verbatim (e.g. /tutorials → home)', () => {
+    setLocation('#/tutorials', '/');
+    expect(parseHashRoute()).toBe('/tutorials');
+    setLocation('#/new/extra', '/');
+    expect(parseHashRoute()).toBe('/new/extra');
+  });
+
+  test('unknown hash slug is normalised, so the not-found card renders for it', () => {
+    setLocation('#/app/Muslim-Assistant/', '/');
+    expect(parseHashRoute()).toBe('/app/muslim-assistant');
+  });
+});
+
+describe('498 — end-to-end routing: URL → parseHashRoute → renderPage matcher', () => {
+  // The 496 regression escaped because the tests asserted
+  // parseHashRoute() return values ONLY, never the end-to-end match,
+  // and covered no capitalised slug. These tests compose the REAL
+  // parseHashRoute() with the REAL renderPage() matcher
+  // (findAppBySlug, exported from src/App.tsx) — the same
+  // composition the app performs — and assert the PAGE decision, not
+  // just the route string. No DOM, no render: a full App render
+  // needs browser test infra this suite does not have (no
+  // jsdom/testing-library in deps); the live-browser check after
+  // publish stays the parent's job, as in prior cycles.
+  function resolvePage(route: string): string {
+    if (route === '/new') return 'page:/new';
+    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
+      return 'page:home';
+    }
+    if (route.startsWith('/app/')) {
+      const encodedRepo = route.slice('/app/'.length);
+      let decodedRepo = encodedRepo;
+      try {
+        decodedRepo = decodeURIComponent(encodedRepo);
+      } catch {
+        decodedRepo = encodedRepo;
+      }
+      const matched = findAppBySlug(decodedRepo);
+      return matched ? `detail:${matched.repo}` : 'not-found-card';
+    }
+    return 'page:home';
+  }
+
+  function expectPage(
+    hash: string,
+    pathname: string,
+    route: string,
+    page: string
+  ): void {
+    setLocation(hash, pathname);
+    const gotRoute = parseHashRoute();
+    expect(gotRoute).toBe(route);
+    expect(resolvePage(gotRoute)).toBe(page);
+  }
+
+  test('498 regression: the four capitalised-slug routes reach their detail pages', () => {
+    // RESEARCH-17 §6 probe cases (qa17-496-regression.ts, 4/10 on
+    // the first 496 fix): all four resolved at HEAD and must keep
+    // resolving after normalisation.
+    expectPage('', '/app/AW', '/app/AW', 'detail:-AW');
+    expectPage('', '/app/-AW', '/app/AW', 'detail:-AW');
+    expectPage('', '/app/Vibe-coding', '/app/Vibe-coding', 'detail:-Vibe-coding');
+    expectPage('', '/app/-Vibe-coding', '/app/Vibe-coding', 'detail:-Vibe-coding');
+    expectPage('', '/app/AW/', '/app/AW', 'detail:-AW');
+    expectPage('', '/app/Vibe-coding/', '/app/Vibe-coding', 'detail:-Vibe-coding');
+  });
+
+  test('498 regression: lowercase slugs still work, and the 496 case fix holds end-to-end', () => {
+    expectPage('', '/app/phone-agent', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('', '/app/Phone-Agent', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('', '/app/crash-diagnoser', '/app/crash-diagnoser', 'detail:crash-diagnoser');
+    expectPage('', '/app/abu-jrin-market', '/app/abu-jrin-market', 'detail:abu-jrin-market');
+  });
+
+  test('498: findAppBySlug itself is case-insensitive (both sides folded)', () => {
+    // Direct matcher pins: the defence-in-depth half of the fix —
+    // even a route that reaches renderPage() unnormalised resolves.
+    expect(findAppBySlug('aw')?.repo).toBe('-AW');
+    expect(findAppBySlug('AW')?.repo).toBe('-AW');
+    expect(findAppBySlug('-aw')?.repo).toBe('-AW');
+    expect(findAppBySlug('-AW')?.repo).toBe('-AW');
+    expect(findAppBySlug('vibe-coding')?.repo).toBe('-Vibe-coding');
+    expect(findAppBySlug('VIBE-CODING')?.repo).toBe('-Vibe-coding');
+    expect(findAppBySlug('-Vibe-coding')?.repo).toBe('-Vibe-coding');
+    expect(findAppBySlug('Phone-Agent')?.repo).toBe('phone-agent');
+    expect(findAppBySlug('phone-agent')?.repo).toBe('phone-agent');
+    expect(findAppBySlug('muslim-assistant')).toBe(undefined);
+    expect(findAppBySlug('')).toBe(undefined);
+  });
+
+  test('497 end-to-end: the 12 hash-probe cases land on the right page', () => {
+    // qa17-routing-hash.ts cases, FIXED expectations.
+    expectPage('#/app/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/AW', '/', '/app/AW', 'detail:-AW');
+    expectPage('#/new', '/', '/new', 'page:/new');
+    expectPage('#/app/phone-agent/', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/Phone-Agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/phone-agent/extra', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app//phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/-AW/', '/', '/app/AW', 'detail:-AW');
+    expectPage('#/new/', '/', '/new', 'page:/new');
+    expectPage('#/whats-new/', '/', '/new', 'page:/new');
+    expectPage('', '/new/', '/new', 'page:/new');
+    expectPage('', '/whats-new/', '/new', 'page:/new');
+  });
+
+  test('unknown/retired slugs still reach the not-found card end-to-end', () => {
+    expectPage('', '/app/muslim-assistant', '/app/muslim-assistant', 'not-found-card');
+    expectPage('#/app/Muslim-Assistant/', '/', '/app/muslim-assistant', 'not-found-card');
+    expectPage('#/app/not-a-real-app', '/', '/app/not-a-real-app', 'not-found-card');
+  });
+
+  test('renderPage() itself uses the case-insensitive matcher (source pin)', () => {
+    const appSource = readFileSync(
+      new URL('../src/App.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(appSource.includes('const matchedApp = findAppBySlug(decodedRepo);')).toBe(true);
   });
 });
