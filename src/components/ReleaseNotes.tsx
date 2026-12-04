@@ -49,6 +49,15 @@ export const COMPACT_BULLET_LIMIT = 3;
 // RESEARCH-9 §أ-2). If a body filters down to nothing, the component
 // says so («ملاحظات هذا الإصدار موجّهة للمطوّرين») instead of showing
 // an empty section or pretending there are no notes.
+// Cycle 12, 464 (authoring convention, NOT a keyword pattern): raw
+// crash vocabulary — «tombstone», «SIGSEGV», «ANR» — is written in
+// Arabic in release notes («الأعطال الأصلية للنظام»، «تجمّد
+// التطبيق»). A pattern would false-positive: the only live
+// occurrences (Vibe v1.0.12/v1.0.11, RESEARCH-11 §أ-4) describe a
+// diagnostic FEATURE's coverage — what crashes the app can diagnose
+// — which is user-facing text, not an instruction. So no pattern
+// here, by design; the convention lives in this comment for the
+// authoring workflow.
 // ---------------------------------------------------------------------------
 
 // Tashkeel normalization (cycle 9, backlog 395, D8): diacritics between
@@ -278,20 +287,122 @@ const MIGRATION_TOKEN_PATTERN = /ترحيل|migration/i;
 // in cycle 10 (open regressions). The rule is now the SUFFIX, as
 // BUILD-11 stated it: any word ending in a 2nd-person possessive
 // suffix (ـك/ـكم/ـكما/ـكن) in the migrated-thing noun phrase after
-// «ترحيل» — with 0–2 words allowed before it for multi-word nouns
-// («جهات اتصالك», «بيانات جهات اتصالك»). The words before it must
-// NOT be prepositions: a possessive in a LATER prepositional phrase
-// («إلى هاتفك», «من هاتفك») is a destination/source, not the
-// migrated thing — «قمت بترحيل files من هاتفك» still drops (QA-11
-// mixed-language rule) and «قمت بترحيل الملفات إلى هاتفك» still
-// drops (the N1 target). Class (a) and the schema-range pattern
-// below now take Arabic-Indic digits too (D2): `[\d٠-٩]` — «قمت
-// بترحيل ٢٢ صورة» stays while «ترحيل ٢٢←٢٣» still drops.
+// «ترحيل» — with 0–3 words allowed before it for multi-word nouns
+// («جهات اتصالك», «بيانات جهات اتصالك»). Cycle 12: the suffix rule
+// lives in hasUserPossessiveThing below, not in a regex — a fused
+// preposition+pronoun («إليك/منك/لك…») is a destination, not the
+// thing, partitive «من» («نسخة من ملفاتك») does not block the
+// rescue, and «بك» after «الخاص/الخاصة» is "your own".
 const USER_MIGRATION_CARVE_OUT_PATTERNS: RegExp[] = [
   /ترحيل\s+[\d٠-٩]+\s*(صورة|صور|ملف|ملفات|أغنية|أغاني|أغان)/,
-  /ترحيل\s+(?:(?!(?:من|إلى|الى|في|على|مع|عن|لدى|عند|نحو|عبر|قبل|بعد|تحت|فوق|بين|حول|ضد|داخل|خارج|منذ|حتى)(?![\p{L}\p{N}]))\S+\s+){0,2}\S*(?:ك|كم|كما|كن)(?![\p{L}\p{N}])/u,
   /ترحيل\s+مكتبة\s+الموسيقى/,
 ];
+
+// Cycle 12 (QA-11-FIXROUND2 §1.4/§2.2/§5): class (b) above used to be
+// a single regex — any word ending in a 2nd-person possessive suffix
+// (ـك/ـكم/ـكما/ـكن) after «ترحيل» rescued the bullet. It had three
+// holes, all fixed by the tokenised scan in hasUserPossessiveThing
+// below (a regex cannot express "stop at a preposition, unless
+// partitive" readably):
+// (1) FUSED preposition+pronoun («إليك/منك/لك/معك/بك/فيك/عليك/عنك»
+//     + plurals) ends in the same suffix but is a DESTINATION/SOURCE
+//     phrase, not the migrated thing — «قمت بترحيل الملفات إليك»
+//     and «قام بترحيل قاعدة البيانات إليك» were rescued although the
+//     thing migrated is «الملفات» / «قاعدة البيانات» (dev text).
+//     A fused form never rescues — EXCEPT «بـ+pronoun» after
+//     «الخاص/الخاصة» («بيانات المستخدم الخاصة بك» = "your own data",
+//     the standard «your own» construction, not a destination).
+// (2) PARTITIVE «من» («نسخة/جزء/بعض من ملفاتك» = a copy OF your
+//     files): the preposition guard treated it as source-«من» and
+//     dropped user text. «من» after a partitive noun (with at most
+//     one adjective between, «نسخة احتياطية من بياناتك») does not
+//     block the rescue.
+// (3) The 0–2-word gap: «بيانات المستخدم الخاصة بك» has THREE words
+//     before the possessive, so it dropped. The gap is now 0–3 words
+//     (the possessive is the 1st–4th token after «ترحيل»).
+// The guards that must NOT regress: «قمت بترحيل الملفات إلى هاتفك»
+// and «قمت بترحيل files من هاتفك» still drop (a preposition before
+// the possessive blocks the rescue), and «قمت بترحيل الصور من
+// ألبومك» still drops (source-«من», no partitive noun before it).
+const SECOND_PERSON_SUFFIX = /(?:كم|كما|كن|ك)$/u;
+const FUSED_PREPOSITION_FORMS = new Set<string>(
+  ['إلي', 'من', 'ل', 'مع', 'ب', 'في', 'علي', 'عن'].flatMap((stem) =>
+    ['ك', 'كم', 'كما', 'كن'].map((suffix) => stem + suffix)
+  )
+);
+const B_PRONOUN_FORMS = new Set(['بك', 'بكم', 'بكما', 'بكن']);
+const KHASS_WORDS = new Set(['الخاص', 'الخاصة', 'خاص', 'خاصة']);
+const PARTITIVE_NOUNS = new Set(['نسخة', 'نسخ', 'جزء', 'أجزاء', 'بعض']);
+const CARVE_OUT_PREPOSITIONS = new Set([
+  'من',
+  'إلى',
+  'الى',
+  'في',
+  'على',
+  'مع',
+  'عن',
+  'لدى',
+  'عند',
+  'نحو',
+  'عبر',
+  'قبل',
+  'بعد',
+  'تحت',
+  'فوق',
+  'بين',
+  'حول',
+  'ضد',
+  'داخل',
+  'خارج',
+  'منذ',
+  'حتى',
+]);
+
+function stripTokenPunctuation(token: string): string {
+  return token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
+// Class (b) of the user-migration carve-out, as a scan: is the
+// migrated thing (within 0–3 words after «ترحيل») a user thing
+// marked by a 2nd-person possessive suffix? See the comment above.
+export function hasUserPossessiveThing(normalized: string): boolean {
+  const start = normalized.indexOf('ترحيل');
+  if (start === -1) return false;
+  const tokens = normalized
+    .slice(start + 'ترحيل'.length)
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4)
+    .map(stripTokenPunctuation);
+  let sawPartitive = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (PARTITIVE_NOUNS.has(token)) {
+      sawPartitive = true;
+      continue;
+    }
+    if (CARVE_OUT_PREPOSITIONS.has(token)) {
+      // Partitive «من» («نسخة من ملفاتك») lets the scan continue;
+      // any other preposition — or source-«من» — ends it: the
+      // possessive after it is a destination/source, not the thing.
+      if (token === 'من' && sawPartitive) {
+        sawPartitive = false;
+        continue;
+      }
+      return false;
+    }
+    if (!SECOND_PERSON_SUFFIX.test(token)) continue;
+    if (FUSED_PREPOSITION_FORMS.has(token)) {
+      // «بك» after «الخاص/الخاصة» is "your own", not a destination.
+      if (B_PRONOUN_FORMS.has(token) && i > 0 && KHASS_WORDS.has(tokens[i - 1])) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 // Dev-context tokens (cycle 9, N5/D2/D5): a «SQL Editor» instruction, a
 // GitHub PR/issue reference («…/pull/5» — the Vibe v1.0.9 «What's
@@ -316,6 +427,15 @@ const DEV_CONTEXT_PATTERNS: RegExp[] = [
   // ready», so «Update the database schema before release» remains a
   // documented leak with zero live occurrences (see BUILD-10).
   /\b(run|apply|deploy|execute)\b/i,
+  // Cycle 12, 465: sentence-initial imperative «update» — «Update
+  // the database schema before release» leaked by design (O2/R4 kept
+  // «update» out because it would also match «the migration update
+  // is ready»). Anchored to the START of the bullet/paragraph, it
+  // matches the imperative only, never the noun mid-sentence — so
+  // «the migration update is ready» still stays. Zero live
+  // occurrences in the 166 swept releases (RESEARCH-11 B6); the
+  // marker is narrow by construction, not by luck.
+  /^\s*update\b/i,
 ];
 
 // Context markers scoped to «ترحيل» only (cycle 9, N5): the exact
@@ -359,6 +479,16 @@ function hasDevInstructionMarker(normalized: string): boolean {
 
 export function isDevFacingText(text: string): boolean {
   const normalized = stripTashkeel(text);
+  // Cycle 12, 467: a dependency/CI/workflow upgrade bullet drops
+  // when it has BOTH an upgrade marker and an upgrade token — the
+  // bare «ترقية» in the v1.0.14 boot-crash fix has no upgrade token
+  // and stays (see isDependencyUpgradeText above). This runs BEFORE
+  // the dev-token gate below: upgrade bullets carry none of the
+  // migration/SQL/Supabase tokens, so the gate would return false
+  // before ever reaching them.
+  if (isDependencyUpgradeText(text)) {
+    return true;
+  }
   if (!DEV_TOKEN_PATTERNS.some((re) => re.test(normalized))) {
     return false;
   }
@@ -367,7 +497,8 @@ export function isDevFacingText(text: string): boolean {
   // the marker («قمنا بترحيل 22 صورة…», «قمنا بترحيل صورك القديمة»,
   // «قمنا بترحيل مكتبة الموسيقى»).
   if (
-    USER_MIGRATION_CARVE_OUT_PATTERNS.some((re) => re.test(normalized))
+    USER_MIGRATION_CARVE_OUT_PATTERNS.some((re) => re.test(normalized)) ||
+    hasUserPossessiveThing(normalized)
   ) {
     return false;
   }
@@ -394,6 +525,197 @@ export function isDevFacingText(text: string): boolean {
   return false;
 }
 
+// Cycle 12, 460 (HIGH — RESEARCH-11 §أ-2/B1): AW bodies are
+// CUMULATIVE — v1.0.12 carries five sections («ما الجديد في v1.0.12»
+// 11 bullets + «ما الجديد في v1.0.11» 8 + «جديد في v1.0.10» 12 +
+// «جديد في v1.0.9» 4 + «جديد في v1.0.8» 7 = 42), and 31 of those
+// bullets are verbatim repeats of older versions' notes. The detail
+// page showed 42 bullets for one release and «عرض الكامل (+39)»
+// counted repeats. A release body announces ONE release (Keep a
+// Changelog: the cumulative record is CHANGELOG.md, not the release
+// body), so only the NEWEST version section is displayed — every
+// later version-headed section is dropped wholesale, before the dev
+// filter and before truncation, so neither the list nor the «+N»
+// counter ever sees the repeats. A heading counts as a version
+// section only when it names a version («جديد» + vX.Y[.Z]); a
+// generic «ما الجديد» / «الجديد في هذا الإصدار» (no version number)
+// is kept. The newest section is picked by VERSION NUMBER, not by
+// position, so the rule holds whether the body lists newest-first
+// (all four live AW bodies) or oldest-first; on a tie the first
+// section wins. Non-version sections are never dropped by this step.
+// Proven by the sweep qa/sweep12-460.ts on the frozen corpus
+// (qa/corpus/rel12-*.json, 170 releases): v1.0.12 42→11, v1.0.11
+// 31→8, v1.0.10 23→12, v1.0.9 11→4, every other body unchanged.
+const VERSION_NUMBER_IN_HEADING = /v?(\d+)\.(\d+)(?:\.(\d+))?/;
+
+function versionFromHeading(text: string): number[] | null {
+  if (!/جديد/.test(text)) return null;
+  const m = text.match(VERSION_NUMBER_IN_HEADING);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
+  // Split into sections: a heading opens one; leading blocks before
+  // the first heading form the opening section.
+  const sections: NoteBlock[][] = [];
+  let current: NoteBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'heading' && current.length > 0) {
+      sections.push(current);
+      current = [];
+    }
+    current.push(block);
+  }
+  if (current.length > 0) {
+    sections.push(current);
+  }
+  const versions = sections.map((section) =>
+    section.length > 0 && section[0].kind === 'heading'
+      ? versionFromHeading(stripTashkeel(section[0].text))
+      : null
+  );
+  let newestIndex = -1;
+  for (let i = 0; i < sections.length; i++) {
+    const v = versions[i];
+    if (v === null) continue;
+    if (
+      newestIndex === -1 ||
+      compareVersions(v, versions[newestIndex] as number[]) > 0
+    ) {
+      newestIndex = i;
+    }
+  }
+  if (newestIndex === -1) return blocks;
+  const kept: NoteBlock[] = [];
+  for (let i = 0; i < sections.length; i++) {
+    if (versions[i] !== null && i !== newestIndex) continue;
+    kept.push(...sections[i]);
+  }
+  return kept;
+}
+
+// Cycle 12, 466 + 468 (RESEARCH-12 B1/B3): STANDING BOILERPLATE —
+// text that is identical in release after release, so it is not a
+// change in any of them. A release body announces ONE release; the
+// app's standing description, its install instructions, its
+// permission notes and its status lines belong on the detail page
+// once, not in every body. The filter sees one body at a time, so
+// this is a literal list (same mechanism as the machine-preamble
+// labels above): fixed strings the workflows emit, matched on
+// distinctive prefixes so trailing wording may vary. Proven by the
+// sweep qa/sweep12-diff.ts on the frozen corpus (170 releases):
+// Sadiq v1.4.17 15→8, v1.4.15 →10, v1.4.14 →8; phone-agent standing
+// paragraphs drop in every body that carries them; Sibaq's
+// question-bank line drops in v1.0.10–16.
+// 466 — Sadiq's fixed 7-bullet template (5 standing features +
+// deep-link scheme + SHA-256 fingerprint; «تذكيرات محلية» ×21,
+// fingerprint ×20, scheme ×20 across 22 releases). The fingerprint
+// is a verification datum, not a change — it belongs on the detail
+// page once (follow-up in BUILD-12), not repeated 20 times.
+// 468 — phone-agent: the WorkManager permissions paragraph (×6
+// consecutive releases), the «البصمة:» block («سيطبعها سجل البناء»
+// ×15), the install paragraph (×12 new wording + ×9 old wording),
+// and Sibaq's «بنك الأسئلة ما زال 1000 سؤال فريد» line (×7).
+// Deliberately NOT here: Sadiq's Android-Auto / lock-screen notes
+// (repeated in v1.4.15 + v1.4.17 only — a two-version repeat, not
+// standing template) and Sibaq's «الحفاظ الكامل على كل مميزات…»
+// bullets (each names a different previous version). Those need the
+// general cross-version rule (previous body as input), which does
+// not fit this single-body filter — see BUILD-12.
+const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
+  // 466 — Sadiq template. The «مصحف» prefix covers both wordings
+  // («…، تفسير، حفظ، وتتبع الختمة» vs «…، تفسير، وتتبع
+  // الختمة»); the «فحص التحديث» pattern requires the template's own
+  // continuation («بطاقة عند فتح التطبيق عند وجود تحديث جديد») —
+  // the bare prefix also matches two genuine AW feature bullets
+  // («…: يفحص وجود إصدار جديد صامتاً…»، «…: إشعار عند توفر إصدار
+  // جديد…»), which must stay. The must-stay Sadiq bullet «فحص
+  // التحديث عند الفتح يعيد المحاولة…» starts differently and is
+  // untouched.
+  /^مصحف متكامل على الويب:/,
+  /^فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد/,
+  /^تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات\.?$/,
+  /^قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف\.?$/,
+  /^تذكيرات محلية بإشعارات أندرويد\.?$/,
+  /^مخطط الرابط المخصص: sadiqalmuslim/,
+  /^بصمة SHA-256 للشهادة:/,
+  // 468 — phone-agent standing paragraphs (single lines in the
+  // bodies; the fingerprint block is a «البصمة:» paragraph plus two
+  // «SHA-…: سيطبعها سجل البناء» bullets).
+  /^ملاحظة عن الأذونات: مكتبة WorkManager/,
+  /^للتثبيت: حمل app-release\.apk/,
+  /^البصمة:$/,
+  /SHA-\d+: سيطبعها سجل البناء/,
+  // 468 — Sibaq question-bank status line (a bullet, v1.5.10–16).
+  /^بنك الأسئلة ما زال [\d٠-٩]+ سؤال فريد/,
+];
+
+export function isStandingBoilerplate(text: string): boolean {
+  const normalized = stripTashkeel(text).trim();
+  return STANDING_BOILERPLATE_PATTERNS.some((re) => re.test(normalized));
+}
+
+// Cycle 12, 467 (RESEARCH-12 B2): dependency / CI / workflow upgrade
+// bullets. The changelog rule is near-unanimous — "Only user-facing
+// changes belong. Skip refactors, test updates, and dependency bumps
+// unless someone notices them" — and the current filter misses this
+// class because its vocabulary (migration/SQL/Supabase) does not
+// cover it. Same marker+token architecture as the rest of the
+// filter: a bare «ترقية» NEVER drops on its own — phone-agent
+// v1.0.14 «قاعدة البيانات كانت ترفض الترقية من النسخ السابقة…
+// فكان التطبيق يغلق فور فتحه» is a user-facing boot-crash fix and
+// stays (it has the upgrade word but NO upgrade token). Every
+// drop below has both halves:
+// - «تحديث تقني: ترقية KSP إلى 2.3.14…» (phone-agent v1.0.28),
+// - «رفع رقم الإصدار إلى 1.0.13» (AW v1.0.13),
+// - «إصلاح سير عمل النشر: … RELEASE_NOTES.md» (phone-agent v1.0.24),
+// - «سير العمل يشغّل الآن اختبارات الوحدة (testDebugUnitTest)»
+//   (phone-agent v1.0.17),
+// - «ترقية إجراءات GitHub إلى Node 24» (Sibaq v1.5.11),
+// - «حارس في CI يفشل البناء إن اختلف رقم الإصدار بين package.json
+//   … وbuild.gradle وسير العمل» (Sadiq v1.4.14),
+// - «ترقية إجراءات سير العمل المهملة (setup-java v5 وNode 24)»
+//   (Sadiq v1.4.13),
+// - and the same family's eighth bullet, «إجراءات سير العمل على
+//   Node 22 (لا 24)» (Sadiq v1.4.14).
+// The borderline «تصليب: علم تحميل التوقيتات يُمسح دائماً
+// (try/finally)…» (Sadiq v1.4.17) stays: a user-visible timing fix
+// described with code terms, with no upgrade token.
+const UPGRADE_MARKER_PATTERN =
+  /ترقي|تحديث تقني|رفع رقم|حارس|إصلاح سير|يشغل الآن|إجراءات/;
+const UPGRADE_TOKEN_PATTERNS: RegExp[] = [
+  /KSP/i,
+  /testDebugUnitTest/,
+  /Node\s*[\d٠-٩]/,
+  /setup-java/i,
+  /actions\//i,
+  /package\.json/i,
+  /build\.gradle/i,
+  /npm ci/i,
+  /RELEASE_NOTES\.md/i,
+  /\bCI\b/,
+  /سير العمل/,
+  /إجراءات GitHub/,
+  /النشر التلقائي/,
+  /سجل البناء/,
+];
+
+export function isDependencyUpgradeText(text: string): boolean {
+  const normalized = stripTashkeel(text);
+  return (
+    UPGRADE_MARKER_PATTERN.test(normalized) &&
+    UPGRADE_TOKEN_PATTERNS.some((re) => re.test(normalized))
+  );
+}
+
 // Drop developer-facing blocks from parsed release notes, in both
 // display modes. A dev heading drops its whole section; a dev paragraph
 // or bullet is dropped on its own; a list left empty by the filter is
@@ -402,9 +724,13 @@ export function isDevFacingText(text: string): boolean {
 // must never reach the compact budget (see stripMachinePreamble).
 export function filterDevBlocks(blocks: NoteBlock[]): NoteBlock[] {
   const stripped = stripMachinePreamble(blocks);
+  // Cycle 12, 460: older version sections go first — a cumulative
+  // body must not carry its repeats into the dev filter or the
+  // compact counter (see dropOlderVersionSections above).
+  const dedupedVersions = dropOlderVersionSections(stripped);
   const out: NoteBlock[] = [];
   let inDevSection = false;
-  for (const block of stripped) {
+  for (const block of dedupedVersions) {
     if (block.kind === 'heading') {
       // Cycle 9, D6/D8: the heading is tashkeel-normalized before
       // matching («المطوّر» → «المطور»), so a vowelled heading still
@@ -435,12 +761,16 @@ export function filterDevBlocks(blocks: NoteBlock[]): NoteBlock[] {
       continue;
     }
     if (block.kind === 'paragraph') {
-      if (!isDevFacingText(block.text)) {
+      // Cycle 12, 466/468: standing boilerplate is not a change in
+      // this release — it drops here, before the dev-facing test.
+      if (!isStandingBoilerplate(block.text) && !isDevFacingText(block.text)) {
         out.push(block);
       }
       continue;
     }
-    const items = block.items.filter((item) => !isDevFacingText(item));
+    const items = block.items.filter(
+      (item) => !isStandingBoilerplate(item) && !isDevFacingText(item)
+    );
     if (items.length > 0) {
       out.push({ kind: 'list', items });
     }
