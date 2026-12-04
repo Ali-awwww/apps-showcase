@@ -21,20 +21,92 @@ import {
   fetchAllRepoReadmes,
   fetchServerReadmes,
 } from './services/readme';
-import { ReadmesMap, ReleasesMap } from './types/app';
+import { AppDefinition, ReadmesMap, ReleasesMap } from './types/app';
+
+// Cycle 17, 498 (HIGH — the 496 lowercasing regression): the slug
+// match is case-insensitive — the single source of truth for
+// renderPage() AND the end-to-end routing tests. Lowercasing only
+// the INPUT (the first 496 fix) broke the two capitalised clean
+// slugs: '/app/AW' lowercased to 'aw' matches nothing, while the
+// verbatim 'AW' matched at HEAD. Folding BOTH sides here means any
+// casing of a real slug resolves — '/app/aw', '/app/AW', '/app/-aw'
+// all find '-AW' — so no caller can break the match by casing alone.
+// Exported so the routing tests compose the REAL matcher with the
+// REAL parseHashRoute (the same composition the app performs),
+// instead of a simulation copy of this logic.
+export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
+  const folded = decodedRepo.toLowerCase();
+  return APPS_CATALOG.find(
+    (item) =>
+      item.repo.toLowerCase() === folded ||
+      getAppRouteSlug(item.repo).toLowerCase() === folded
+  );
+}
+
+// Cycle 17, 496 + 497: normalise a '/app/<slug>' path — shared by
+// the hash and pathname branches of parseHashRoute below. Collapse
+// repeated slashes, strip trailing slashes, drop extra segments
+// after the slug, and resolve the slug against the catalog
+// case-insensitively, returning the canonical clean slug ('/app/AW',
+// '/app/Vibe-coding'). An unknown/retired slug is returned
+// lowercased, so renderPage() still shows the «التطبيق غير موجود»
+// card for it. Returns null when there is no slug ('/app/', '/app//').
+function normaliseAppPath(path: string): string | null {
+  if (!path.startsWith('/app/')) {
+    return null;
+  }
+  const segments = path
+    .slice('/app/'.length)
+    .split('/')
+    .filter((s) => s.length > 0);
+  if (segments.length === 0) {
+    return null;
+  }
+  const matched = findAppBySlug(segments[0]);
+  if (matched) {
+    return `/app/${getAppRouteSlug(matched.repo)}`;
+  }
+  return `/app/${segments[0].toLowerCase()}`;
+}
+
+// Cycle 17, 497: '/new' and '/whats-new', each with an optional
+// trailing slash ('/new/', '/whats-new/'), all mean the «ما الجديد»
+// page. Anything else (including '/new/extra') is not a /new route.
+function normaliseNewPath(path: string): string | null {
+  const segments = path.split('/').filter((s) => s.length > 0);
+  if (
+    segments.length === 1 &&
+    (segments[0] === 'new' || segments[0] === 'whats-new')
+  ) {
+    return '/new';
+  }
+  return null;
+}
 
 export function parseHashRoute(): string {
   const raw = window.location.hash;
   if (raw && raw !== '#' && raw !== '#/') {
     const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
     const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
-    // Alias: #/whats-new is not a real route of its own — it renders the
-    // "ما الجديد" page (#/new). The hash itself is rewritten to #/new by
-    // the hashchange handler below so bookmarks and shared links land on
-    // the canonical route.
-    if (path === '/whats-new') {
-      return '/new';
+    // Cycle 17, 497: the hash branch is normalised the same way as
+    // the pathname branch (496 covered pathnames only, and the hash
+    // is the app's CANONICAL route form). '#/app/phone-agent/',
+    // '#/app/Phone-Agent', '#/app/phone-agent/extra' and
+    // '#/app//phone-agent' all used to land on the not-found card.
+    // The '#/whats-new' alias (and its trailing-slash form) renders
+    // the "ما الجديد" page (#/new); the hash itself is rewritten to
+    // #/new by the hashchange handler below so bookmarks and shared
+    // links land on the canonical route.
+    const newRoute = normaliseNewPath(path);
+    if (newRoute) {
+      return newRoute;
     }
+    const appRoute = normaliseAppPath(path);
+    if (appRoute) {
+      return appRoute;
+    }
+    // Unchanged: any other hash path ('/tutorials', …) is returned
+    // verbatim — renderPage() sends it home, as before.
     return path;
   }
   // Cycle 16, 489: the hash is empty, so derive the route from the
@@ -43,15 +115,16 @@ export function parseHashRoute(): string {
   // (the branch above). /app/<slug> reuses the existing renderPage()
   // /app/ handling, including the «التطبيق غير موجود» card for
   // unknown/retired slugs — nothing is duplicated here.
+  // Cycle 17, 497: '/new/' and '/whats-new/' (trailing slash) mean
+  // '/new' here too — they used to show home.
   const pathname = window.location.pathname;
-  if (pathname === '/new' || pathname === '/whats-new') {
-    return '/new';
+  const newRoute = normaliseNewPath(pathname);
+  if (newRoute) {
+    return newRoute;
   }
-  if (pathname.startsWith('/app/')) {
-    const slug = pathname.slice('/app/'.length);
-    if (slug) {
-      return `/app/${slug}`;
-    }
+  const appRoute = normaliseAppPath(pathname);
+  if (appRoute) {
+    return appRoute;
   }
   return '/';
 }
@@ -286,11 +359,10 @@ export default function App() {
 
       // Accept both the raw repo name ("-AW") and the clean route slug
       // ("AW") — old links keep working, new links look clean.
-      const matchedApp = APPS_CATALOG.find(
-        (item) =>
-          item.repo === decodedRepo ||
-          getAppRouteSlug(item.repo) === decodedRepo
-      );
+      // Cycle 17, 498: the match itself is case-insensitive
+      // (findAppBySlug folds both sides), so no caller can break it
+      // by casing alone.
+      const matchedApp = findAppBySlug(decodedRepo);
 
       return (
         <AppDetailPage
