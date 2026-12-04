@@ -1,5 +1,6 @@
 // Cycle 7 — /api/releases (backlog 258): the previous-versions list,
 // same GitHub-fetch + KV-cache pattern as /api/latest.
+import { readFileSync } from 'node:fs';
 import { getRepoReleases } from '../functions/api/_lib/latest';
 import { onRequestGet } from '../functions/api/releases';
 import { fetchPreviousReleases } from '../src/services/releases';
@@ -256,7 +257,15 @@ describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
     void store;
   });
 
-  test('endpoint: hasMore is true on a full page, false otherwise', async () => {
+  // Cycle 10, R6: the cycle-8 test below asserted the old heuristic
+  // (`hasMore` true on ANY full page). The endpoint now derives it
+  // from the exact total when known — a full LAST page (total an exact
+  // multiple of the limit) has no more pages, so the visitor is spared
+  // the extra empty «عرض المزيد» click. The heuristic survives only
+  // when the total could not be determined (null).
+  test('endpoint: hasMore is false on a full last page, true otherwise', async () => {
+    // No Link header: a single page of 2 is the whole history, so the
+    // total is 2 and a full page of limit 2 has nothing beyond it.
     globalThis.fetch = (async () => ({
       ok: true,
       status: 200,
@@ -271,7 +280,8 @@ describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
     const fullJson = (await full.json()) as Record<string, unknown>;
     expect(full.status).toBe(200);
     expect(fullJson.limit).toBe(2);
-    expect(fullJson.hasMore).toBe(true);
+    expect(fullJson.totalReleases).toBe(2);
+    expect(fullJson.hasMore).toBe(false);
     expect((fullJson.releases as unknown[]).length).toBe(2);
 
     globalThis.fetch = (async () => ({
@@ -287,6 +297,78 @@ describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
     });
     const partialJson = (await partial.json()) as Record<string, unknown>;
     expect(partialJson.hasMore).toBe(false);
+  });
+
+  test('endpoint (R6): exact multiple of the limit — full page 2 of 20 has no more', async () => {
+    // Page 2 is the last page (no rel="next"): total = 10 + 10 = 20.
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => manyReleases(10),
+    })) as any;
+    const res = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=2'
+      ),
+      env: {},
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json.totalReleases).toBe(20);
+    expect(json.hasMore).toBe(false);
+  });
+
+  test('endpoint (R6): full middle page still has more (total 25, page 2 of 10)', async () => {
+    const link =
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=3>; rel="last", ' +
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=3>; rel="next"';
+    globalThis.fetch = (async (url: any) => {
+      const u = String(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name: string) => (name === 'link' ? link : null) },
+        json: async () =>
+          u.includes('page=3') ? manyReleases(5) : manyReleases(10),
+      };
+    }) as any;
+    const res = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=2'
+      ),
+      env: {},
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    // (3 − 1) × 10 + 5 last-page items = 25.
+    expect(json.totalReleases).toBe(25);
+    expect(json.hasMore).toBe(true);
+  });
+
+  test('endpoint (R6): total unknown (last-page fetch fails) falls back to the full-page heuristic', async () => {
+    const link =
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=2>; rel="last", ' +
+      '<https://api.github.com/repos/Ali-awwww/abu-jrin-market/releases?per_page=10&page=2>; rel="next"';
+    globalThis.fetch = (async (url: any) => {
+      const u = String(url);
+      if (u.includes('page=2')) {
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name: string) => (name === 'link' ? link : null) },
+        json: async () => manyReleases(10),
+      };
+    }) as any;
+    const res = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=1'
+      ),
+      env: {},
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json.totalReleases).toBeNull();
+    expect(json.hasMore).toBe(true);
   });
 
   test('endpoint: unknown repo is 400, missing limit defaults to 10', async () => {
@@ -551,5 +633,82 @@ describe('real pagination (cycle 9, (ح5) 398/408)', () => {
     const result = await fetchPreviousReleases('abu-jrin-market', 'v1.5.10');
     expect(result?.page).toBe(1);
     expect(result?.totalReleases).toBeNull();
+  });
+});
+
+describe('dev server mounts (cycle 10, O4/R13 + 451)', () => {
+  test('/api/latest and GET /api/chat are mounted in server.ts', () => {
+    const server = readFileSync(
+      new URL('../server.ts', import.meta.url),
+      'utf8'
+    );
+    expect(server.includes("app.get('/api/latest'")).toBe(true);
+    expect(server.includes('latestOnRequestGet')).toBe(true);
+    expect(server.includes("app.get('/api/chat'")).toBe(true);
+    expect(server.includes('chatQuotaOnRequestGet')).toBe(true);
+    // Mounted BEFORE the Vite middleware / SPA fallback, like
+    // /api/releases — otherwise they answer with index.html.
+    expect(
+      server.indexOf("app.get('/api/latest'") <
+        server.indexOf('vite.middlewares')
+    ).toBe(true);
+    // Cycle 10, 451: the quota is per-IP, so GET /api/chat forwards
+    // the client-IP headers into the Functions request — a bare
+    // `new Request(url)` carries none and the handler fails closed.
+    expect(server.includes("'cf-connecting-ip'")).toBe(true);
+    expect(server.includes("'x-forwarded-for'")).toBe(true);
+  });
+});
+
+describe('fetchPreviousReleases (cycle 10, 454 — the latest is excluded, the total is not)', () => {
+  test('excludedCurrentTag is true when the fetched page held the latest tag', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fetchError: false,
+        hasMore: true,
+        limit: 10,
+        page: 1,
+        totalReleases: 227,
+        releases: [
+          { tag: 'v1.4.1+326', publishedAt: '2026-12-04T08:33:00Z' },
+          { tag: 'v1.4.0+325', publishedAt: '2026-12-03T10:00:00Z' },
+        ],
+      }),
+    })) as any;
+    const result = await fetchPreviousReleases(
+      'muslim-assistant',
+      'v1.4.1+326'
+    );
+    // The latest is filtered out of the list, but the flag says so —
+    // the detail page shows 227 − 1 = 226, not 227.
+    expect(result?.releases.map((r) => r.tag)).toEqual(['v1.4.0+325']);
+    expect(result?.excludedCurrentTag).toBe(true);
+    expect(result?.totalReleases).toBe(227);
+  });
+
+  test('excludedCurrentTag is false when no fetched page held the latest tag', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        fetchError: false,
+        hasMore: false,
+        limit: 10,
+        page: 2,
+        totalReleases: 227,
+        releases: [
+          { tag: 'v1.4.0+325', publishedAt: '2026-12-03T10:00:00Z' },
+        ],
+      }),
+    })) as any;
+    const result = await fetchPreviousReleases(
+      'muslim-assistant',
+      'v1.4.1+326',
+      10,
+      2
+    );
+    expect(result?.excludedCurrentTag).toBe(false);
   });
 });
