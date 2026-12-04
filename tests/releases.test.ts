@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { getRepoReleases } from '../functions/api/_lib/latest';
 import { onRequestGet } from '../functions/api/releases';
+import { onRequestGet as readmesOnRequestGet } from '../functions/api/readmes';
 import { fetchPreviousReleases } from '../src/services/releases';
 
 const MA_RELEASE = {
@@ -1009,6 +1010,70 @@ describe('dev server mounts (cycle 10, O4/R13 + 451)', () => {
     // `new Request(url)` carries none and the handler fails closed.
     expect(server.includes("'cf-connecting-ip'")).toBe(true);
     expect(server.includes("'x-forwarded-for'")).toBe(true);
+  });
+});
+
+describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
+  test('/api/readmes is mounted in server.ts (same pattern as /api/releases)', () => {
+    const server = readFileSync(
+      new URL('../server.ts', import.meta.url),
+      'utf8'
+    );
+    expect(server.includes("app.get('/api/readmes'")).toBe(true);
+    expect(server.includes('readmesOnRequestGet')).toBe(true);
+    // The mount passes the dev KV + GITHUB_TOKEN as env, like
+    // /api/releases — without the env the handler has no cache.
+    expect(server.includes('VISITS_KV: devKv')).toBe(true);
+    // Mounted BEFORE the Vite middleware / SPA fallback, like
+    // /api/releases — otherwise it answers with index.html.
+    expect(
+      server.indexOf("app.get('/api/readmes'") <
+        server.indexOf('vite.middlewares')
+    ).toBe(true);
+    // The top-of-file mount list (cycle-8 comment block) names
+    // readmes too, so the comment stays true.
+    const head = server.slice(0, server.indexOf("import { onRequestGet"));
+    expect(head.includes('/api/readmes')).toBe(true);
+  });
+
+  test('the mounted handler answers JSON for the five apps (not the SPA page)', async () => {
+    // Direct handler invocation with a stubbed GitHub fetch — the
+    // same proof the mount gives in dev: a JSON body with all five
+    // readmes, never index.html. (No live server is spawned in this
+    // suite; the mount itself is pinned by the source test above.)
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '# Test README',
+      })) as any;
+      const { kv } = fakeKv();
+      const res = await readmesOnRequestGet({
+        request: new Request('http://localhost:3000/api/readmes'),
+        env: { VISITS_KV: kv, GITHUB_TOKEN: '' },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toContain('application/json');
+      const body = (await res.json()) as {
+        ok: boolean;
+        apps: { repo: string; status: string; markdown: string | null }[];
+      };
+      expect(body.ok).toBe(true);
+      expect(body.apps.map((a) => a.repo)).toEqual([
+        'phone-agent',
+        'abu-jrin-market',
+        '-Vibe-coding',
+        '-AW',
+        'crash-diagnoser',
+      ]);
+      for (const app of body.apps) {
+        expect(app.status).toBe('ready');
+        expect(app.markdown).toBe('# Test README');
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 
