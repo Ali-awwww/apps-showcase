@@ -396,6 +396,101 @@ describe('getRepoReleases limit + hasMore (cycle 8, (ح4) 329)', () => {
   });
 });
 
+describe('535 — /api/releases ?repo= accepts clean slugs + any casing (cycle 18)', () => {
+  // CONTRACT CHANGE (SPEC-18 §3): cycle-17 QA O1 pinned ?repo=AW →
+  // 400 as "specified contract". That pin is revised: the router has
+  // accepted every slug casing since 498, so the API must match it.
+  // No test ever asserted the old 400 for a canonical slug (the only
+  // ?repo= 400 pins are nope / not-a-repo / retired repos — all still
+  // 400 after this change), so these are new tests, not rewrites.
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const okListFetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => [MA_RELEASE_OLD],
+  })) as any;
+
+  test('?repo=<clean slug / any casing> → 200 with the raw repo', async () => {
+    for (const [param, rawRepo] of [
+      ['AW', '-AW'],
+      ['Vibe-coding', '-Vibe-coding'],
+      ['-aw', '-AW'],
+      ['-AW', '-AW'],
+      ['Phone-Agent', 'phone-agent'],
+      ['PHONE-AGENT', 'phone-agent'],
+      ['vibe-coding', '-Vibe-coding'],
+    ] as const) {
+      globalThis.fetch = okListFetch;
+      const res = await onRequestGet({
+        request: new Request(
+          `https://example.invalid/api/releases?repo=${encodeURIComponent(param)}`
+        ),
+        env: {},
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as Record<string, unknown>;
+      expect(json.ok).toBe(true);
+      expect(json.repo).toBe(rawRepo);
+    }
+  });
+
+  test('?repo=<retired> / ?repo=<unknown> still 400 without touching GitHub', async () => {
+    const throwingFetch = (async () => {
+      throw new Error('must not fetch for a rejected repo');
+    }) as any;
+    globalThis.fetch = throwingFetch;
+    for (const param of ['muslim-assistant', 'not-a-repo']) {
+      const res = await onRequestGet({
+        request: new Request(
+          `https://example.invalid/api/releases?repo=${param}`
+        ),
+        env: {},
+      });
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { ok: boolean; error: string };
+      expect(body.ok).toBe(false);
+      expect(body.error).toBe('يرجى تحديد تطبيق صحيح من تطبيقات المنصة.');
+    }
+  });
+});
+
+describe('535 — resolveRepoParam (cycle 18)', () => {
+  // The shared normaliser behind both ?repo= handlers (see
+  // functions/api/_lib/latest.ts): raw repo, clean slug, or any
+  // casing of either → the raw repo name; anything else → null.
+  // ALLOWED_REPOS itself is NOT widened — it still holds exactly
+  // the five raw repo names.
+  test('maps clean slugs and any casing to the raw repo; rejects the rest', async () => {
+    const { resolveRepoParam } = await import(
+      '../functions/api/_lib/latest'
+    );
+    expect(resolveRepoParam('phone-agent')).toBe('phone-agent');
+    expect(resolveRepoParam('Phone-Agent')).toBe('phone-agent');
+    expect(resolveRepoParam('PHONE-AGENT')).toBe('phone-agent');
+    expect(resolveRepoParam('AW')).toBe('-AW');
+    expect(resolveRepoParam('aw')).toBe('-AW');
+    expect(resolveRepoParam('-aw')).toBe('-AW');
+    expect(resolveRepoParam('-AW')).toBe('-AW');
+    expect(resolveRepoParam('Vibe-coding')).toBe('-Vibe-coding');
+    expect(resolveRepoParam('VIBE-CODING')).toBe('-Vibe-coding');
+    expect(resolveRepoParam('-Vibe-coding')).toBe('-Vibe-coding');
+    expect(resolveRepoParam('crash-diagnoser')).toBe('crash-diagnoser');
+    expect(resolveRepoParam('Crash-Diagnoser')).toBe('crash-diagnoser');
+    expect(resolveRepoParam('abu-jrin-market')).toBe('abu-jrin-market');
+    expect(resolveRepoParam('  AW  ')).toBe('-AW');
+    expect(resolveRepoParam('muslim-assistant')).toBeNull();
+    expect(resolveRepoParam('Muslim-Assistant')).toBeNull();
+    expect(resolveRepoParam('not-a-repo')).toBeNull();
+    expect(resolveRepoParam('')).toBeNull();
+    expect(resolveRepoParam('   ')).toBeNull();
+  });
+});
+
 describe('fetchPreviousReleases limit passthrough (cycle 8, (ح4) 329)', () => {
   const originalFetch = globalThis.fetch;
 
@@ -1153,6 +1248,48 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     expect(body.ok).toBe(false);
     expect(typeof body.error).toBe('string');
     expect(body.error.length).toBeGreaterThan(0);
+  });
+
+  test('535 (cycle 18): ?repo=<clean slug / any casing> → 200 with that one README (CONTRACT CHANGE, SPEC-18 §3)', async () => {
+    // Cycle-17 QA O1 pinned ?repo=AW → 400; revised in cycle 18 —
+    // the router accepts every slug casing since 498, so the API
+    // must match it. The response still carries the RAW repo name.
+    for (const [param, rawRepo] of [
+      ['AW', '-AW'],
+      ['Vibe-coding', '-Vibe-coding'],
+      ['-aw', '-AW'],
+      ['Phone-Agent', 'phone-agent'],
+    ] as const) {
+      const res = await callReadmes(
+        `http://localhost:3000/api/readmes?repo=${encodeURIComponent(param)}`,
+        okFetch
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        apps: { repo: string; status: string; markdown: string | null }[];
+      };
+      expect(body.ok).toBe(true);
+      expect(body.apps.map((a) => a.repo)).toEqual([rawRepo]);
+      expect(body.apps[0].status).toBe('ready');
+      expect(body.apps[0].markdown).toBe('# Test README');
+    }
+  });
+
+  test('535 (cycle 18): ?repo=<retired> still 400 without touching GitHub', async () => {
+    const throwingFetch = (async () => {
+      throw new Error('must not fetch for a retired repo');
+    }) as any;
+    for (const param of ['muslim-assistant', 'adhan-reminder']) {
+      const res = await callReadmes(
+        `http://localhost:3000/api/readmes?repo=${param}`,
+        throwingFetch
+      );
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { ok: boolean; error: string };
+      expect(body.ok).toBe(false);
+      expect(body.error).toBe('يرجى تحديد تطبيق صحيح من تطبيقات المنصة.');
+    }
   });
 
   test('?repo= (empty) behaves like no param → 200 with all 5', async () => {
