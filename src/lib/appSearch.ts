@@ -17,8 +17,9 @@ import type { AppDefinition } from '../types/app';
 //   ة → ه (teh marbuta → heh)
 //   ى → ي (alef maksura → yeh)
 //   ؤ → و, ئ → ي (hamza on a seat → the bare letter)
-//   tashkeel U+064B–U+0652 (incl. shadda U+0651), superscript alef
-//   U+0670 and tatweel U+0640 are stripped.
+//   tashkeel U+064B–U+0655 (incl. shadda U+0651 and the combining
+//   maddah / hamza-above / hamza-below U+0653–U+0655, cycle 21 N4),
+//   superscript alef U+0670 and tatweel U+0640 are stripped.
 // Latin text is untouched apart from toLowerCase(), so English
 // queries behave exactly as before.
 export function normaliseArabicSearchText(text: string): string {
@@ -29,7 +30,7 @@ export function normaliseArabicSearchText(text: string): string {
     .replace(/ى/g, 'ي')
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
-    .replace(/[\u064B-\u0652\u0670\u0640]/g, '');
+    .replace(/[\u064B-\u0655\u0670\u0640]/g, '');
 }
 
 export function matchesAppSearch(
