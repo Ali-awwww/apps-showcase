@@ -15,12 +15,14 @@
 //
 // Cycle 8, (ح4) 329: `?limit=` (1–30, default 10) — the list used to
 // be silently capped at 10 fetched / 9 shown, and the visitor saw 9
-// rows and assumed that was the whole history. `hasMore` is true when
-// GitHub returned a FULL page (items.length >= limit): there may be
-// older releases beyond it — a pagination heuristic, not a count,
-// because the list endpoint reports no total. The client answers it
-// with an «عرض المزيد» control (limit 30) and a link to the full
-// releases page on GitHub.
+// rows and assumed that was the whole history. `hasMore` used to be
+// true when GitHub returned a FULL page (items.length >= limit): there
+// may be older releases beyond it — a pagination heuristic, not a
+// count, because the list endpoint reports no total. Cycle 10, R6:
+// since cycle 9 the exact total IS known (408, Link header), so
+// `hasMore` is derived from it when available (see below); the
+// full-page heuristic survives only as the fallback when the total
+// could not be determined.
 // Cycle 9, (ح5) 398: `?page=` (1-based, default 1) — real pagination.
 // The cycle-8 «عرض المزيد» re-fetched limit 30 and REPLACED the list,
 // so for a repo with > 30 releases (Muslim Assistant) the button looped
@@ -81,6 +83,19 @@ export async function onRequestGet(context: any): Promise<Response> {
       ? Math.max(1, Math.floor(pageRaw))
       : RELEASES_DEFAULT_PAGE;
     const result = await getRepoReleases(context?.env, repo, limit, page);
+    // Cycle 10, R6: `hasMore` is derived from the exact total when
+    // GitHub's Link header supplied it — (page − 1) × limit + this
+    // page's items < total means older releases really exist. The
+    // cycle-8 heuristic (`items.length >= limit`) lied exactly when
+    // the total was a multiple of the limit (30 releases, limit 10:
+    // page 3 came back full, so `hasMore` was true and the visitor
+    // needed one extra empty «عرض المزيد» click before the button
+    // hid itself). With no total (null) the heuristic stays as the
+    // fallback — a full page may still hide one empty click.
+    const hasMore =
+      result.totalReleases != null
+        ? (page - 1) * limit + result.items.length < result.totalReleases
+        : result.items.length >= limit;
     return jsonResponse(
       {
         ok: true,
@@ -93,7 +108,7 @@ export async function onRequestGet(context: any): Promise<Response> {
         page,
         totalReleases: result.totalReleases,
         // Full page returned — older releases may exist beyond it.
-        hasMore: result.items.length >= limit,
+        hasMore,
         releases: result.items,
       },
       200
