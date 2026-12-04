@@ -716,6 +716,44 @@ export async function getRepoReleases(
     };
   };
 
+  // Cycle 12 (BUILD-11 non-blocking 2): the shift check below used
+  // to cost one live GitHub call per page > 1 (fetch the newest
+  // release, per_page=1) — so an excluded walk cost up to 4 GitHub
+  // calls per page. The newest tag is now recorded in the page-1
+  // cache payload whenever page 1 is fetched live, and the shift
+  // check reads it from that cached entry first (a KV read, not a
+  // GitHub call); the live fetch survives as the fallback when page
+  // 1 is not cached yet. The recorded tag is exactly as fresh as
+  // page 1's cache (same 5-minute TTL), so the walk stays
+  // internally consistent with the page-1 snapshot it started from.
+  // Freshness guard: a cached entry older than the TTL is ignored,
+  // exactly like the fresh-cache read in step 1 above.
+  const cachedNewestTag = async (): Promise<string | null> => {
+    if (!kv || typeof kv.get !== 'function') return null;
+    try {
+      const page1Raw = await kv.get(
+        releasesCacheKey(repo, clampedLimit, 1, excludedTag)
+      );
+      if (!page1Raw) return null;
+      const page1 = JSON.parse(page1Raw) as {
+        fetchedAt: number;
+        newestTag?: string | null;
+      };
+      if (
+        page1 &&
+        typeof page1.fetchedAt === 'number' &&
+        typeof page1.newestTag === 'string' &&
+        page1.newestTag !== '' &&
+        Date.now() - page1.fetchedAt < RELEASES_CACHE_TTL_SECONDS * 1000
+      ) {
+        return page1.newestTag;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   // 1) Fresh KV cache (5 minutes).
   if (kv && typeof kv.get === 'function') {
     try {
@@ -842,6 +880,16 @@ export async function getRepoReleases(
     liveFetchError = true;
   }
 
+  // Cycle 12 (BUILD-11 non-blocking 2): the newest tag is the first
+  // item of the raw GitHub page-1 fetch, BEFORE exclusion — record
+  // it so later pages can answer the shift check from the cached
+  // page-1 entry instead of a live GitHub call (see cachedNewestTag
+  // above). Only page 1 knows it; other pages record null.
+  const liveNewestTag =
+    clampedPage === 1 && liveItems !== null && liveItems.length > 0
+      ? liveItems[0].tag
+      : null;
+
   // Cycle 11, 454 (residual): exclude the current tag SERVER-side, so
   // page 1 returns `limit` PREVIOUS releases and pagination stays
   // aligned — the client used to fetch 10, drop the latest, and show
@@ -900,7 +948,15 @@ export async function getRepoReleases(
       }
       liveItems = rest;
     } else if (clampedPage > 1) {
-      const newest = await fetchFirstReleaseItem(1);
+      // Cycle 12 (BUILD-11 non-blocking 2): answer the shift check
+      // from the cached page-1 entry when it carries a fresh
+      // newestTag — a KV read, not a GitHub call. The live fetch
+      // survives as the fallback when page 1 is not cached yet.
+      const cachedTag = await cachedNewestTag();
+      const newest =
+        cachedTag !== null
+          ? { tag: cachedTag }
+          : await fetchFirstReleaseItem(1);
       if (newest && newest.tag === excludedTag) {
         liveExcludedCurrentTag = true;
         const rest = liveItems.slice(1);
@@ -938,6 +994,11 @@ export async function getRepoReleases(
             fetchError: liveFetchError,
             totalReleases: liveTotal,
             excludedCurrentTag: liveExcludedCurrentTag,
+            // Cycle 12 (BUILD-11 non-blocking 2): the newest tag, so
+            // a later page's shift check can read it from this
+            // cached page-1 entry instead of a live GitHub call.
+            // Undefined on other pages (JSON drops the key).
+            newestTag: liveNewestTag ?? undefined,
           }),
           { expirationTtl: RELEASES_CACHE_TTL_SECONDS }
         );
