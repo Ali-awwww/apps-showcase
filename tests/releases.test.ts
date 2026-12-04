@@ -636,6 +636,308 @@ describe('real pagination (cycle 9, (ح5) 398/408)', () => {
   });
 });
 
+describe('server-side exclusion (cycle 11, 454 residual) + R12 parsed last-page count', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  // A tiny fake GitHub: `total` releases v1.0.100, v1.0.99, … newest
+  // first, paginated by per_page/page exactly like the real API, with
+  // a correct Link header (rel="next" + rel="last"). The mock answers
+  // EVERY GitHub call the code makes — the page fetch, the last-page
+  // fetch for the total, the per_page=1 newest check and the per_page=1
+  // top-up — so the pagination arithmetic is exercised end to end.
+  function fakeGitHubUniverse(total: number, malformedOnLastPage = 0) {
+    const all = Array.from({ length: total }, (_, i) => ({
+      tag_name: `v1.0.${100 - i}`,
+      published_at: '2026-12-03T11:56:00Z',
+      body: 'x',
+      html_url: 'https://example.invalid/r',
+      assets: [],
+    }));
+    return (async (url: any) => {
+      const u = new URL(String(url));
+      const perPage = Number(u.searchParams.get('per_page') ?? '10');
+      const pageNo = Number(u.searchParams.get('page') ?? '1');
+      const lastPage = Math.max(1, Math.ceil(total / perPage));
+      let slice: any[] = all.slice((pageNo - 1) * perPage, pageNo * perPage);
+      if (malformedOnLastPage > 0 && pageNo === lastPage) {
+        // Malformed entries (no tag_name): parseReleaseRaw drops them.
+        slice = [
+          ...slice,
+          ...Array.from({ length: malformedOnLastPage }, () => ({
+            published_at: '2026-12-03T11:56:00Z',
+            body: 'x',
+            html_url: 'https://example.invalid/r',
+            assets: [],
+          })),
+        ];
+      }
+      const links: string[] = [];
+      if (pageNo < lastPage) {
+        links.push(
+          `<https://api.github.com/x?per_page=${perPage}&page=${pageNo + 1}>; rel="next"`
+        );
+      }
+      if (lastPage > 1) {
+        links.push(
+          `<https://api.github.com/x?per_page=${perPage}&page=${lastPage}>; rel="last"`
+        );
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) =>
+            name === 'link' ? links.join(', ') : null,
+        },
+        json: async () => slice,
+      };
+    }) as any;
+  }
+
+  test('page 1 with excludeTag returns 10 PREVIOUS releases (top-up from page 2)', async () => {
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const result = await getRepoReleases(
+      {},
+      'abu-jrin-market',
+      10,
+      1,
+      'v1.0.100'
+    );
+    // GitHub page 1 minus the latest (v1.0.100) is 9 — the 10th row
+    // is the top-up, the first item of GitHub page 2 (v1.0.90).
+    expect(result.items.map((i) => i.tag)).toEqual([
+      'v1.0.99',
+      'v1.0.98',
+      'v1.0.97',
+      'v1.0.96',
+      'v1.0.95',
+      'v1.0.94',
+      'v1.0.93',
+      'v1.0.92',
+      'v1.0.91',
+      'v1.0.90',
+    ]);
+    expect(result.excludedCurrentTag).toBe(true);
+    // The raw total still counts all 28 releases (2×10 + 8).
+    expect(result.totalReleases).toBe(28);
+  });
+
+  test('page 2 with excludeTag is shifted, not repeated: no dup, no gap', async () => {
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const result = await getRepoReleases(
+      {},
+      'abu-jrin-market',
+      10,
+      2,
+      'v1.0.100'
+    );
+    // Page 1 already showed …v1.0.90 as its 10th row, so page 2 must
+    // start at v1.0.89 (GitHub page 2 minus its first item, topped up
+    // with the first item of GitHub page 3, v1.0.80).
+    expect(result.items.map((i) => i.tag)).toEqual([
+      'v1.0.89',
+      'v1.0.88',
+      'v1.0.87',
+      'v1.0.86',
+      'v1.0.85',
+      'v1.0.84',
+      'v1.0.83',
+      'v1.0.82',
+      'v1.0.81',
+      'v1.0.80',
+    ]);
+    expect(result.excludedCurrentTag).toBe(true);
+    expect(result.totalReleases).toBe(28);
+  });
+
+  test('last page with excludeTag ends exactly at 27 shown, hasMore false at the endpoint', async () => {
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const result = await getRepoReleases(
+      {},
+      'abu-jrin-market',
+      10,
+      3,
+      'v1.0.100'
+    );
+    // Filtered total 27 = 2×10 + 7: the tail is v1.0.79…v1.0.73.
+    expect(result.items.map((i) => i.tag)).toEqual([
+      'v1.0.79',
+      'v1.0.78',
+      'v1.0.77',
+      'v1.0.76',
+      'v1.0.75',
+      'v1.0.74',
+      'v1.0.73',
+    ]);
+    expect(result.excludedCurrentTag).toBe(true);
+    expect(result.totalReleases).toBe(28);
+
+    const res = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=3&excludeTag=v1.0.100'
+      ),
+      env: {},
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json.totalReleases).toBe(28);
+    expect(json.excludedCurrentTag).toBe(true);
+    // (3−1)×10 + 7 = 27 < 28−1 = 27 is false — no phantom release.
+    expect(json.hasMore).toBe(false);
+    expect((json.releases as unknown[]).length).toBe(7);
+  });
+
+  test('endpoint page 1 with excludeTag: 10 rows, hasMore true, total raw', async () => {
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const res = await onRequestGet({
+      request: new Request(
+        'https://example.invalid/api/releases?repo=abu-jrin-market&limit=10&page=1&excludeTag=v1.0.100'
+      ),
+      env: {},
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    expect((json.releases as unknown[]).length).toBe(10);
+    expect(json.totalReleases).toBe(28);
+    expect(json.excludedCurrentTag).toBe(true);
+    expect(json.hasMore).toBe(true);
+  });
+
+  test('excludeTag absent from the list: nothing excluded, total as-is (two caches racing)', async () => {
+    globalThis.fetch = fakeGitHubUniverse(28);
+    const result = await getRepoReleases(
+      {},
+      'abu-jrin-market',
+      10,
+      1,
+      'v9.9.9'
+    );
+    expect(result.items.map((i) => i.tag)[0]).toBe('v1.0.100');
+    expect(result.items.length).toBe(10);
+    expect(result.excludedCurrentTag).toBe(false);
+    expect(result.totalReleases).toBe(28);
+  });
+
+  test('R12: a malformed last-page entry does not inflate the total', async () => {
+    // 27 valid releases: the last GitHub page (page 3) carries 7 valid
+    // entries + 1 malformed entry without tag_name. The total must be
+    // 20 + 7 = 27 — counting the raw page (8 entries) would say 28.
+    globalThis.fetch = fakeGitHubUniverse(27, 1);
+    const result = await getRepoReleases({}, 'abu-jrin-market', 10, 1);
+    expect(result.items.length).toBe(10);
+    expect(result.totalReleases).toBe(27);
+  });
+
+  test('the KV cache key separates excluded from unfiltered pages', async () => {
+    let calls = 0;
+    globalThis.fetch = ((async (...args: any[]) => {
+      calls += 1;
+      return fakeGitHubUniverse(28)(...args);
+    }) as any);
+    const kv = fakeKv();
+    const env = { VISITS_KV: kv.kv };
+    await getRepoReleases(env, 'abu-jrin-market', 10, 1, 'v1.0.100');
+    await getRepoReleases(env, 'abu-jrin-market', 10, 1, 'v1.0.100');
+    // One excluded page-1 fetch = 3 GitHub calls (page + last page for
+    // the total + per_page=1 top-up); the second identical call reads
+    // the cache and makes none.
+    expect(calls).toBe(3);
+    expect(
+      kv.store.has(
+        'releases:abu-jrin-market:v1:limit-10:page-1:exclude-v1.0.100'
+      )
+    ).toBe(true);
+    // …but the same page WITHOUT the exclusion is a different key and
+    // fetches live again (it must not serve the filtered page):
+    // page + last page = 2 more calls.
+    await getRepoReleases(env, 'abu-jrin-market', 10, 1);
+    expect(calls).toBe(5);
+    expect(
+      kv.store.has('releases:abu-jrin-market:v1:limit-10:page-1')
+    ).toBe(true);
+  });
+
+  test('a failed top-up returns the short page but does NOT cache it (live-walk finding)', async () => {
+    // The live walk's limit=30 page 1 came back with 29 of 30 rows
+    // when its top-up hit a transient GitHub failure — and that short
+    // page would then have served one missing release for 5 minutes.
+    // A degraded page is served (not failed) but never stored.
+    let topUpCalls = 0;
+    const universe = fakeGitHubUniverse(28);
+    globalThis.fetch = (async (url: any) => {
+      const u = String(url);
+      if (u.includes('per_page=1') && u.includes('page=11')) {
+        topUpCalls += 1;
+        if (topUpCalls === 1) {
+          return { ok: false, status: 500, json: async () => ({}) };
+        }
+      }
+      return universe(url);
+    }) as any;
+    const kv = fakeKv();
+    const env = { VISITS_KV: kv.kv };
+    const first = await getRepoReleases(
+      env,
+      'abu-jrin-market',
+      10,
+      1,
+      'v1.0.100'
+    );
+    expect(first.items.length).toBe(9);
+    expect(first.excludedCurrentTag).toBe(true);
+    expect(first.totalReleases).toBe(28);
+    expect(
+      kv.store.has(
+        'releases:abu-jrin-market:v1:limit-10:page-1:exclude-v1.0.100'
+      )
+    ).toBe(false);
+    // The second call re-fetches live (no cache hit) and the top-up
+    // works this time: the full 10 rows, nothing lost.
+    const second = await getRepoReleases(
+      env,
+      'abu-jrin-market',
+      10,
+      1,
+      'v1.0.100'
+    );
+    expect(second.items.length).toBe(10);
+    expect(second.items.map((i) => i.tag)[9]).toBe('v1.0.90');
+    expect(topUpCalls).toBe(2);
+  });
+
+  test('fetchPreviousReleases sends ?excludeTag= (encoded +) and trusts the server flag', async () => {
+    let seenUrl = '';
+    globalThis.fetch = (async (url: any) => {
+      seenUrl = String(url);
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          fetchError: false,
+          hasMore: true,
+          limit: 10,
+          page: 1,
+          totalReleases: 228,
+          excludedCurrentTag: true,
+          // Already filtered server-side: the latest is absent.
+          releases: [
+            { tag: 'v1.4.1+326', publishedAt: '2026-12-04T08:33:00Z' },
+          ],
+        }),
+      };
+    }) as any;
+    const result = await fetchPreviousReleases(
+      'muslim-assistant',
+      'v1.4.2+327'
+    );
+    expect(seenUrl).toContain('excludeTag=v1.4.2%2B327');
+    expect(result?.releases.map((r) => r.tag)).toEqual(['v1.4.1+326']);
+    expect(result?.excludedCurrentTag).toBe(true);
+    expect(result?.totalReleases).toBe(228);
+  });
+});
 describe('dev server mounts (cycle 10, O4/R13 + 451)', () => {
   test('/api/latest and GET /api/chat are mounted in server.ts', () => {
     const server = readFileSync(
