@@ -159,25 +159,50 @@ function normaliseNewPath(path: string): string | null {
   return null;
 }
 
+// Cycle 22, 543: the hash → clean-path step of parseHashRoute's hash
+// branch, shared so the 539 cut has exactly one source of truth:
+// strip the leading '#', force a leading '/', then cut at the first
+// literal '?' or second '#'.
+// Cycle 20, 539: a query string or a second fragment inside the hash
+// is not part of the route — '#/app/phone-agent?utm_source=whatsapp',
+// '#/new#top' — so cut at the first literal '?' or '#' before
+// routing. Shared links with tracking params land on the page instead
+// of not-found/home. An ENCODED '?' (%3F) is NOT stripped: it only
+// becomes '?' after the O3 single decode, inside a slug, and belongs
+// to the decode domain. (A pathname can never contain '?' or '#', so
+// the pathname branch below needs no equivalent strip.)
+// Cycle 21, N2: there is no `|| '/'` fallback here — path[0] is
+// always '/' (the leading slash is forced), so cutAt can never be 0
+// and a fallback could never fire.
+function cleanHashPath(hash: string): string {
+  const normalized = hash.startsWith('#') ? hash.slice(1) : hash;
+  const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
+  const cutAt = path.search(/[?#]/);
+  return cutAt === -1 ? path : path.slice(0, cutAt);
+}
+
+// Cycle 22, 543: the canonical /new rewrite decision, extracted as a
+// PURE exported helper so it is unit-testable (the old useEffect-only
+// logic had zero test coverage — the N1 note). Returns '#/new' when
+// the hash resolves (per the hash branch of parseHashRoute) to '/new'
+// and the hash is not already exactly '#/new'; null otherwise.
+// Gating on the RESOLVED route covers the alias, alias+query/
+// fragment, encoded alias, encoded alias+query/fragment and
+// '#/new?utm=x' / '#/new#top' in one rule, and inherently cannot
+// misfire on '#/%252Fnew' (resolves home — one-decode invariant) or
+// '#/new/extra' (resolves home). Routing behaviour is unchanged:
+// this only decides the address-bar rewrite.
+export function canonicalNewHash(hash: string): string | null {
+  if (hash === '#/new') {
+    return null;
+  }
+  return normaliseNewPath(cleanHashPath(hash)) ? '#/new' : null;
+}
+
 export function parseHashRoute(): string {
   const raw = window.location.hash;
   if (raw && raw !== '#' && raw !== '#/') {
-    const normalized = raw.startsWith('#') ? raw.slice(1) : raw;
-    const path = normalized.startsWith('/') ? normalized : `/${normalized}`;
-    // Cycle 20, 539: a query string or a second fragment inside the
-    // hash is not part of the route — '#/app/phone-agent?utm_source=
-    // whatsapp', '#/new#top' — so cut at the first literal '?' or
-    // '#' before routing. Shared links with tracking params land on
-    // the page instead of not-found/home. An ENCODED '?' (%3F) is
-    // NOT stripped: it only becomes '?' after the O3 single decode,
-    // inside a slug, and belongs to the decode domain.
-    // (A pathname can never contain '?' or '#', so the pathname
-    // branch below needs no equivalent strip.)
-    const cutAt = path.search(/[?#]/);
-    // Cycle 21, N2: the old `|| '/'` fallback is dropped — path[0]
-    // is always '/' (the hash branch forces a leading slash), so
-    // cutAt can never be 0 and the fallback could never fire.
-    const cleanPath = cutAt === -1 ? path : path.slice(0, cutAt);
+    const cleanPath = cleanHashPath(raw);
     // Cycle 17, 497: the hash branch is normalised the same way as
     // the pathname branch (496 covered pathnames only, and the hash
     // is the app's CANONICAL route form). '#/app/phone-agent/',
@@ -327,12 +352,12 @@ export default function App() {
   }, [loadAllData]);
 
   useEffect(() => {
-    // Canonicalise the #/whats-new alias on first load too.
-    if (
-      window.location.hash === '#/whats-new' ||
-      window.location.hash === '#whats-new'
-    ) {
-      window.location.hash = '#/new';
+    // Cycle 22, 543: canonicalise any hash that resolves to /new
+    // (alias, alias+query/fragment, encoded alias, /new+query/
+    // fragment) to the canonical '#/new' on first load too.
+    const newHash = canonicalNewHash(window.location.hash);
+    if (newHash) {
+      window.location.hash = newHash;
     } else if (
       !window.location.hash ||
       window.location.hash === '#' ||
@@ -351,13 +376,13 @@ export default function App() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      if (
-        window.location.hash === '#/whats-new' ||
-        window.location.hash === '#whats-new'
-      ) {
-        // Redirect the alias to the canonical route; the hashchange
-        // this triggers re-renders with route '/new'.
-        window.location.hash = '#/new';
+      const newHash = canonicalNewHash(window.location.hash);
+      if (newHash) {
+        // Redirect to the canonical route; the hashchange this
+        // triggers re-renders with route '/new'. The helper returns
+        // null for '#/new' itself, so the re-fired handler does not
+        // rewrite again (no loop).
+        window.location.hash = newHash;
         return;
       }
       setRoute(parseHashRoute());
