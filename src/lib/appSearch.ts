@@ -26,7 +26,7 @@ export function matchesAppSearch(
 // README body (rawMarkdown) is still never matched — it contains
 // words that would wrongly match unrelated apps (see HomePage).
 // HomePage sorts by rank first (stable), then by the chosen sort mode
-// within each rank, so «سباق» puts سباق المعلومات first.
+// within each rank, so «وكيل» puts وكيل الهاتف first.
 export function rankAppSearch(
   app: AppDefinition,
   readme: ParsedReadme | null,
