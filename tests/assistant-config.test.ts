@@ -9,15 +9,13 @@ import { MODEL_FALLBACK_CHAIN } from '../functions/api/_lib/assistant-config';
 import { APPS_CATALOG } from '../src/data/apps';
 
 describe('shared assistant config (262)', () => {
-  test('ALLOWED_REPOS is exactly the nine catalog repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(9);
-    expect(APPS_CATALOG.length).toBe(9);
+  test('ALLOWED_REPOS is exactly the five catalog repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(5);
+    expect(APPS_CATALOG.length).toBe(5);
     for (const app of APPS_CATALOG) {
       expect(ALLOWED_REPOS.has(app.repo)).toBe(true);
     }
-    // The three repos the dev server used to miss.
-    expect(ALLOWED_REPOS.has('sadiq-al-muslim')).toBe(true);
-    expect(ALLOWED_REPOS.has('sibaq-al-maalumat')).toBe(true);
+    // The repo the dev server used to miss (cycle 7, 262).
     expect(ALLOWED_REPOS.has('crash-diagnoser')).toBe(true);
   });
 
