@@ -12,9 +12,9 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
-import { MarkdownContent } from '../components/MarkdownContent';
+import { MarkdownContent, renderInlineMarkdown } from '../components/MarkdownContent';
 import { QrCodeBox } from '../components/QrCodeBox';
-import { ReleaseNotes, extractStandingInfo } from '../components/ReleaseNotes';
+import { ReleaseNotes, extractStandingInfo, firstVisibleBullet } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
@@ -936,6 +936,19 @@ export function AppDetailPage({
                         const rowKey =
                           prev.tag ?? prev.publishedAt ?? prev.repo;
                         const isExpanded = expandedPrev.has(rowKey);
+                        // Cycle 14, 476: one-line preview — the first
+                        // VISIBLE bullet of this row (same pipeline as
+                        // the expanded notes, with the same next-older
+                        // bodies), shown only while collapsed. Null
+                        // for a dev-only row: no preview line at all.
+                        const previewBullet = !isExpanded
+                          ? firstVisibleBullet(
+                              prev.body ?? '',
+                              prevState.releases
+                                .slice(prevIndex + 1)
+                                .map((r) => r.body ?? '')
+                            )
+                          : null;
                         return (
                           <li
                             key={rowKey}
@@ -1045,6 +1058,20 @@ export function AppDetailPage({
                                 )}
                               </div>
                             </div>
+                            {/* Cycle 14, 476: one-line preview of the
+                                row's notes — the first VISIBLE bullet,
+                                shown only while the row is collapsed
+                                (hidden on expand, where the full notes
+                                replace it). No preview line when the
+                                row filters to nothing. */}
+                            {previewBullet && (
+                              <p className="text-sm text-slate-400 leading-relaxed break-words" dir="auto">
+                                {renderInlineMarkdown(
+                                  previewBullet,
+                                  `rn-preview-${prevIndex}`
+                                )}
+                              </p>
+                            )}
                             {/* Cycle 8, (ح4) 336: expandable row notes —
                                 the notes come from the already-fetched
                                 list item (no extra request), filtered
@@ -1055,15 +1082,19 @@ export function AppDetailPage({
                                 older row's body as previousBody, so the
                                 cross-version rule drops repeats — the
                                 last row on screen has no next-older row
-                                loaded yet, so it passes nothing. */}
+                                loaded yet, so it passes nothing. Cycle
+                                14, 479 (V5): the row passes ALL older
+                                rows' bodies, so a repeat that skips a
+                                version (Sadiq v1.4.17's notes, whose
+                                previous version v1.4.16 lacks them)
+                                drops too — first occurrence stays. */}
                             {isExpanded && (
                               <div className="pt-3 border-t border-sky-400/15">
                                 <ReleaseNotes
                                   body={prev.body ?? ''}
-                                  previousBody={
-                                    prevState.releases[prevIndex + 1]?.body ??
-                                    undefined
-                                  }
+                                  previousBodies={prevState.releases
+                                    .slice(prevIndex + 1)
+                                    .map((r) => r.body ?? '')}
                                 />
                               </div>
                             )}
