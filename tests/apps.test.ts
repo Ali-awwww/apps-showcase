@@ -1,6 +1,9 @@
 // Cycle 6 — catalog facts the build relies on: 257 (no app has
-// screenshots, so the detail section stays hidden for all nine), item 6
+// screenshots, so the detail section stays hidden for all five), item 6
 // (scheme/webUrl inventory), and the short web label (293).
+// Cycle 15, 482: the four retired Rafeeq-source apps are hidden —
+// the catalog is five apps, phone-agent is the only scheme, the
+// market is the only web URL, and no app has both.
 import { APPS_CATALOG, WEB_BUTTON_SHORT_LABEL } from '../src/data/apps';
 
 describe('257 — screenshots section stays hidden with zero screenshots', () => {
@@ -8,33 +11,25 @@ describe('257 — screenshots section stays hidden with zero screenshots', () =>
     for (const app of APPS_CATALOG) {
       expect(app.screenshots ?? []).toEqual([]);
     }
-    expect(APPS_CATALOG.length).toBe(9);
+    expect(APPS_CATALOG.length).toBe(5);
   });
 });
 
 describe('item 6 — scheme / webUrl inventory', () => {
-  test('exactly three apps declare an Android scheme', () => {
+  test('exactly one app declares an Android scheme', () => {
     const withScheme = APPS_CATALOG.filter((a) => a.androidScheme).map(
       (a) => a.repo
     );
-    expect(withScheme).toEqual([
-      'phone-agent',
-      'sadiq-al-muslim',
-      'sibaq-al-maalumat',
-    ]);
+    expect(withScheme).toEqual(['phone-agent']);
   });
 
-  test('exactly two apps have a live web version', () => {
+  test('exactly one app has a live web version', () => {
     const withWeb = APPS_CATALOG.filter((a) => a.webUrl).map((a) => a.repo);
-    expect(withWeb).toEqual(['abu-jrin-market', 'sibaq-al-maalumat']);
+    expect(withWeb).toEqual(['abu-jrin-market']);
   });
-
-  test('only Sibaq has both a scheme and a web URL', () => {
-    const both = APPS_CATALOG.filter(
-      (a) => a.androidScheme && a.webUrl
-    ).map((a) => a.repo);
-    expect(both).toEqual(['sibaq-al-maalumat']);
-  });
+  // Cycle 15, 482: the «only Sibaq has both» test is DELETED — no app
+  // has both anymore (Sibaq is retired); the AppCard comment pins the
+  // new inventory instead.
 });
 
 describe('293 — short web label', () => {
