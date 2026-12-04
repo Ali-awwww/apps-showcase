@@ -5,24 +5,12 @@ export const GITHUB_PROFILE_URL = `https://github.com/${GITHUB_OWNER}`;
 
 export const FILTER_CATEGORIES: FilterCategory[] = [
   'الكل',
-  'إسلامي',
   'أدوات',
   'تسوق',
   'تطوير',
 ];
 
 export const APPS_CATALOG: AppDefinition[] = [
-  {
-    repo: 'muslim-assistant',
-    name: 'مساعد المسلم',
-    category: 'إسلامي',
-    iconId: 'muslim-assistant',
-    androidPackage: 'com.aistudio.qabas.kxmpzq',
-    // No androidScheme: the app declares only the `qabas` scheme (OAuth
-    // hosts keys/auth) — `muslimassistant` was never declared, so an
-    // intent with it could never open the app. Without a scheme there is
-    // no "Open the app" button for it.
-  },
   {
     repo: 'phone-agent',
     name: 'وكيل الهاتف',
@@ -66,39 +54,6 @@ export const APPS_CATALOG: AppDefinition[] = [
     androidPackage: 'com.aistudio.awplayer.kxmpzq',
     // No androidScheme: the manifest declares no custom URL scheme at
     // all (launcher + media session only). No "Open the app" button.
-  },
-  {
-    repo: 'adhan-reminder',
-    name: 'مذكر الأذان',
-    category: 'إسلامي',
-    iconId: 'adhan-reminder',
-    androidPackage: 'com.adhanreminder.app',
-    // No androidScheme: the manifest declares no custom URL scheme at
-    // all (launcher + boot/receiver only). No "Open the app" button.
-  },
-  {
-    repo: 'sadiq-al-muslim',
-    name: 'صديق المسلم',
-    category: 'إسلامي',
-    iconId: 'sadiq-al-muslim',
-    androidPackage: 'com.sadiqalmuslim.app',
-    androidScheme: 'sadiqalmuslim',
-    // No webUrl: the app is a Capacitor web build, but no public web
-    // deployment exists (https://ali-awwww.github.io/sadiq-al-muslim/
-    // is 404; the repo has Android-only workflows). Do not add one until
-    // a live deployment is verified.
-  },
-  {
-    repo: 'sibaq-al-maalumat',
-    name: 'سباق المعلومات',
-    category: 'إسلامي',
-    iconId: 'sibaq-al-maalumat',
-    // Live web version (verified 200, 2026-12-03): the README publishes
-    // this URL ("متوفرة كلعبة ويب تلعب من المتصفح") and the repo has a
-    // pages-build-deployment workflow.
-    webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
-    androidPackage: 'com.sibaqalmaalumat.app',
-    androidScheme: 'sibaqalmaalumat',
   },
   {
     // Present in the live deployed bundle but missing from this checkout —
