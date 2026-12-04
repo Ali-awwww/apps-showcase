@@ -12,11 +12,14 @@
 // is a superset of the model reserve, so the sweep below still proves
 // coverage, and the runtime-model test further below replays the sweep
 // with the true content-box reserve and pins the exact dead bands
-// (423–501, 909–1023). The cycle-8 report's dead bands (423–461 /
-// 909–931) used the border-box model and were too narrow; REVIEW-8's
-// R1 «466–525» sub-band is also wrong (below 640px the main padding
-// is 16px, so the card reaches the 470px boundary at viewport 502,
-// not 526).
+// (395–501, 849–1023, 1277–1920 — re-derived in cycle 15, item 482,
+// by qa/probe15-metaline.ts after the four retired apps left; the
+// 1277–1920 lg band is NEW: the widest lg card (389px) now fits the
+// 278.2px longest meta in 1 line, so the 2-line reserve is dead
+// there). The cycle-8 report's dead bands (423–461 / 909–931) used
+// the border-box model and were too narrow; REVIEW-8's R1 «466–525»
+// sub-band is also wrong (below 640px the main padding is 16px, so
+// the card reaches the 470px boundary at viewport 502, not 526).
 //
 // The reserve height is calc(2lh + 4px) = 36px (fix round, R2): a real
 // wrapped 2-line meta is 16+4+16 with gap-y-1, not 2lh = 32px.
@@ -48,42 +51,37 @@ const SOURCE = readFileSync(
 );
 
 // Per-app loaded-meta item widths: [category, ·, tag, ·, date, ·, size]
-// at 13px (sm+) and 12px (below sm). Longest is مساعد المسلم: 308.0px
-// @13px, 288.0px @12px.
+// at 13px (sm+) and 12px (below sm). Longest is وكيل الهاتف: 278.2px
+// @13px, 260.5px @12px (cycle 15, 482 — re-derived by
+// qa/probe15-metaline.ts; مساعد المسلم's 308.0/288.0 left with it).
 const ITEMS_13: number[][] = [
   [28.73, 4.24, 46.8, 4.24, 79.55, 4.24, 54.6], // AW
   [28.73, 4.24, 46.8, 4.24, 79.55, 4.24, 54.6], // مشخّص الكراش
-  [35.15, 4.24, 54.6, 4.24, 79.55, 4.24, 46.8], // سباق المعلومات
   [25.66, 4.24, 54.6, 4.24, 79.55, 4.24, 54.6], // فيب كودينغ
   [29.2, 4.24, 54.6, 4.24, 79.55, 4.24, 46.8], // سوق قرية أبو جرين
   [28.73, 4.24, 54.6, 4.24, 79.55, 4.24, 54.6], // وكيل الهاتف
-  [35.15, 4.24, 54.6, 4.24, 79.55, 4.24, 46.8], // صديق المسلم
-  [35.15, 4.24, 46.8, 4.24, 79.55, 4.24, 46.8], // مذكر الأذان
-  [35.15, 4.24, 78.0, 4.24, 79.55, 4.24, 54.6], // مساعد المسلم
 ];
 
 const ITEMS_12: number[][] = [
   [26.52, 3.91, 43.2, 3.91, 73.43, 3.91, 50.4],
   [26.52, 3.91, 43.2, 3.91, 73.43, 3.91, 50.4],
-  [32.45, 3.91, 50.4, 3.91, 73.43, 3.91, 43.2],
   [23.69, 3.91, 50.4, 3.91, 73.43, 3.91, 50.4],
   [26.95, 3.91, 50.4, 3.91, 73.43, 3.91, 43.2],
   [26.52, 3.91, 50.4, 3.91, 73.43, 3.91, 50.4],
-  [32.45, 3.91, 50.4, 3.91, 73.43, 3.91, 43.2],
-  [32.45, 3.91, 43.2, 3.91, 73.43, 3.91, 43.2],
-  [32.45, 3.91, 72.0, 3.91, 73.43, 3.91, 50.4],
 ];
 
 describe('metaReservedLines (item 334 — width-aware reserve)', () => {
-  test('the threshold is 430px, not the researcher-suggested ~400px', () => {
-    // 400px is wrong at sm+: cards 400–418px (viewports ~872–908) need
-    // 2 lines (text column 290–308px vs the 308.0px longest meta) but
-    // 400px would reserve 1 — the jump would survive there. 430px of
-    // content box keeps a ~12px safety margin over the binding 418px
-    // boundary in the border-box model (longest meta 308.0 @13px +
-    // 110px of card chrome); in runtime terms the margin is wider
-    // (content-box 430 ↔ border-box card 478 at sm+, ~60px over 418)
-    // because the query measures the content box (fix round, R1).
+  test('the threshold is 430px, keeping ~42px of margin over the binding boundary', () => {
+    // The threshold is UNCHANGED at 430px — but its rationale moved
+    // with the longest meta (cycle 15, 482; qa/probe15-metaline.ts):
+    // the binding boundary is now 388.2px (longest meta 278.2 @13px +
+    // 110px of card chrome), so 430px keeps a ~42px safety margin —
+    // a slightly longer tag/date in a future release still lands
+    // inside the reserved region instead of jumping. The old
+    // «~400px is WRONG» claim died with مساعد المسلم: cards 400–418px
+    // need 2 lines only against a 308.0px meta; against 278.2px they
+    // need 1, so 400px would cover today — it is NOT kept because the
+    // margin would shrink to ~12px, not because it breaks coverage.
     // Either way the direction is safe: the reserve covers the flip.
     expect(META_LINE_NARROW_CARD_MAX_PX).toBe(430);
     expect(metaReservedLines(429)).toBe(2);
@@ -92,7 +90,8 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
 
   test('the reserve is not a blanket 2 lines', () => {
     // The rejected alternative (a 2lh reserve always) leaves a dead line
-    // in every card at 423–767 and 909–1023. The reserve must be 1 line
+    // in every card at 395–767 and 849–1023 (and 1277–1920 at lg — the
+    // re-derived dead bands below). The reserve must be 1 line
     // somewhere real — e.g. viewport 600 (1-col card 552px) and 1000
     // (2-col card ~464px) — and 2 lines where the meta wraps.
     // NOTE: this asserts the border-box MODEL function; at runtime the
@@ -122,31 +121,32 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
   });
 
   test('the wrap model matches the measured flips', () => {
-    // Longest meta (مساعد المسلم, 308.0px @13px): fits at text column
-    // 308.5 (viewport 909) and wraps at 308.0 (viewport 908) — the
+    // Longest meta (وكيل الهاتف, 278.2px @13px): fits at text column
+    // 278.7 (viewport 849) and wraps at 278.0 (viewport 848) — the
     // razor-thin flip the 430px threshold absorbs with margin.
-    const ma13 = ITEMS_13[8];
-    expect(metaLinesForItems(ma13, 308.5)).toBe(1);
-    expect(metaLinesForItems(ma13, 300)).toBe(2);
-    // Below sm the longest meta is 288.0px @12px: fits at 289 (viewport
-    // 423), wraps at 280.
-    const ma12 = ITEMS_12[8];
-    expect(metaLinesForItems(ma12, 289)).toBe(1);
-    expect(metaLinesForItems(ma12, 280)).toBe(2);
+    const pa13 = ITEMS_13[4];
+    expect(metaLinesForItems(pa13, 278.7)).toBe(1);
+    expect(metaLinesForItems(pa13, 270)).toBe(2);
+    // Below sm the longest meta is 260.5px @12px: fits at 261.0
+    // (viewport 395), wraps at 260.0 (viewport 394).
+    const pa12 = ITEMS_12[4];
+    expect(metaLinesForItems(pa12, 261.0)).toBe(1);
+    expect(metaLinesForItems(pa12, 252)).toBe(2);
   });
 
-  test('the runtime (content-box) reserve covers the loaded lines, and the dead bands are exactly 423–501 and 909–1023', () => {
+  test('the runtime (content-box) reserve covers the loaded lines, and the dead bands are exactly 395–501, 849–1023 and 1277–1920', () => {
     // Fix round, R1: the container query measures the card's CONTENT
     // box (card − 2×padding: p-5 below sm, p-6 at sm+), so the runtime
     // reserve is 2 lines while content-box < 430 — a superset of the
     // border-box model above. Coverage must hold under the TRUE
     // reserve too, and the dead bands (reserve 2, meta needs 1) are
-    // exactly viewports 423–501 and 909–1023 — wider than the
-    // border-box model's 423–461 / 909–931, narrower than REVIEW-8
-    // R1's «466–525» sub-band (below 640px the main padding is 16px,
-    // so the card hits the 470px boundary at viewport 502, not 526).
-    // At lg (1024+) the widest card is 389px, so the meta always
-    // needs 2 lines and the reserve is never dead there.
+    // exactly viewports 395–501, 849–1023 and 1277–1920 (re-derived
+    // in cycle 15 by qa/probe15-metaline.ts — the first two bands
+    // moved down from 423/909 as the longest meta shrank 308.0 →
+    // 278.2, and the 1277–1920 lg band is NEW: at lg the widest card
+    // is 389px, whose 279px text column now fits the 278.2px meta in
+    // 1 line, so the reserve is dead from viewport 1277, where the
+    // card first reaches 388.33px).
     const dead: number[] = [];
     for (let vw = 320; vw <= 1920; vw += 1) {
       const card = homeCardWidth(vw);
@@ -169,8 +169,9 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
       else ranges.push([vw, vw]);
     }
     expect(ranges).toEqual([
-      [423, 501],
-      [909, 1023],
+      [395, 501],
+      [849, 1023],
+      [1277, 1920],
     ]);
   });
 
