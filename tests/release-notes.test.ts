@@ -2270,10 +2270,11 @@ describe('cycle 16 — 486 (the 4 missing user-thing stems: فيلم/مشروع)
     );
   });
 
-  test('USER_THING_STEMS holds 69 stems (65 + 4) — not 67', () => {
+  test('USER_THING_STEMS holds the 4 cycle-16 stems (total now pinned by the 492 test)', () => {
     // SPEC-16 §slice 1 wrote «→ 67», which is wrong arithmetic:
-    // 65 + 4 = 69. The set is not exported, so count its entries
-    // at source level (same pinning style as the 485 tests).
+    // 65 + 4 = 69. The set has since grown to 100 (cycle 17, 492),
+    // so the TOTAL is pinned by the 492 test below — this test pins
+    // only that the four 486 stems are still in the set.
     const source = readFileSync(
       new URL('../src/components/ReleaseNotes.tsx', import.meta.url),
       'utf8'
@@ -2286,9 +2287,114 @@ describe('cycle 16 — 486 (the 4 missing user-thing stems: فيلم/مشروع)
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l.startsWith("'") && l.endsWith(','));
-    expect(entries.length).toBe(69);
     for (const stem of ['فيلم', 'أفلام', 'مشروع', 'مشاريع']) {
       expect(entries).toContain(`'${stem}',`);
+    }
+  });
+});
+
+describe('cycle 17 — 492 (the 31 more user-thing stems)', () => {
+  // 69 → 100 stems (RESEARCH-16 §5). Same shape as the 484/486 rows:
+  // [stem, possessive form as it appears after «ترحيل»].
+  const NEW_STEMS: [string, string][] = [
+    // Market (11)
+    ['منتج', 'منتجي'],
+    ['منتجات', 'منتجاتي'],
+    ['طلب', 'طلبي'],
+    ['طلبات', 'طلباتي'],
+    ['متجر', 'متجري'],
+    ['متاجر', 'متاجري'],
+    ['دكان', 'دكاني'],
+    ['دكاكين', 'دكاكيني'],
+    ['عنوان', 'عنواني'],
+    ['عناوين', 'عناويني'],
+    ['سلة', 'سلتي'],
+    // Crash-diagnoser (2)
+    ['تقرير', 'تقريري'],
+    ['تقارير', 'تقاريري'],
+    // Phone-agent (8)
+    ['مكالمة', 'مكالمتي'],
+    ['مكالمات', 'مكالماتي'],
+    ['منبه', 'منبهي'],
+    ['منبهات', 'منبهاتي'],
+    ['تقويم', 'تقويمي'],
+    ['تقاويم', 'تقاويمي'],
+    ['اختصار', 'اختصاري'],
+    ['اختصارات', 'اختصاراتي'],
+    // Vibe (6)
+    ['كود', 'كودي'],
+    ['أكواد', 'أكوادي'],
+    ['صفحة', 'صفحتي'],
+    ['صفحات', 'صفحاتي'],
+    ['نموذج', 'نموذجي'],
+    ['نماذج', 'نماذجي'],
+    // AW Player (4)
+    ['بودكاست', 'بودكاستي'],
+    ['بودكاستات', 'بودكاستاتي'],
+    ['قناة', 'قناتي'],
+    ['قنوات', 'قنواتي'],
+  ];
+
+  test('all 31 new stems rescue a «قمنا بترحيل X لقاعدة البيانات» bullet', () => {
+    expect(NEW_STEMS.length).toBe(31);
+    for (const [, possessive] of NEW_STEMS) {
+      expect(
+        hasUserPossessiveThing(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(true);
+      expect(
+        isDevFacingText(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(false);
+    }
+  });
+
+  test('guards still hold: dev «ترحيل» bullets still drop', () => {
+    expect(isDevFacingText('قام بترحيل احتياطي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(isDevFacingText('ترحيل قاعدة البيانات 22←23')).toBe(true);
+  });
+
+  test('deliberately excluded stems are NOT rescued (492)', () => {
+    // `عطل/أعطال` — a fault is not a user possession («ترحيل عطلي»
+    // is meaningless as user data; crash-log migration is already
+    // rescued by `سجل`). `مرور`/`اتصال` as bare stems are far too
+    // broad (item 493 — `اتصالي` is a connection adjective, not a
+    // possession). All three must still drop.
+    expect(hasUserPossessiveThing('قمنا بترحيل عطلي لقاعدة البيانات')).toBe(
+      false
+    );
+    expect(isDevFacingText('قمنا بترحيل عطلي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(hasUserPossessiveThing('قمنا بترحيل مروري لقاعدة البيانات')).toBe(
+      false
+    );
+    expect(hasUserPossessiveThing('قمنا بترحيل اتصالي لقاعدة البيانات')).toBe(
+      false
+    );
+  });
+
+  test('USER_THING_STEMS holds 100 stems (69 + 31)', () => {
+    // The set is not exported, so count its entries at source level
+    // (same pinning style as the 485/486 tests).
+    const source = readFileSync(
+      new URL('../src/components/ReleaseNotes.tsx', import.meta.url),
+      'utf8'
+    );
+    const start = source.indexOf('const USER_THING_STEMS = new Set([');
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf(']);', start);
+    const block = source.slice(start, end);
+    const entries = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("'") && l.endsWith(','));
+    expect(entries.length).toBe(100);
+    for (const stem of NEW_STEMS.map(([s]) => s)) {
+      expect(entries).toContain(`'${stem}',`);
+    }
+    for (const excluded of ['عطل', 'أعطال', 'مرور', 'اتصال']) {
+      expect(entries).not.toContain(`'${excluded}',`);
     }
   });
 });
