@@ -4,11 +4,14 @@ import { renderInlineMarkdown } from './MarkdownContent';
 interface ReleaseNotesProps {
   body: string;
   compact?: boolean;
-  // Cycle 13 (reviewer item 2): the immediately previous
-  // version's body, when the caller has it. Bullets repeating it
+  // Cycle 14, 479 (variant V5): ALL earlier versions' bodies, newest
+  // first, when the caller has them. Bullets repeating any of them
   // are dropped (see dropRepeatedFromPreviousVersion). Optional —
-  // without it the notes render exactly as before.
-  previousBody?: string;
+  // without it the notes render exactly as before. The caller that
+  // has the list is the detail page's older-rows list; the latest
+  // notes section and «ما الجديد» have no earlier bodies by design,
+  // so the rule does not reach them (honest limit, BUILD-14 §11).
+  previousBodies?: string[];
 }
 
 export type NoteBlock =
@@ -427,6 +430,69 @@ function stripTokenPunctuation(token: string): string {
   return token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 }
 
+// Cycle 14, 6a (RESEARCH-14 §3): the first-person rescue above
+// has one hole — the nisba (adjective) suffix ـي is the same
+// letter as the possessive suffix, so a BARE nisba adjective with
+// no «ال» («احتياطي», «تلقائي», «يدوي») rescued wrongly: «قام
+// بترحيل احتياطي لقاعدة البيانات» stayed. The rescue now
+// requires the token's STEM (token minus the possessive suffix,
+// with the ة/ت spelling variant normalized) to be a known
+// user-thing stem. «ملفاتي» → «ملفات» ✓, «نسختي» → «نسخت» →
+// «نسخة» ✓, «احتياطي» → «احتياط» ✗. Second-person branch
+// untouched — nisba is «ي» only, so it cannot collide there.
+// Trade-off (documented): a user thing outside this list will not
+// be rescued until its stem is added — safer than rescuing every
+// bare nisba.
+const USER_THING_STEMS = new Set([
+  'ملف',
+  'ملفات',
+  'صورة',
+  'صور',
+  'بيانات',
+  'إعدادات',
+  'اعدادات',
+  'محادثة',
+  'محادثات',
+  'نسخة',
+  'نسخ',
+  'نسخت',
+  'قائمة',
+  'قوائم',
+  'قائمت',
+  'رسالة',
+  'رسائل',
+  'جهة',
+  'جهات',
+  'موسيقى',
+  'موسيقا',
+  'سجل',
+  'نغمة',
+  'نغمات',
+  'حساب',
+  'حسابات',
+  'تطبيق',
+  'تطبيقات',
+  'مفضلة',
+  'مفضلات',
+  'إشارة',
+  'إشارات',
+  'خطة',
+  'خطط',
+]);
+
+function stemIsUserThing(token: string): boolean {
+  // The caller guarantees a possessive ـي or ـنا suffix; strip it,
+  // then allow the ة/ت spelling variant («نسختي» → «نسخت»).
+  let stem = token;
+  if (stem.endsWith('نا')) stem = stem.slice(0, -2);
+  else if (stem.endsWith('ي')) stem = stem.slice(0, -1);
+  if (USER_THING_STEMS.has(stem)) return true;
+  if (stem.endsWith('ت') && USER_THING_STEMS.has(stem.slice(0, -1) + 'ة')) {
+    return true;
+  }
+  return false;
+}
+
 // Class (b) of the user-migration carve-out, as a scan: is the
 // migrated thing (within 0–3 words after «ترحيل») a user thing
 // marked by a 2nd-person possessive suffix (cycle 11/12) or a
@@ -463,13 +529,20 @@ export function hasUserPossessiveThing(normalized: string): boolean {
       // (a fused preposition never rescues), plus the no-«ال»
       // guard against nisba adjectives («الاحتياطي»). A token that
       // fails the guard is skipped, not fatal — the scan continues.
+      // Cycle 14, 6a: the no-«ال» guard alone is not enough — a
+      // BARE nisba («احتياطي», «تلقائي») has no «ال» either. The
+      // rescue additionally requires a known user-thing stem
+      // (see stemIsUserThing above).
       if (
         FIRST_PERSON_SUFFIX.test(token) &&
         !token.startsWith('ال')
       ) {
         if (FUSED_FIRST_PERSON_FORMS.has(token)) {
           // «بـ+pronoun» after «الخاص/الخاصة» is "your own", not a
-          // destination — the same exception as 2nd person.
+          // destination — the same exception as 2nd person. This
+          // check runs BEFORE the stem allowlist: a fused pronoun
+          // («بي») is not a user thing, so the stem test would
+          // wrongly reject the «الخاصة بي» construction.
           if (
             B_PRONOUN_FORMS.has(token) &&
             i > 0 &&
@@ -478,6 +551,12 @@ export function hasUserPossessiveThing(normalized: string): boolean {
             return true;
           }
           return false;
+        }
+        // Cycle 14, 6a: the stem allowlist (see stemIsUserThing
+        // above) — a bare nisba («احتياطي») has no «ال» either, so
+        // the no-«ال» guard alone cannot tell it from a possessive.
+        if (!stemIsUserThing(token)) {
+          continue;
         }
         return true;
       }
@@ -582,6 +661,21 @@ export function isDevFacingText(text: string): boolean {
   if (isDependencyUpgradeText(text)) {
     return true;
   }
+  // Cycle 14, 477: AW cleanup bullets — same placement reason as
+  // 467 above (no Arabic dev token, so the gate below would return
+  // false before ever reaching them).
+  if (isCleanupDevText(text)) {
+    return true;
+  }
+  // Cycle 14, 478: a pure unit-test announcement («اختبارات وحدة
+  // …» with no colon) is dev-facing by itself — no user-visible
+  // change is announced. Start-anchored, and the no-colon guard is
+  // load-bearing: AW v1.0.13 «اختبارات وحدة حقيقية تثبّت ثلاثة
+  // مسارات كانت بلا تغطية: …» enumerates user-visible behaviours
+  // after its colon and stays. Same placement reason as 467/477.
+  if (UNIT_TEST_ANNOUNCEMENT_PATTERN.test(text)) {
+    return true;
+  }
   // Cycle 13, 472: English dev bullets carry no Arabic dev token,
   // so the gate below would return false before ever reaching
   // them — same placement reason as 467 above.
@@ -636,9 +730,9 @@ export function isDevFacingText(text: string): boolean {
 // later version-headed section is dropped wholesale, before the dev
 // filter and before truncation, so neither the list nor the «+N»
 // counter ever sees the repeats. A heading counts as a version
-// section only when it names a version («جديد» + vX.Y[.Z]); a
-// generic «ما الجديد» / «الجديد في هذا الإصدار» (no version number)
-// is kept. The newest section is picked by VERSION NUMBER, not by
+// section only when it names a version («جديد» / «تغييرات» /
+// «What's new» + vX.Y[.Z], cycle 14, 475); a generic «ما الجديد» /
+// «الجديد في هذا الإصدار» (no version number) is kept. The newest section is picked by VERSION NUMBER, not by
 // position, so the rule holds whether the body lists newest-first
 // (all four live AW bodies) or oldest-first; on a tie the first
 // section wins. Non-version sections are never dropped by this step.
@@ -648,7 +742,19 @@ export function isDevFacingText(text: string): boolean {
 const VERSION_NUMBER_IN_HEADING = /v?(\d+)\.(\d+)(?:\.(\d+))?/;
 
 function versionFromHeading(text: string): number[] | null {
-  if (!/جديد/.test(text)) return null;
+  // Cycle 14, 475 (RESEARCH-14 §4): the word gate grows from
+  // «جديد» only to «جديد» / «تغييرات» / «What's new» — the two
+  // heading wordings a cumulative body could use instead of «جديد».
+  // Zero live occurrences of either in 171 releases, so this is
+  // preventive, like cycle 13's reading of the item. Deliberately
+  // NOT generalized to bare `## vX` or app-name headings: measured
+  // −24 genuine bullets (crash-diagnoser v1.0.7/8/9 — the title
+  // heading ties with «ما الجديد» and first-wins keeps the
+  // title-only section). And the word gate itself is the guard
+  // against the xdelta trap: `### ⚡ تحديث فائق السرعة عبر xdelta3`
+  // carries a digit that is xdelta's version, not the app's — a
+  // "any version number in any heading" rule would misread it.
+  if (!/جديد|تغييرات|what's new/i.test(text)) return null;
   const m = text.match(VERSION_NUMBER_IN_HEADING);
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
@@ -837,19 +943,61 @@ export function isDependencyUpgradeText(text: string): boolean {
   );
 }
 
-// Cycle 13, 472 (RESEARCH-13 §ج-3/2): English dev bullets escape
-// the Arabic-only filter — Vibe v1.0.5 shows three, one of them
-// publishing an internal Firebase project ID
-// (gen-lang-client-0258473942) in public notes. Three narrow
-// English-dev patterns; each names dev vocabulary, never a bare
-// file token (a bare «google-services.json» / «.kt» never drops on
-// its own, per the cycle-9 rule). Deliberately NOT here: the
-// Security bullet («removed the legacy decrypt function and
-// hardcoded key seed…») — a security fix is user-relevant even
-// when phrased in dev terms, so it stays.
+// Cycle 14, 477 (RESEARCH-14 §ج-1): three AW cleanup bullets of
+// the 467 class that carry none of 467's markers — deleting unused
+// Firebase dependency entries, cleaning Firebase leftovers from
+// build settings, pinning the library database schema file in the
+// repo. Same marker+token architecture as 467, kept as a SEPARATE
+// check so its tokens cannot combine with 467's markers (a bare
+// «Firebase» next to «ترقية» must not drop on this rule's account).
+// Each pair is marker AND token in the same bullet/paragraph:
+// - «حذف (ال)?إدخال» + Firebase/Firestore/AppCheck (AW v1.0.11),
+// - «تنظيف بقايا» + Firebase/Firestore/AppCheck/«إعدادات البناء»
+//   (AW v1.0.10; token list as measured in qa/probe14-477-478.ts),
+// - «تثبيت ملف مخطط» + Room/«المستودع» (AW v1.0.9 — «تثبيت ملف
+//   APK» has no «مخطط» and stays).
+// Guards: crash-diagnoser v1.0.6 «تنظيفات داخلية: أدوات البناء
+// محدثة…» stays («تنظيفات داخلية» ≠ «تنظيف بقايا», no Firebase
+// token). The other 12 live Firebase bullets stay — none carries
+// any of these three markers.
+const CLEANUP_MARKER_TOKEN_PAIRS: [RegExp, RegExp][] = [
+  [/حذف (ال)?إدخال/, /Firebase|Firestore|AppCheck/i],
+  [/تنظيف بقايا/, /Firebase|Firestore|AppCheck|إعدادات البناء/i],
+  [/تثبيت ملف مخطط/, /Room|المستودع/],
+];
+
+export function isCleanupDevText(text: string): boolean {
+  const normalized = stripTashkeel(text);
+  return CLEANUP_MARKER_TOKEN_PAIRS.some(
+    ([marker, token]) => marker.test(normalized) && token.test(normalized)
+  );
+}
+
+// Cycle 14, 478 (RESEARCH-14 §ج-1): pure unit-test announcements.
+// Four live bullets, all «we added unit tests» with no user-visible
+// change. The pattern is start-anchored (`^…$`, no colon anywhere)
+// so the AW v1.0.13 bullet — which opens a colon-led enumeration of
+// user behaviours — stays. Not covered by design: phone-agent
+// v1.0.24 «تقوية اختبارات سلة المهملات: …» does not start with
+// «اختبارات», and the rule is not widened opportunistically.
+const UNIT_TEST_ANNOUNCEMENT_PATTERN = /^\s*اختبارات? (ال)?وحدة[^:]*$/;
+
+// Cycle 14, 472 (RESEARCH-14 §2, variant B — label + dev-token):
+// the cycle-13 patterns overreached — `/^\s*CI\s*:/i` dropped ANY
+// line starting with «CI:» and `/release pipeline/i` matched
+// ANYWHERE. Both are now label-form + dev vocabulary after the
+// colon (the same marker+token architecture as 467): a bare label
+// never drops on its own. Variant A (label-only) is REJECTED — it
+// still drops a label-form line in user wording («Release pipeline:
+// your updates now arrive faster»). The token lists are derived
+// from the three live Vibe v1.0.5 bullets + the two live `ci:`
+// preamble paragraphs (`workflow` / `emulator`); a future English
+// dev `CI:` line with none of these tokens will escape, and the
+// list grows on the first live occurrence, not speculatively.
+// `database schema vN` is unchanged — already narrow.
 const ENGLISH_DEV_PATTERNS: RegExp[] = [
-  /^\s*CI\s*:/i,
-  /release pipeline/i,
+  /^\s*CI\s*:\s*(?=.*\b(robolectric|maven|gradle|emulator|unit test|workflow|android\.yml|firestore|firebase|cach\w+|\.kt\b))/i,
+  /^\s*release pipeline\s*:\s*(?=.*\b(google-services|firebase|signed apk|gradle|workflow|keystore|artifact))/i,
   /\bdatabase schema\s+v?\d+/i,
 ];
 
@@ -857,10 +1005,10 @@ export function isEnglishDevText(text: string): boolean {
   return ENGLISH_DEV_PATTERNS.some((re) => re.test(text));
 }
 
-// Cycle 13 (reviewer item 2): cross-version drop — a bullet in this
-// version that repeats the immediately previous version's bullet is
-// not a change in this version. NARROWED to preservation statements
-// (see the note below): the bullet must assert continuity —
+// Cycle 13 (reviewer item 2), widened in cycle 14, 479 (V5):
+// cross-version drop — a bullet in this version that repeats an
+// earlier version's bullet is not a change in this version.
+// NARROWED to preservation statements (see the note below): the
 // /الحفاظ (الكامل )?على/ («الحفاظ الكامل على كل مميزات v1.5.5…»)
 // — AND its normalized form must match a previous bullet's, either
 // exactly (stripTashkeel + trim + collapsed whitespace) or after
@@ -876,7 +1024,7 @@ export function isEnglishDevText(text: string): boolean {
 // content from v1.5.4's and so stays).
 // WHY NARROWED — the general rule (drop ANY bullet identical to
 // the previous version's) was built first and measured on the
-// frozen corpus: it dropped 105 bullets (visible 600 → 489),
+// frozen corpus: it dropped 105 bullets (visible 600 → 495),
 // gutting Muslim Assistant's rows (its 3 delta bullets repeat in
 // all 28 versions — the file name and size DO change per version,
 // so they are that version's content) and Sibaq v1.1–v1.3's whole
@@ -886,11 +1034,15 @@ export function isEnglishDevText(text: string): boolean {
 // cannot make: «الحفاظ الكامل على…» says "we kept the previous
 // version's features" — a backwards-looking statement, not a change
 // — while a repeated feature announcement IS the version's content.
-// The Sadiq limit is documented, not hidden: v1.4.17 repeats
-// v1.4.15's two notes, but its immediate previous version v1.4.16
-// has neither — so this single-previous-body rule does NOT drop
-// them; catching a repeat that skips a version needs comparison
-// against all earlier bodies.
+// (Cycle 14 correction: BUILD-13 §2أ printed "600 → 489" for the
+// same 105 drops — 600 − 105 = 495, not 489.)
+// Cycle 14, 479 (V5): the comparison is against ALL earlier
+// bodies now, not just the immediate previous one — so the Sadiq
+// limit above is closed for the two literal Sadiq notes (see
+// SADIQ_NOTE_PATTERNS below): v1.4.17 repeats v1.4.15's two notes,
+// and v1.4.15 is in the earlier-bodies list even though v1.4.16
+// (between them) has neither. The preservation rule keeps the
+// same all-earlier comparison (measured V3 = 0 extra drops).
 const PRESERVATION_MARKER_PATTERN = /الحفاظ (الكامل )?على/;
 function normalizeBulletText(text: string): string {
   return stripTashkeel(text).trim().replace(/\s+/g, ' ');
@@ -905,14 +1057,37 @@ function normalizeBulletTextWithoutVersions(text: string): string {
     .trim();
 }
 
+// Cycle 14, 479 (RESEARCH-14 §1, variant V5): the Sadiq notes —
+// the two literal notes below repeat verbatim in v1.4.15 and
+// v1.4.17, with v1.4.16 (no notes) between them, so the
+// immediate-previous rule cannot catch them. A bullet drops under
+// this rule ONLY if it matches one of these two literal patterns
+// AND its normalized form appears in an earlier body. The
+// pattern gate is the whole decision: the general rule (drop ANY
+// bullet identical to an earlier one) was measured again on rel14
+// (V1 −89, V2 −120 — Sibaq feature lists, MA delta rows emptied,
+// phone-agent fixes, Vibe's CI note, SHA values) and is REJECTED,
+// and the literal patterns WITHOUT the earlier-bodies check (V4)
+// drop 4, erasing the content from v1.4.15 too. First occurrence
+// always stays.
+const SADIQ_NOTE_PATTERNS: RegExp[] = [
+  /ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب/,
+  /ملاحظة: أزرار شاشة القفل تعمل ما دام التطبيق يعمل في الخلفية فقط/,
+];
+
 export function dropRepeatedFromPreviousVersion(
   blocks: NoteBlock[],
-  previousBody: string | undefined
+  previousBodies: string[]
 ): NoteBlock[] {
-  if (!previousBody || !previousBody.trim()) return blocks;
-  const prevBullets = filterDevBlocks(parseBlocks(previousBody))
-    .filter((b): b is { kind: 'list'; items: string[] } => b.kind === 'list')
-    .flatMap((b) => b.items);
+  const prevBullets = previousBodies
+    .filter((body) => body && body.trim())
+    .flatMap((body) =>
+      filterDevBlocks(parseBlocks(body))
+        .filter(
+          (b): b is { kind: 'list'; items: string[] } => b.kind === 'list'
+        )
+        .flatMap((b) => b.items)
+    );
   if (prevBullets.length === 0) return blocks;
   const prevExact = new Set(prevBullets.map(normalizeBulletText));
   const prevNoVersion = new Set(
@@ -925,13 +1100,20 @@ export function dropRepeatedFromPreviousVersion(
       continue;
     }
     const items = block.items.filter((item) => {
+      const normalized = normalizeBulletText(item);
+      const matchesEarlier =
+        prevExact.has(normalized) ||
+        prevNoVersion.has(normalizeBulletTextWithoutVersions(item));
+      if (!matchesEarlier) return true;
       // Preservation statements only (see the comment above): a
       // repeated feature announcement IS the version's content.
-      if (!PRESERVATION_MARKER_PATTERN.test(stripTashkeel(item))) {
-        return true;
+      if (PRESERVATION_MARKER_PATTERN.test(stripTashkeel(item))) {
+        return false;
       }
-      if (prevExact.has(normalizeBulletText(item))) return false;
-      if (prevNoVersion.has(normalizeBulletTextWithoutVersions(item))) {
+      // Cycle 14, 479 (V5): a Sadiq note repeating an earlier body.
+      if (
+        SADIQ_NOTE_PATTERNS.some((re) => re.test(stripTashkeel(item)))
+      ) {
         return false;
       }
       return true;
@@ -1199,10 +1381,45 @@ export function parseBlocks(body: string): NoteBlock[] {
   return kept;
 }
 
+// Cycle 14, 476: the visible-blocks pipeline as one shared
+// function — the ReleaseNotes component AND the older-row preview
+// (firstVisibleBullet below) both run it, so the preview line can
+// never drift from what expanding the row shows. Same pipeline in
+// both places: parseBlocks → filterDevBlocks →
+// dropRepeatedFromPreviousVersion with the next-older bodies.
+export function getVisibleBlocks(
+  body: string,
+  previousBodies: string[] = []
+): NoteBlock[] {
+  const trimmed = body.trim();
+  if (!trimmed) return [];
+  return dropRepeatedFromPreviousVersion(
+    filterDevBlocks(parseBlocks(trimmed)),
+    previousBodies
+  );
+}
+
+// Cycle 14, 476: the first VISIBLE bullet of a body — the preview
+// line for a collapsed older-release row. Null when nothing stays
+// visible (a dev-only row shows no preview at all, not an empty
+// line). Never the first RAW bullet: a dev bullet first in the body
+// must not leak into the preview.
+export function firstVisibleBullet(
+  body: string,
+  previousBodies: string[] = []
+): string | null {
+  for (const block of getVisibleBlocks(body, previousBodies)) {
+    if (block.kind === 'list' && block.items.length > 0) {
+      return block.items[0];
+    }
+  }
+  return null;
+}
+
 export function ReleaseNotes({
   body,
   compact = false,
-  previousBody,
+  previousBodies,
 }: ReleaseNotesProps) {
   const trimmed = body.trim();
   // Compact toggle (cycle 7, backlog 263): collapsed to the first 3
@@ -1217,10 +1434,8 @@ export function ReleaseNotes({
     );
   }
 
-  const blocks = dropRepeatedFromPreviousVersion(
-    filterDevBlocks(parseBlocks(trimmed)),
-    previousBody
-  );
+  // Cycle 14, 476: shared pipeline — see getVisibleBlocks above.
+  const blocks = getVisibleBlocks(trimmed, previousBodies ?? []);
   // Cycle 8, (ح4) 331: a body that filters down to nothing is
   // developer-only — say so instead of an empty section.
   if (blocks.length === 0) {
