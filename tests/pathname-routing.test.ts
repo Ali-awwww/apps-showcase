@@ -520,3 +520,132 @@ describe('cycle 19 — O2 /new/ prefix casing + O3 encoded slash in a slug', () 
     expectPage('', '/app/%2F', '/', 'page:home');
   });
 });
+
+describe('539 — query string / second fragment inside the hash (cycle 20)', () => {
+  // QA-19 §5 probe (qa19-539.ts): 2/8 pass on the cycle-19 code.
+  // A '?' or a second '#' inside the hash is not part of the route —
+  // shared links with tracking params ('?utm_source=whatsapp') must
+  // land on the page, not on not-found/home. The same expectPage
+  // composition as the 498 block (real parseHashRoute + real
+  // renderPage matcher).
+  function expectPage(
+    hash: string,
+    pathname: string,
+    route: string,
+    page: string
+  ): void {
+    setLocation(hash, pathname);
+    const gotRoute = parseHashRoute();
+    expect(gotRoute).toBe(route);
+    // Page decision, mirroring the 498 resolvePage: /new → the
+    // «ما الجديد» page; /app/<slug> → detail or not-found card;
+    // anything else → home.
+    let gotPage: string;
+    if (gotRoute === '/new') {
+      gotPage = 'page:/new';
+    } else if (gotRoute.startsWith('/app/')) {
+      let decodedRepo = gotRoute.slice('/app/'.length);
+      try {
+        decodedRepo = decodeURIComponent(decodedRepo);
+      } catch {
+        decodedRepo = gotRoute.slice('/app/'.length);
+      }
+      const matched = findAppBySlug(decodedRepo);
+      gotPage = matched ? `detail:${matched.repo}` : 'not-found-card';
+    } else {
+      gotPage = 'page:home';
+    }
+    expect(gotPage).toBe(page);
+  }
+
+  test('539: query string on an app hash still reaches the detail page', () => {
+    expectPage('#/app/phone-agent?utm_source=whatsapp', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/phone-agent?x=1', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/AW?utm_source=x', '/', '/app/AW', 'detail:-AW');
+  });
+
+  test('539: query string on the /new hash still reaches the «ما الجديد» page', () => {
+    expectPage('#/new?utm_source=x', '/', '/new', 'page:/new');
+    expectPage('#/whats-new?utm_source=x', '/', '/new', 'page:/new');
+  });
+
+  test('539: a second fragment inside the hash is not part of the route', () => {
+    expectPage('#/app/phone-agent#section', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/app/crash-diagnoser#top', '/', '/app/crash-diagnoser', 'detail:crash-diagnoser');
+    expectPage('#/new#top', '/', '/new', 'page:/new');
+  });
+
+  test('539: query on the empty slug is still home; bare hash query is home', () => {
+    expectPage('#/app/?utm=x', '/', '/', 'page:home');
+    expectPage('#?x', '/', '/', 'page:home');
+  });
+
+  test('539: an ENCODED ? (%3F) is not stripped — it belongs to the decode domain', () => {
+    expectPage('#/app/phone-agent%3Fx', '/', '/app/phone-agent%3fx', 'not-found-card');
+  });
+});
+
+describe('NB2 — encoded / literal leading slash before /app/ (cycle 20)', () => {
+  // QA-19 NB2: '#/%2Fapp%2Fphone-agent' decodes to '//app/phone-agent'
+  // and landed home, identically to literal '#//app/phone-agent'.
+  // Decision (SPEC-20 §2): defect, not intended — a leading '//' or
+  // '%2F' is a redundant separator, not a different route. Collapse
+  // leading slashes before the '/app/' prefix check.
+  function expectPage(
+    hash: string,
+    pathname: string,
+    route: string,
+    page: string
+  ): void {
+    setLocation(hash, pathname);
+    const gotRoute = parseHashRoute();
+    expect(gotRoute).toBe(route);
+    let gotPage: string;
+    if (gotRoute === '/new') {
+      gotPage = 'page:/new';
+    } else if (gotRoute.startsWith('/app/')) {
+      let decodedRepo = gotRoute.slice('/app/'.length);
+      try {
+        decodedRepo = decodeURIComponent(decodedRepo);
+      } catch {
+        decodedRepo = gotRoute.slice('/app/'.length);
+      }
+      const matched = findAppBySlug(decodedRepo);
+      gotPage = matched ? `detail:${matched.repo}` : 'not-found-card';
+    } else {
+      gotPage = 'page:home';
+    }
+    expect(gotPage).toBe(page);
+  }
+
+  test('NB2: encoded slash before /app/ reaches the detail page', () => {
+    expectPage('#/%2Fapp%2Fphone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#/%2fapp%2fphone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('NB2: literal double / triple leading slash before /app/ reaches the detail page', () => {
+    expectPage('#//app/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+    expectPage('#///app/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('NB2: the pathname branch collapses leading slashes too', () => {
+    expectPage('', '//app/phone-agent', '/app/phone-agent', 'detail:phone-agent');
+  });
+
+  test('NB2: encoded / literal leading slash on the empty slug is still home', () => {
+    expectPage('#/%2Fapp%2F', '/', '/', 'page:home');
+    expectPage('#//app/', '/', '/', 'page:home');
+  });
+
+  test('NB2: a retired slug stays not-found under the collapse', () => {
+    expectPage('#/%2Fapp%2Fmuslim-assistant', '/', '/app/muslim-assistant', 'not-found-card');
+    expectPage('#//app/muslim-assistant', '/', '/app/muslim-assistant', 'not-found-card');
+  });
+
+  test('NB2: the double-decode pin holds under the collapse', () => {
+    // One decode leaves the literal '%2D', which matches nothing —
+    // the route string must carry the re-encoded '%252d', so
+    // renderPage's single decode restores '%2D', never 'phone-agent'.
+    expectPage('#/%2Fapp%2Fphone%252Dagent', '/', '/app/phone%252dagent', 'not-found-card');
+  });
+});
