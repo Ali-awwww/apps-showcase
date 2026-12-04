@@ -8,7 +8,6 @@ import {
   Download,
   ExternalLink,
   Play,
-  RefreshCw,
   RotateCw,
 } from 'lucide-react';
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
@@ -548,12 +547,8 @@ export function AppDetailPage({
                     rel="noopener noreferrer"
                     className="cyber-btn-primary w-full sm:w-auto min-h-[54px] px-7 py-3.5 rounded-xl font-bold text-base inline-flex items-center justify-center gap-3"
                   >
-                    {showOpenApp ? (
-                      <RefreshCw className="w-5 h-5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{showOpenApp ? 'تحديث' : 'تحميل APK'}</span>
+                    <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    <span>تحميل APK</span>
                   </a>
                   {showOpenApp && openAppUrl && (
                     <a
@@ -621,13 +616,14 @@ export function AppDetailPage({
                 )}
                 {showOpenApp && openAppUrl && (
                   <p className="text-xs sm:text-sm text-slate-400">
-                    يفتح التطبيق مباشرة إن كان مثبّتاً على هاتفك، وإلا ينقلك إلى تحميله. وزر «تحديث» ينزّل أحدث نسخة؛ ثبّتها فوق نسختك الحالية لتحديث التطبيق.
+                    يفتح التطبيق مباشرة إن كان مثبّتاً على هاتفك، وإلا ينقلك إلى تحميله. وزر «تحميل APK» ينزّل أحدث نسخة؛ ثبّتها فوق نسختك الحالية لتحديث التطبيق.
                   </p>
                 )}
                 {/* "افتح التطبيق" is Android-only: on desktop the button
                     never appears, which kept generating false defect
                     reports. Say so explicitly (apps with a custom scheme
-                    only: phone-agent, sadiq, sibaq). */}
+                    only: phone-agent — the only live app with one,
+                    cycle 25, item 264). */}
                 {!isAndroid() && app.androidPackage && app.androidScheme && (
                   <p className="text-xs sm:text-sm text-slate-400">
                     زر «افتح التطبيق» يظهر على هواتف أندرويد فقط.
