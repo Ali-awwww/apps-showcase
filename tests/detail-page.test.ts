@@ -167,3 +167,87 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
     ).toBe(true);
   });
 });
+
+describe('cycle 10 — R7 (399 rationale) + R9 (older-releases title)', () => {
+  test('R7: the card-counter comment states the live ~4.7px margin, not a 430–473 jump', () => {
+    expect(DETAIL_SOURCE.includes('~4.7px')).toBe(true);
+    expect(DETAIL_SOURCE.includes('473.3px')).toBe(true);
+    expect(DETAIL_SOURCE.includes('conservative test')).toBe(true);
+    expect(DETAIL_SOURCE.includes('card would jump again')).toBe(false);
+    expect(DETAIL_SOURCE.includes('past the 430px reserve threshold')).toBe(
+      false
+    );
+  });
+
+  test('R9: «الإصدارات الأقدم» has a visible title even with no new releases', () => {
+    const olderSection = WHATSNEW_SOURCE.split(
+      'aria-label="الإصدارات الأقدم"'
+    )[1].split('renderEntries(olderApps)')[0];
+    expect(olderSection).toContain('<h2');
+    expect(olderSection).toContain('الإصدارات الأقدم');
+    // The title is no longer wrapped in a `newApps.length > 0`
+    // conditional (the comment above the <h2> may mention the old
+    // gate in prose, so match the JSX pattern, not the bare name).
+    expect(olderSection).not.toContain('{newApps.length > 0 && (');
+  });
+});
+
+describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale comment) / 458 (sitemap lastmod)', () => {
+  test('454: the previous-releases total subtracts the excluded latest (source pin)', () => {
+    expect(DETAIL_SOURCE.includes('prevTotalReleases')).toBe(true);
+    expect(DETAIL_SOURCE.includes('excludedCurrentTag')).toBe(true);
+    expect(
+      DETAIL_SOURCE.includes(
+        'prevState.totalReleases - (prevState.excludedCurrentTag ? 1 : 0)'
+      )
+    ).toBe(true);
+  });
+
+  test('456: an Atom feed link sits beside the JSON feed link', () => {
+    expect(DETAIL_SOURCE.includes('خلاصة Atom')).toBe(true);
+    expect(DETAIL_SOURCE.includes('/releases.atom')).toBe(true);
+    expect(DETAIL_SOURCE.includes('type="application/atom+xml"')).toBe(true);
+    expect(DETAIL_SOURCE.includes('خلاصة إصدارات هذا التطبيق (JSON)')).toBe(
+      true
+    );
+  });
+
+  test('457: the home sort comment no longer denies the «الأكثر تنزيلاً» mode', () => {
+    const home = readFileSync(
+      new URL('../src/pages/HomePage.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(home.includes('no «الأكثر تنزيلاً» yet')).toBe(false);
+    expect(home.includes('«الأكثر تنزيلاً» (cycle')).toBe(true);
+  });
+
+  test('458: the generated sitemap carries a lastmod per page', async () => {
+    const { buildSitemap } = await import('../scripts/generate-sitemap');
+    const xml = buildSitemap([
+      { repo: 'muslim-assistant', publishedAt: '2026-12-04T08:33:00Z' },
+      { repo: 'phone-agent', publishedAt: '2026-12-04T02:23:00Z' },
+      { repo: 'abu-jrin-market', publishedAt: null },
+    ]);
+    // Root / #/new take the newest date; each app its own; an app
+    // with no release gets no lastmod rather than a wrong one.
+    expect(xml).toContain(
+      '<loc>https://apps-showcase.pages.dev/</loc><lastmod>2026-12-04</lastmod>'
+    );
+    expect(xml).toContain(
+      '<loc>https://apps-showcase.pages.dev/#/app/muslim-assistant</loc><lastmod>2026-12-04</lastmod>'
+    );
+    expect(xml).toContain(
+      '<loc>https://apps-showcase.pages.dev/#/app/abu-jrin-market</loc>'
+    );
+    expect(xml).not.toContain('abu-jrin-market</loc><lastmod>');
+    // The checked-in file is a generated one, with all 11 lastmods
+    // (count dated entries — the header comment mentions <lastmod>
+    // in prose once, so match the date form).
+    const checkedIn = readFileSync(
+      new URL('../public/sitemap.xml', import.meta.url),
+      'utf8'
+    );
+    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(11);
+    expect(checkedIn).toContain('GENERATED at build time');
+  });
+});
