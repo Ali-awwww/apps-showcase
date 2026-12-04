@@ -264,8 +264,8 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
   test('458: the generated sitemap carries a lastmod per page', async () => {
     const { buildSitemap } = await import('../scripts/generate-sitemap');
     const xml = buildSitemap([
-      { repo: 'muslim-assistant', publishedAt: '2026-12-04T08:33:00Z' },
-      { repo: 'phone-agent', publishedAt: '2026-12-04T02:23:00Z' },
+      { repo: 'phone-agent', publishedAt: '2026-12-04T08:33:00Z' },
+      { repo: 'crash-diagnoser', publishedAt: '2026-12-04T02:23:00Z' },
       { repo: 'abu-jrin-market', publishedAt: null },
     ]);
     // Root / #/new take the newest date; each app its own; an app
@@ -274,21 +274,42 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
       '<loc>https://apps-showcase.pages.dev/</loc><lastmod>2026-12-04</lastmod>'
     );
     expect(xml).toContain(
-      '<loc>https://apps-showcase.pages.dev/#/app/muslim-assistant</loc><lastmod>2026-12-04</lastmod>'
+      '<loc>https://apps-showcase.pages.dev/#/app/phone-agent</loc><lastmod>2026-12-04</lastmod>'
     );
     expect(xml).toContain(
       '<loc>https://apps-showcase.pages.dev/#/app/abu-jrin-market</loc>'
     );
     expect(xml).not.toContain('abu-jrin-market</loc><lastmod>');
-    // The checked-in file is a generated one, with all 11 lastmods
+    // The checked-in file is a generated one, with all 7 lastmods
     // (count dated entries — the header comment mentions <lastmod>
     // in prose once, so match the date form).
+    // Cycle 16 slice 9: cycle 15 retired four apps, so the
+    // regenerated file lists the 5 remaining apps only (root +
+    // #/new + 5 app pages = 7 lastmods, was 11). The retired slugs
+    // are pinned absent so a stale regeneration fails loudly.
     const checkedIn = readFileSync(
       new URL('../public/sitemap.xml', import.meta.url),
       'utf8'
     );
-    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(11);
+    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(7);
     expect(checkedIn).toContain('GENERATED at build time');
+    for (const slug of [
+      'AW',
+      'phone-agent',
+      'Vibe-coding',
+      'crash-diagnoser',
+      'abu-jrin-market',
+    ]) {
+      expect(checkedIn).toContain(`#/app/${slug}</loc>`);
+    }
+    for (const slug of [
+      'muslim-assistant',
+      'adhan-reminder',
+      'sadiq-al-muslim',
+      'sibaq-al-maalumat',
+    ]) {
+      expect(checkedIn).not.toContain(`#/app/${slug}`);
+    }
   });
 });
 
