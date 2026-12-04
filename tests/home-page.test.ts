@@ -146,9 +146,39 @@ describe('reserved row never blank after loading (item 459)', () => {
     // per visit (cycle 7, QA M4a follow-up c) — the fix fills the row,
     // it does not remove it.
     const matches = SOURCE.split(
-      'min-h-[66px] min-[455px]:min-h-[46px]'
+      'min-h-[66px] min-[500px]:min-h-[46px]'
     );
     expect(matches.length - 1).toBe(1);
     expect(SOURCE.includes('flex items-center')).toBe(true);
+  });
+
+  test('cycle 11: the min-height switch sits at 500px, with ≥20px of banner-text margin in every font', () => {
+    // The old 455px breakpoint left a 0.5px margin in the webfont
+    // (362.5px text in 363px of inner width) and MINUS 22.1px in the
+    // Noto Sans Arabic fallback (385.1px) — the banner wrapped at
+    // 455px whenever the webfont had not loaded, while min-height
+    // had already dropped to 46px. Non-text width is 92px (main
+    // px-4 32 + banner px-4 32 + icon 16 + gap-3 12), so the text
+    // available at breakpoint B is B − 92. At 500px: 408px of text
+    // room — 45.5px of margin in IBM Plex Sans Arabic (362.5px) and
+    // 22.9px in the Noto Sans Arabic fallback (385.1px), i.e. ≥20px
+    // in every font the page actually renders in. The breakpoint is
+    // read from the source (not hard-coded here) so a silent move
+    // breaks this test.
+    const m = SOURCE.match(/min-\[(\d+)px\]:min-h-\[46px\]/);
+    expect(m).not.toBeNull();
+    const breakpoint = Number(m![1]);
+    expect(breakpoint).toBe(500);
+    const innerWidth = breakpoint - 92;
+    expect(innerWidth - 362.5).toBeGreaterThanOrEqual(20);
+    expect(innerWidth - 385.1).toBeGreaterThanOrEqual(20);
+    // The old breakpoint must be gone from the live class (it may
+    // still be mentioned in the comment as history). NOTE: the string
+    // is built by concatenation, not written as one literal — Tailwind
+    // scans test files (comments included) too, and a literal old
+    // breakpoint class here would keep generating its dead rule in
+    // the bundle.
+    const oldBreakpoint = 'min-[' + '455px]:min-h-[46px]';
+    expect(SOURCE.includes(oldBreakpoint)).toBe(false);
   });
 });
