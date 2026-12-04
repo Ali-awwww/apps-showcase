@@ -517,6 +517,12 @@ const USER_THING_STEMS = new Set([
   'خلفيات',
   'كتاب',
   'كتب',
+  // Cycle 16, 486: 4 more user-thing stems — «فيلم»/«أفلام» (AW
+  // Player) + «مشروع»/«مشاريع» (Vibe Coding). 65 → 69 stems.
+  'فيلم',
+  'أفلام',
+  'مشروع',
+  'مشاريع',
 ]);
 
 function stemIsUserThing(token: string): boolean {
