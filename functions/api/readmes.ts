@@ -1,4 +1,4 @@
-// GET /api/readmes — README.md of each of the 9 apps, fetched server-side
+// GET /api/readmes — README.md of each of the 5 apps, fetched server-side
 // (authenticated GitHub token + 5-minute KV cache) so the browser no longer
 // spends up to 16+ unauthenticated GitHub API calls per visit.
 // Response: { ok, source, apps: [{ repo, status, markdown, htmlUrl }] }
@@ -10,7 +10,7 @@ import { APPS, GITHUB_OWNER } from './_lib/latest';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
-const READMES_CACHE_KEY = 'readmes:v2';
+const READMES_CACHE_KEY = 'readmes:v3';
 const READMES_CACHE_TTL_SECONDS = 5 * 60;
 const FETCH_TIMEOUT_MS = 10000;
 
