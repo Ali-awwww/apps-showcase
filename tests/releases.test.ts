@@ -1077,6 +1077,99 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
   });
 });
 
+describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
+  // Direct handler invocation with a stubbed GitHub fetch (same style
+  // as the mount test above). The no-param contract is unchanged: the
+  // client calls /api/readmes with no param and must keep getting all
+  // five READMEs. With ?repo=, one README — and 400 for an unknown
+  // repo, mirroring /api/releases.
+  const callReadmes = async (url: string, fetchStub: any) => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = fetchStub;
+      const { kv } = fakeKv();
+      return await readmesOnRequestGet({
+        request: new Request(url),
+        env: { VISITS_KV: kv, GITHUB_TOKEN: '' },
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  };
+  const okFetch = (async () => ({
+    ok: true,
+    status: 200,
+    text: async () => '# Test README',
+  })) as any;
+
+  test('no ?repo= → 200 with all 5 READMEs (contract unchanged)', async () => {
+    const res = await callReadmes(
+      'http://localhost:3000/api/readmes',
+      okFetch
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      apps: { repo: string; status: string }[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.apps.map((a) => a.repo)).toEqual([
+      'phone-agent',
+      'abu-jrin-market',
+      '-Vibe-coding',
+      '-AW',
+      'crash-diagnoser',
+    ]);
+  });
+
+  test('?repo=phone-agent → 200 with that one README only', async () => {
+    const res = await callReadmes(
+      'http://localhost:3000/api/readmes?repo=phone-agent',
+      okFetch
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      apps: { repo: string; status: string; markdown: string | null }[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.apps.map((a) => a.repo)).toEqual(['phone-agent']);
+    expect(body.apps[0].status).toBe('ready');
+    expect(body.apps[0].markdown).toBe('# Test README');
+  });
+
+  test('?repo=not-a-repo → 400 without touching GitHub', async () => {
+    // A throwing fetch proves the unknown repo is rejected before
+    // any fetch: validation happens first, mirroring /api/releases.
+    const throwingFetch = (async () => {
+      throw new Error('must not fetch for an unknown repo');
+    }) as any;
+    const res = await callReadmes(
+      'http://localhost:3000/api/readmes?repo=not-a-repo',
+      throwingFetch
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(typeof body.error).toBe('string');
+    expect(body.error.length).toBeGreaterThan(0);
+  });
+
+  test('?repo= (empty) behaves like no param → 200 with all 5', async () => {
+    const res = await callReadmes(
+      'http://localhost:3000/api/readmes?repo=',
+      okFetch
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      apps: { repo: string }[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.apps).toHaveLength(5);
+  });
+});
+
 describe('fetchPreviousReleases (cycle 10, 454 — the latest is excluded, the total is not)', () => {
   test('excludedCurrentTag is true when the fetched page held the latest tag', async () => {
     globalThis.fetch = (async () => ({
