@@ -251,3 +251,40 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
     expect(checkedIn).toContain('GENERATED at build time');
   });
 });
+
+describe('cycle 12 — 462 (honest download label) / 463 (visible feed links)', () => {
+  test('462: both download counts say «لهذا الإصدار» (latest release only)', () => {
+    // The count is the latest release's APK download_count, not the
+    // app's total (RESEARCH-11 B3) — the header and every previous
+    // row label it as this release's count. Two JSX occurrences plus
+    // one in the 399 comment that documents the change.
+    expect(DETAIL_SOURCE.split('تنزيل لهذا الإصدار').length - 1).toBe(3);
+    // The bare label is gone from rendered JSX: the only remaining
+    // bare «تنزيل» is inside the 399 card-measurement comment.
+    const jsxLabel = DETAIL_SOURCE.split('تنزيل لهذا الإصدار').join('');
+    expect(jsxLabel.includes("{' '}\n                          تنزيل\n")).toBe(
+      false
+    );
+  });
+
+  test('463: the per-app feed links sit outside the collapsed «إصدارات سابقة» section', () => {
+    // The JSON + Atom links must be visible without opening the
+    // <details> (RESEARCH-11 B4): they appear before it in the
+    // source, next to the trust line.
+    const feedAt = DETAIL_SOURCE.indexOf(
+      'خلاصة إصدارات هذا التطبيق (JSON)'
+    );
+    // The JSX element, not the prose mention of <details> in the
+    // cycle-12 comment above the links.
+    const detailsAt = DETAIL_SOURCE.indexOf('<details\n');
+    expect(feedAt).toBeGreaterThan(-1);
+    expect(detailsAt).toBeGreaterThan(-1);
+    expect(feedAt).toBeLessThan(detailsAt);
+    expect(DETAIL_SOURCE.indexOf('خلاصة Atom')).toBeLessThan(detailsAt);
+    // Still exactly one copy of each link text — moved, not duplicated.
+    expect(
+      DETAIL_SOURCE.split('خلاصة إصدارات هذا التطبيق (JSON)').length - 1
+    ).toBe(1);
+    expect(DETAIL_SOURCE.split('خلاصة Atom').length - 1).toBe(1);
+  });
+});
