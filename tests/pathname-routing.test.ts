@@ -649,3 +649,83 @@ describe('NB2 — encoded / literal leading slash before /app/ (cycle 20)', () =
     expectPage('#/%2Fapp%2Fphone%252Dagent', '/', '/app/phone%252dagent', 'not-found-card');
   });
 });
+
+describe('542 — encoded / literal leading slash before /new/ (cycle 21)', () => {
+  // Backlog 542 (QA-20 §4): '#/%2Fnew' landed home while its literal
+  // twin '#//new' reached «ما الجديد» — the NB2 collapse (cycle 20)
+  // was applied to the /app/ prefix path but not the /new/ route.
+  // Decision (SPEC-21 §2): defect, not intended — a leading '//' or
+  // '%2F' is a redundant separator, not a different route. Collapse
+  // leading slashes on the decoded path in normaliseNewPath, mirroring
+  // NB2. Same expectPage composition as the NB2 block (real
+  // parseHashRoute + real renderPage matcher).
+  function expectPage(
+    hash: string,
+    pathname: string,
+    route: string,
+    page: string
+  ): void {
+    setLocation(hash, pathname);
+    const gotRoute = parseHashRoute();
+    expect(gotRoute).toBe(route);
+    let gotPage: string;
+    if (gotRoute === '/new') {
+      gotPage = 'page:/new';
+    } else if (gotRoute.startsWith('/app/')) {
+      let decodedRepo = gotRoute.slice('/app/'.length);
+      try {
+        decodedRepo = decodeURIComponent(decodedRepo);
+      } catch {
+        decodedRepo = gotRoute.slice('/app/'.length);
+      }
+      const matched = findAppBySlug(decodedRepo);
+      gotPage = matched ? `detail:${matched.repo}` : 'not-found-card';
+    } else {
+      gotPage = 'page:home';
+    }
+    expect(gotPage).toBe(page);
+  }
+
+  test('542: encoded slash before /new/ reaches the «ما الجديد» page', () => {
+    expectPage('#/%2Fnew', '/', '/new', 'page:/new');
+    expectPage('#/%2fnew', '/', '/new', 'page:/new');
+    expectPage('#/%2Fwhats-new', '/', '/new', 'page:/new');
+    expectPage('#/%2FNEW', '/', '/new', 'page:/new');
+    expectPage('#/%2FWhats-New', '/', '/new', 'page:/new');
+  });
+
+  test('542: literal double / triple leading slash before /new/ still reaches the page (re-pin)', () => {
+    expectPage('#//new', '/', '/new', 'page:/new');
+    expectPage('#///new', '/', '/new', 'page:/new');
+    expectPage('#//whats-new', '/', '/new', 'page:/new');
+  });
+
+  test('542: the pathname branch collapses the encoded / literal leading slash too', () => {
+    expectPage('', '/%2Fnew', '/new', 'page:/new');
+    expectPage('', '//new', '/new', 'page:/new');
+    expectPage('', '/%2Fwhats-new', '/new', 'page:/new');
+  });
+
+  test('542: an extra segment after an encoded /new/ still → home', () => {
+    expectPage('#/%2Fnew/extra', '/', '/%2Fnew/extra', 'page:home');
+    expectPage('#/new%2Fextra', '/', '/new%2Fextra', 'page:home');
+    expectPage('', '/%2Fnew/extra', '/', 'page:home');
+  });
+
+  test('542: a double-encoded slash before /new/ stays home (one decode only)', () => {
+    // One decode leaves the literal '%2Fnew', which matches neither
+    // 'new' nor 'whats-new' — the one-decode-total invariant, same
+    // pin class as the '%252D' pin in cycles 19/20.
+    expectPage('#/%252Fnew', '/', '/%252Fnew', 'page:home');
+  });
+
+  test('542: query / second fragment on the encoded /new/ form still reaches the page', () => {
+    expectPage('#/%2Fnew?utm=x', '/', '/new', 'page:/new');
+    expectPage('#/%2Fnew#top', '/', '/new', 'page:/new');
+  });
+
+  test('542: an encoded slash as the trailing slash of /new/ still reaches the page', () => {
+    // Decoded, '#/new%2F' is '/new/' — one segment — like literal '#/new/'.
+    expectPage('#/new%2F', '/', '/new', 'page:/new');
+  });
+});
