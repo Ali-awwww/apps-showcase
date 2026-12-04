@@ -12,8 +12,11 @@ import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 // after publish. Both handlers are imported here and mounted below, so
 // local behaviour matches production for them too. Cycle 10, O4/R13:
 // /api/latest joins them (same story — SPA page locally until now),
-// and GET /api/chat (item 451, quota status) with it.
+// and GET /api/chat (item 451, quota status) with it. Cycle 16, 488:
+// /api/readmes joins them (same story — the client fell back to the
+// direct GitHub fetch in dev until now).
 import { onRequestGet as releasesOnRequestGet } from './functions/api/releases';
+import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes';
 import { onRequestGet as latestOnRequestGet } from './functions/api/latest';
 import { onRequestGet as chatQuotaOnRequestGet } from './functions/api/chat';
 import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session';
@@ -23,10 +26,13 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 // Model chain + repo list: the shared constants (cycle 7, backlog 262).
-// This dev server used to carry its own copies — 6 models (vs 2 in
-// production) and only 6 repos (missing sadiq-al-muslim, sibaq and
-// crash-diagnoser) — so local behaviour could never match production.
-// Both now come from the same source as functions/api/chat.ts.
+// HISTORICAL (cycle 16, 6a — annotated, not deleted): this describes
+// the cycle-7 dev-server state — it used to carry its own copies, 6
+// models (vs 2 in production) and only 6 repos (missing
+// sadiq-al-muslim, sibaq and crash-diagnoser), so local behaviour
+// could never match production. sadiq-al-muslim and sibaq-al-maalumat
+// were retired from the showcase in cycle 15; crash-diagnoser remains
+// a live app. Both now come from the same source as functions/api/chat.ts.
 const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
 
 // In-memory KV for the dev server (cycle 8, (ح4) 328): the two mounted
@@ -557,6 +563,18 @@ async function startServer() {
   app.get('/api/releases', async (req, res) => {
     const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
     const response = await releasesOnRequestGet({
+      request: new Request(url),
+      env: {
+        VISITS_KV: devKv,
+        GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? '',
+      },
+    });
+    await sendFunctionResponse(res, response);
+  });
+
+  app.get('/api/readmes', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const response = await readmesOnRequestGet({
       request: new Request(url),
       env: {
         VISITS_KV: devKv,
