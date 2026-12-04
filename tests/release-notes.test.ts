@@ -8,6 +8,8 @@ import {
   dropRepeatedFromPreviousVersion,
   extractStandingInfo,
   filterDevBlocks,
+  firstVisibleBullet,
+  hasUserPossessiveThing,
   isDevFacingText,
   isEnglishDevText,
   parseBlocks,
@@ -226,7 +228,10 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     // (marker «حذف اعتماد» + token «النشر التلقائي»), so v1.0.9
     // shows 3 bullets, not 4 — the contract itself changed, and
     // the dropped bullet is pinned in the 471 test below.
-    expect(bullets.length).toBe(3);
+    // Cycle 14, 477: the «تثبيت ملف مخطط…» bullet drops as well
+    // (marker «تثبيت ملف مخطط» + token Room/«المستودع»), so v1.0.9
+    // shows 2 bullets — pinned in the 477 test below.
+    expect(bullets.length).toBe(2);
     expect(bullets).not.toContain(
       'حذف اعتماديات ميتة لا يستخدمها التطبيق (Moshi وRetrofit وFirebase AI وAppCheck وDataStore والتنقّل بـ Compose وأذونات Accompanist ومسجّل OkHttp)، فتصغر حزمة التثبيت — والحجم الدقيق يُقاس من بناء النشر التلقائي بعد النشر فقط.'
     );
@@ -1270,7 +1275,7 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
 
   test('a preservation bullet identical to the previous version drops (exact normalized match)', () => {
     const blocks = filterDevBlocks(parseBlocks(`- ${sibaqPrev}\n- ميزة جديدة`));
-    const out = dropRepeatedFromPreviousVersion(blocks, `- ${sibaqPrev}`);
+    const out = dropRepeatedFromPreviousVersion(blocks, [`- ${sibaqPrev}`]);
     expect(out).toEqual([{ kind: 'list', items: ['ميزة جديدة'] }]);
   });
 
@@ -1285,24 +1290,23 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     const blocks = filterDevBlocks(
       parseBlocks('- ميزة جديدة\n- نص مكرر حرفياً')
     );
-    const out = dropRepeatedFromPreviousVersion(
-      blocks,
-      '- نص مكرر حرفياً\n- شيء آخر'
-    );
+    const out = dropRepeatedFromPreviousVersion(blocks, [
+      '- نص مكرر حرفياً\n- شيء آخر',
+    ]);
     expect(out).toEqual(blocks);
     // The live case: MA's «توافق تلقائي» line is identical in all
     // 28 versions and must stay in every row.
     const compat =
       'توافق تلقائي: يتم تثبيت التحديث وتطبيقه تلقائياً داخل التطبيق لجميع المعماريات (ARM64 / ARMv7 / x86_64).';
     const maBlocks = filterDevBlocks(parseBlocks(`- ${compat}`));
-    expect(dropRepeatedFromPreviousVersion(maBlocks, `- ${compat}`)).toEqual(
-      maBlocks
-    );
+    expect(
+      dropRepeatedFromPreviousVersion(maBlocks, [`- ${compat}`])
+    ).toEqual(maBlocks);
   });
 
   test('a bullet differing only in the named version drops (Sibaq «الحفاظ الكامل…»)', () => {
     const blocks = filterDevBlocks(parseBlocks(`- ${sibaqCurr}\n- ميزة جديدة`));
-    const out = dropRepeatedFromPreviousVersion(blocks, `- ${sibaqPrev}`);
+    const out = dropRepeatedFromPreviousVersion(blocks, [`- ${sibaqPrev}`]);
     expect(out).toEqual([{ kind: 'list', items: ['ميزة جديدة'] }]);
   });
 
@@ -1312,7 +1316,7 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     const curr =
       'الحفاظ الكامل على كل مميزات v1.5.8، بما فيها الرابط العميق sibaqalmaalumat://?room=CODE وبنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
     const blocks = filterDevBlocks(parseBlocks(`- ${curr}`));
-    expect(dropRepeatedFromPreviousVersion(blocks, `- ${prev}`)).toEqual(
+    expect(dropRepeatedFromPreviousVersion(blocks, [`- ${prev}`])).toEqual(
       blocks
     );
   });
@@ -1321,14 +1325,12 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     const blocks = filterDevBlocks(
       parseBlocks('مقدمة\n\n- نص\n\n## عنوان\n\n- نص آخر')
     );
-    expect(dropRepeatedFromPreviousVersion(blocks, undefined)).toEqual(
-      blocks
-    );
-    expect(dropRepeatedFromPreviousVersion(blocks, '')).toEqual(blocks);
+    expect(dropRepeatedFromPreviousVersion(blocks, [])).toEqual(blocks);
+    expect(dropRepeatedFromPreviousVersion(blocks, [])).toEqual(blocks);
     // A repeated PARAGRAPH is not a bullet: the rule is bullets-only.
     const withPara = filterDevBlocks(parseBlocks('فقرة مكررة\n\n- نص'));
     expect(
-      dropRepeatedFromPreviousVersion(withPara, 'فقرة مكررة\n\n- نص آخر')
+      dropRepeatedFromPreviousVersion(withPara, ['فقرة مكررة\n\n- نص آخر'])
     ).toEqual(withPara);
   });
 
@@ -1340,16 +1342,20 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     const blocks = filterDevBlocks(parseBlocks(`- ${crash}\n- ميزة أخرى`));
     const prevBody =
       '- ميزة سابقة\n- للتثبيت: حمّل app-release.apk وثبّته فوق النسخة الحالية دون حذفها.';
-    expect(dropRepeatedFromPreviousVersion(blocks, prevBody)).toEqual(
+    expect(dropRepeatedFromPreviousVersion(blocks, [prevBody])).toEqual(
       blocks
     );
   });
 
   test('Sadiq v1.4.17 notes stay — their repeat skips v1.4.16 (documented limit)', () => {
     // v1.4.17 repeats v1.4.15's two notes verbatim, but its
-    // immediate previous version v1.4.16 has neither — so the
-    // single-previous-body rule cannot catch them. Pinned here so
-    // the limit stays visible, not silently "fixed".
+    // immediate previous version v1.4.16 has neither — so a
+    // single-previous-body comparison cannot catch them. Pinned
+    // here so the single-body behaviour stays visible.
+    // Cycle 14, 479 (V5): in the real wiring the row passes ALL
+    // earlier bodies, so v1.4.15 IS in the list and the notes DO
+    // drop there (see the cycle-14 479 test above) — this test
+    // pins only the one-body case, not the shipped behaviour.
     const note1 =
       'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
     const note2 =
@@ -1357,7 +1363,7 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     const curr = filterDevBlocks(parseBlocks(`- ${note1}\n- ${note2}`));
     const prevV1416 =
       '• زر «استمع» جديد في صفحة السورة\n• 5 قرّاء جدد — أصبح المجموع 10 قرّاء.';
-    expect(dropRepeatedFromPreviousVersion(curr, prevV1416)).toEqual(curr);
+    expect(dropRepeatedFromPreviousVersion(curr, [prevV1416])).toEqual(curr);
   });
 });
 
@@ -1662,5 +1668,476 @@ describe('cycle 13 — 472 (English dev bullets)', () => {
     ).toBe(false);
     // And an English user bullet with no dev marker stays.
     expect(isDevFacingText('Fixed the crash on startup')).toBe(false);
+  });
+});
+
+describe('cycle 14 — 479 (Sadiq notes, variant V5: literal patterns + ALL earlier bodies)', () => {
+  const sadiqNote1 =
+    'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
+  const sadiqNote2 =
+    'ملاحظة: أزرار شاشة القفل تعمل ما دام التطبيق يعمل في الخلفية فقط — لا توجد خدمة أمامية (foreground service) تُبقي الصوت بعد إغلاق عملية التطبيق.';
+  const v1416Body =
+    '• زر «استمع» جديد في صفحة السورة\n• 5 قرّاء جدد — أصبح المجموع 10 قرّاء.';
+  const v1415Body = `- ميزة قديمة\n- ${sadiqNote1}\n- ${sadiqNote2}`;
+
+  test('v1.4.17 notes drop when an earlier body (v1.4.15) carries them — skipping v1.4.16', () => {
+    const blocks = filterDevBlocks(
+      parseBlocks(`- ميزة جديدة\n- ${sadiqNote1}\n- ${sadiqNote2}`)
+    );
+    const out = dropRepeatedFromPreviousVersion(blocks, [
+      v1416Body,
+      v1415Body,
+    ]);
+    expect(out).toEqual([{ kind: 'list', items: ['ميزة جديدة'] }]);
+  });
+
+  test('v1.4.15 notes stay — first occurrence is kept, only repeats drop', () => {
+    const blocks = filterDevBlocks(
+      parseBlocks(`- ميزة قديمة\n- ${sadiqNote1}\n- ${sadiqNote2}`)
+    );
+    const out = dropRepeatedFromPreviousVersion(blocks, [
+      '- إصدار أقدم بلا الملاحظتين',
+    ]);
+    expect(out).toEqual(blocks);
+  });
+
+  test('a repeated MA «توافق تلقائي» bullet stays even against ALL earlier bodies (V1/V2 rejected)', () => {
+    // The general rule + all earlier bodies (variant (a)) was measured
+    // dropping 89 (V1) / 120 (V2) bullets on rel14 — including this
+    // line from 26 MA rows. The Sadiq rule is pattern-gated, so a
+    // repeated non-Sadiq bullet never drops, however many earlier
+    // bodies carry it.
+    const compat =
+      'توافق تلقائي: يتم تثبيت التحديث وتطبيقه تلقائياً داخل التطبيق لجميع المعماريات (ARM64 / ARMv7 / x86_64).';
+    const blocks = filterDevBlocks(parseBlocks(`- ${compat}`));
+    expect(
+      dropRepeatedFromPreviousVersion(blocks, [
+        `- ${compat}`,
+        `- ${compat}`,
+        `- ${compat}`,
+      ])
+    ).toEqual(blocks);
+  });
+
+  test('a preservation bullet matching ANY earlier body drops (unified all-earlier comparison)', () => {
+    // V3 (preservation + all earlier) measured 0 extra drops on
+    // rel14 — the chain is already settled by the immediate previous
+    // body. The unified comparison keeps one code path for both
+    // rules; a preservation repeat of a non-immediate body drops.
+    const prev =
+      'الحفاظ الكامل على كل مميزات v1.5.4، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+    const curr =
+      'الحفاظ الكامل على كل مميزات v1.5.5، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+    const blocks = filterDevBlocks(parseBlocks(`- ${curr}\n- ميزة جديدة`));
+    const out = dropRepeatedFromPreviousVersion(blocks, [
+      '- نص مختلف تماماً',
+      `- ${prev}`,
+    ]);
+    expect(out).toEqual([{ kind: 'list', items: ['ميزة جديدة'] }]);
+  });
+});
+
+describe('cycle 14 — 475 (generalize 460 ONLY to «تغييرات» / «What\'s new»)', () => {
+  test('«تغييرات vX» and «What\'s new in vX» headings are version sections now', () => {
+    const body = [
+      '## تغييرات v1.0.9',
+      '',
+      '- ميزة جديدة أ',
+      '',
+      '## تغييرات v1.0.8',
+      '',
+      '- ميزة قديمة',
+    ].join('\n');
+    expect(filterDevBlocks(parseBlocks(body))).toEqual([
+      { kind: 'heading', text: 'تغييرات v1.0.9' },
+      { kind: 'list', items: ['ميزة جديدة أ'] },
+    ]);
+    const english = [
+      "## What's new in v1.0.9",
+      '',
+      '- new feature',
+      '',
+      "## What's new in v1.0.8",
+      '',
+      '- old feature',
+    ].join('\n');
+    expect(filterDevBlocks(parseBlocks(english))).toEqual([
+      { kind: 'heading', text: "What's new in v1.0.9" },
+      { kind: 'list', items: ['new feature'] },
+    ]);
+  });
+
+  test('bare / app-name headings are NOT version sections (the −24 regression pin)', () => {
+    // Generalizing 460 to bare `## vX` or app-name headings was
+    // measured dropping 24 genuine bullets in crash-diagnoser
+    // v1.0.7/8/9: the title heading ties with «ما الجديد» and
+    // first-wins keeps the title-only section. So a body shaped
+    // like the live v1.0.9 body keeps everything.
+    const body = [
+      '# مشخّص الكراش v1.0.9',
+      '',
+      '## ما الجديد في v1.0.9',
+      '',
+      '- تشخيص أدق',
+      '- مراقبة لا تموت بصمت',
+      '',
+      '## التثبيت',
+      '',
+      'حمّل التطبيق وثبّته.',
+    ].join('\n');
+    expect(filterDevBlocks(parseBlocks(body))).toEqual([
+      { kind: 'heading', text: 'مشخّص الكراش v1.0.9' },
+      { kind: 'heading', text: 'ما الجديد في v1.0.9' },
+      { kind: 'list', items: ['تشخيص أدق', 'مراقبة لا تموت بصمت'] },
+      { kind: 'heading', text: 'التثبيت' },
+      { kind: 'paragraph', text: 'حمّل التطبيق وثبّته.' },
+    ]);
+    // A bare `## v1.0.9` heading alone is not a version section
+    // either — it must not swallow a following «ما الجديد» section.
+    const bare = [
+      '## v1.0.9',
+      '',
+      '## ما الجديد في v1.0.9',
+      '',
+      '- ميزة',
+    ].join('\n');
+    expect(dropOlderVersionSections(parseBlocks(bare))).toEqual(
+      parseBlocks(bare)
+    );
+  });
+
+  test('the xdelta3 heading is never a version heading', () => {
+    // The trap: `### ⚡ تحديث فائق السرعة عبر xdelta3` carries a
+    // digit that looks like a version (it is xdelta's version, not
+    // the app's). The word gate (جديد/تغييرات/What's new) is what
+    // keeps it out — a "any version number in any heading" rule
+    // would misread it.
+    const body = [
+      '### ⚡ تحديث فائق السرعة عبر xdelta3',
+      '',
+      '- توفير في الحجم',
+      '',
+      '## ما الجديد في v1.4.2',
+      '',
+      '- ميزة جديدة',
+    ].join('\n');
+    expect(dropOlderVersionSections(parseBlocks(body))).toEqual(
+      parseBlocks(body)
+    );
+  });
+});
+
+describe('cycle 14 — 476 (one-line preview: first VISIBLE bullet of an older row)', () => {
+  test('firstVisibleBullet returns the first bullet AFTER the filter, not the first raw bullet', () => {
+    // The first raw bullet is a dev instruction; the preview must
+    // never show it — it shows the first bullet a reader would
+    // actually see when expanding the row.
+    expect(
+      firstVisibleBullet(
+        '- نفّذ ترحيلات قاعدة البيانات من SQL Editor\n- ميزة جديدة للمستخدم\n- ميزة أخرى'
+      )
+    ).toBe('ميزة جديدة للمستخدم');
+  });
+
+  test('firstVisibleBullet respects the cross-version drop', () => {
+    const sadiqNote =
+      'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
+    const prev =
+      '- ميزة قديمة\n- ' + sadiqNote;
+    expect(
+      firstVisibleBullet(`- ${sadiqNote}\n- ميزة جديدة`, [prev])
+    ).toBe('ميزة جديدة');
+  });
+
+  test('firstVisibleBullet is null for a dev-only body and for an empty body', () => {
+    expect(
+      firstVisibleBullet('- نفّذ ترحيلات قاعدة البيانات من SQL Editor')
+    ).toBeNull();
+    expect(firstVisibleBullet('')).toBeNull();
+    expect(firstVisibleBullet('   ')).toBeNull();
+  });
+
+  test('firstVisibleBullet skips a leading heading and paragraph to the first list', () => {
+    expect(
+      firstVisibleBullet('## ما الجديد في v1.0.9\n\nمقدمة قصيرة.\n\n- أول نقطة\n- ثانية')
+    ).toBe('أول نقطة');
+  });
+});
+
+describe('cycle 14 — 477 (AW cleanup bullets: marker + token, 467 architecture)', () => {
+  test('the three live AW cleanup bullets drop', () => {
+    expect(
+      isDevFacingText(
+        'حذف إدخالي Firebase غير المستخدَمين من كتالوج الاعتماديات، مع سطر البناء المعلَّق الذي كان يشير إلى أحدهما، فلا يبقى أي اعتماد Firebase في المشروع.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'تنظيف بقايا Firebase من إعدادات البناء: حُذف سطر Firestore المعلَّق وإدخال رمز AppCheck من قائمة التجاهل.'
+      )
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'تثبيت ملف مخطط قاعدة بيانات المكتبة (Room v1) في المستودع، فيبقى تاريخ المخطط مرئياً وقابلاً للمراجعة عند أي تغيير مستقبلي.'
+      )
+    ).toBe(true);
+  });
+
+  test('477 guards: the crash-diagnoser cleanup line stays; markers without tokens stay', () => {
+    // crash-diagnoser v1.0.6: «تنظيفات داخلية» is not «تنظيف
+    // بقايا», and it carries no Firebase token.
+    expect(
+      isDevFacingText(
+        'تنظيفات داخلية: أدوات البناء محدثة، ونصوص غير مستعملة محذوفة.'
+      )
+    ).toBe(false);
+    // «تثبيت ملف APK» has no «مخطط» after «ملف».
+    expect(isDevFacingText('تثبيت ملف APK الجديد من المتجر.')).toBe(false);
+    // Each marker needs its token — a marker alone never drops.
+    expect(isDevFacingText('حذف إدخال قديم من القائمة.')).toBe(false);
+    expect(isDevFacingText('تنظيف بقايا الملفات المؤقتة.')).toBe(false);
+    expect(isDevFacingText('تثبيت ملف مخطط جديد للتصميم.')).toBe(false);
+  });
+});
+
+describe('cycle 14 — 478 (pure unit-test announcements: start-anchored, no colon)', () => {
+  test('the four live pure unit-test announcements drop', () => {
+    expect(
+      isDevFacingText('اختبارات وحدة للمقارنة الرقمية لأرقام الإصدارات.')
+    ).toBe(true);
+    expect(isDevFacingText('اختبارات وحدة لمحلّل logcat')).toBe(true);
+    expect(
+      isDevFacingText('اختبارات الوحدة تُشغَّل الآن قبل بناء APK في كل إصدار.')
+    ).toBe(true);
+    expect(
+      isDevFacingText(
+        'اختبارات وحدة جديدة للمخطط المحلي والمحللات والأدوات الجديدة (testDebugUnitTest قبل البناء).'
+      )
+    ).toBe(true);
+  });
+
+  test('478 guards: the colon keeps AW v1.0.13; non-initial «اختبارات» stays', () => {
+    // AW v1.0.13 enumerates user-visible behaviours after the
+    // colon (download from the completion notification, shuffle
+    // reset, Phone Master open order) — announced in v1.0.12.
+    expect(
+      isDevFacingText(
+        'اختبارات وحدة حقيقية تثبّت ثلاثة مسارات كانت بلا تغطية: تشغيل التنزيل من إشعار الاكتمال، وتصفير الخلط، وترتيب فتح Phone Master.'
+      )
+    ).toBe(false);
+    // phone-agent v1.0.24 does not START with «اختبارات» — the
+    // rule is start-anchored by design, no opportunistic widening.
+    expect(
+      isDevFacingText(
+        'تقوية اختبارات سلة المهملات: إلغاء نطاقات ViewModels قبل إغلاق قاعدة البيانات في الاختبار.'
+      )
+    ).toBe(false);
+    // Any colon in a «اختبارات وحدة» line keeps it.
+    expect(isDevFacingText('اختبارات وحدة: تحقق من تسجيل الدخول.')).toBe(
+      false
+    );
+  });
+});
+
+describe('cycle 14 — §ج-3/3 boundary items (LEAVE/KEEP, stay-pinned)', () => {
+  test('Sibaq scheme line stays — compound bullet with per-version cert wording (6 bodies, not 10)', () => {
+    // Verbatim from rel14 (v1.4.1 and v1.0 carry the identical
+    // line). It is compound: the first half announces THIS
+    // version's signing certificate («بشهادة الإصدار الجديدة» —
+    // v1.4 differs: «بشهادة الإصدار», no «الجديدة»), so dropping
+    // the whole bullet would erase version-specific content.
+    // RESEARCH-13's "10" counted bodies carrying the scheme
+    // string, including 4 deep-link `?room=CODE` forms; the exact
+    // sentence lives in 6 bodies.
+    const scheme =
+      'تطبيق أندرويد (com.sibaqalmaalumat.app) موقّع بشهادة الإصدار الجديدة، ويفتح عبر المخطط sibaqalmaalumat:// من زر «افتح التطبيق» في المعرض.';
+    const blocks = filterDevBlocks(parseBlocks(`- ${scheme}\n- ميزة أخرى`));
+    expect(
+      dropRepeatedFromPreviousVersion(blocks, [`- ${scheme}`])
+    ).toEqual(blocks);
+    // The v1.4 wording (no «الجديدة») is a different bullet and
+    // stays on its own merits too.
+    const schemeV14 =
+      'تطبيق أندرويد (com.sibaqalmaalumat.app) موقّع بشهادة الإصدار، ويفتح عبر المخطط sibaqalmaalumat:// من زر «افتح التطبيق» في المعرض.';
+    const blocks14 = filterDevBlocks(parseBlocks(`- ${schemeV14}`));
+    expect(
+      dropRepeatedFromPreviousVersion(blocks14, [`- ${scheme}`])
+    ).toEqual(blocks14);
+  });
+
+  test('MA delta trio stays — 27/30 bodies, the trio IS the row (file/size change per version)', () => {
+    // Verbatim from rel14 v1.4.2+327 (the `*` bullets with bold
+    // labels). The three absent bodies (v1.3.7+322/323/324) are
+    // machine preambles with no xdelta section at all — not a
+    // differently-worded trio. A future cross-version rule must
+    // not empty these rows: there is no fourth bullet in any MA
+    // body.
+    const delta1 =
+      '**ملف الـ Patch التفاضلي:** qabas-1.4.2+327-from-1.4.1+326.delta (5.89 MB)';
+    const delta2 =
+      '**نسبة توفير البيانات وسرعة التحديث:** توفير **86%** مقارنة بتحميل الـ APK كاملاً!';
+    const delta3 =
+      '**توافق تلقائي:** يتم تثبيت التحديث وتطبيقه تلقائياً داخل التطبيق لجميع المعماريات (ARM64 / ARMv7 / x86_64).';
+    const prevTrio = [
+      '**ملف الـ Patch التفاضلي:** qabas-1.4.1+326-from-1.4.0+325.delta (14.78 MB)',
+      '**نسبة توفير البيانات وسرعة التحديث:** توفير **67%** مقارنة بتحميل الـ APK كاملاً!',
+      delta3,
+    ].join('\n* ');
+    const blocks = filterDevBlocks(
+      parseBlocks(`* ${delta1}\n* ${delta2}\n* ${delta3}`)
+    );
+    // Even against a previous body carrying the IDENTICAL trio,
+    // nothing drops — the Sadiq rule is pattern-gated, and the
+    // preservation rule needs the preservation marker.
+    expect(
+      dropRepeatedFromPreviousVersion(blocks, [
+        `* ${delta1}\n* ${delta2}\n* ${delta3}`,
+      ])
+    ).toEqual(blocks);
+    // And against the previous version's trio (different
+    // file/size), the same.
+    expect(dropRepeatedFromPreviousVersion(blocks, [prevTrio])).toEqual(
+      blocks
+    );
+  });
+
+  test('SHA one-time values stay — Adhan (1 body) and phone-agent cert values (one signing key)', () => {
+    // Adhan v1.1.0 is the ONLY body in the frozen corpus carrying
+    // these two lines (grep over rel14). The phone-agent cert
+    // values repeat across v1.0.3–v1.0.7 because the SIGNING KEY
+    // is one — that is their meaning (a trust announcement), not a
+    // repeated template; the file SHAs are unique per version.
+    const adhan =
+      'بصمة الشهادة SHA-256: a2b4c858bcfdebff841104f5ea0669d782a47dee57bff08e8a852176ee5cf9e9 — مطابقة لشهادة v1.0.';
+    const adhanBlocks = filterDevBlocks(parseBlocks(`- ${adhan}`));
+    expect(
+      dropRepeatedFromPreviousVersion(adhanBlocks, [`- ${adhan}`])
+    ).toEqual(adhanBlocks);
+    const paSha1 = 'SHA-1: f1ced4687985716e5da0b230caa17974bc34e074';
+    const paSha256 =
+      'SHA-256: 0858983f4c22023098f79f026170b2a8f83cb9e21b14d520ae983d93a97e0bc4';
+    const paBlocks = filterDevBlocks(
+      parseBlocks(`- ${paSha1}\n- ${paSha256}\n- ميزة`)
+    );
+    expect(
+      dropRepeatedFromPreviousVersion(paBlocks, [
+        `- ${paSha1}\n- ${paSha256}`,
+      ])
+    ).toEqual(paBlocks);
+  });
+});
+
+describe('cycle 14 — 472 (variant B: label + dev-token)', () => {
+  test('the three Vibe v1.0.5 bullets still drop under the narrowed patterns', () => {
+    expect(
+      isEnglishDevText(
+        'CI: Robolectric/Maven caching and Firebase emulator-backed unit tests (android.yml, FirestoreEmulatorTestBase.kt)'
+      )
+    ).toBe(true);
+    expect(
+      isEnglishDevText(
+        'Release pipeline: verifies app/google-services.json targets Firebase project gen-lang-client-0258473942 and verifies Firebase resources inside the signed APK'
+      )
+    ).toBe(true);
+    expect(isEnglishDevText('Room database schema v21')).toBe(true);
+  });
+
+  test('both live `ci:` preamble paragraphs still match (workflow / emulator tokens)', () => {
+    // MA v1.3.7+317 and v1.3.7+302. They are also stripped by
+    // stripMachinePreamble, so the pin is at the isEnglishDevText
+    // level — the pattern itself must still catch them.
+    expect(
+      isEnglishDevText(
+        'ci: fix GOOGLE_WEB_CLIENT_ID indentation breaking workflow YAML'
+      )
+    ).toBe(true);
+    expect(
+      isEnglishDevText('ci: remove emulator smoke test from APK build')
+    ).toBe(true);
+    // And a standalone `ci:` bullet with a dev token drops through
+    // the full filter, not just the pattern.
+    const blocks = filterDevBlocks(
+      parseBlocks('- ci: remove emulator smoke test from APK build\n- ميزة')
+    );
+    expect(blocks).toEqual([{ kind: 'list', items: ['ميزة'] }]);
+  });
+
+  test('variant B: six user-facing probes stay (variant A, label-only, would drop one)', () => {
+    // The old patterns dropped the first four of these. Variant A
+    // (label-only) still drops the fifth — a label-form line in
+    // user wording — which is the same overreach in a narrower
+    // shape, so B (label + dev-token) is the decision.
+    expect(
+      isEnglishDevText('CI: تم إصلاح مشكلة تسجيل الدخول التي أبلغ عنها المستخدمون')
+    ).toBe(false);
+    expect(isEnglishDevText('CI: تحسينات في سرعة التحديثات')).toBe(false);
+    expect(
+      isEnglishDevText(
+        'The release pipeline now delivers updates faster, with no action needed'
+      )
+    ).toBe(false);
+    expect(
+      isEnglishDevText(
+        'أصلحنا خطأ في Release pipeline الخاص بالتحديثات فصارت تصلك أسرع'
+      )
+    ).toBe(false);
+    expect(
+      isEnglishDevText('Release pipeline: your updates now arrive faster')
+    ).toBe(false);
+    expect(isEnglishDevText('تحسين CI لجعل التحديثات أسرع')).toBe(false);
+  });
+});
+
+describe('cycle 14 — 6a (bare-nisba: user-thing stem allowlist, first-person branch only)', () => {
+  test('a bare nisba no longer rescues: verb-carrying «ترحيل احتياطي/تلقائي/يدوي» drops', () => {
+    // The decisive form carries a verb — bare «ترحيل احتياطي»
+    // alone is inert (no dev marker), so the bug only bites with
+    // one. Old code rescued all three; the fix drops them.
+    expect(hasUserPossessiveThing('قام بترحيل احتياطي لقاعدة البيانات')).toBe(
+      false
+    );
+    expect(isDevFacingText('قام بترحيل احتياطي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(isDevFacingText('قمنا بترحيل تلقائي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(isDevFacingText('قام بترحيل يدوي لقاعدة البيانات')).toBe(true);
+    // Control: no nisba at all drops under both old and new code.
+    expect(isDevFacingText('قام بترحيل لقاعدة البيانات')).toBe(true);
+  });
+
+  test('user things on the allowlist still rescue', () => {
+    expect(isDevFacingText('قمنا بترحيل ملفاتي من الهاتف القديم')).toBe(
+      false
+    );
+    expect(isDevFacingText('قام بترحيل صورنا إلى الهاتف الجديد')).toBe(
+      false
+    );
+    expect(isDevFacingText('ترحيل بياناتي')).toBe(false);
+    expect(isDevFacingText('ترحيل إعداداتي')).toBe(false);
+    expect(isDevFacingText('ترحيل محادثاتي')).toBe(false);
+    expect(isDevFacingText('ترحيل نسختي الاحتياطية')).toBe(false);
+    expect(isDevFacingText('ترحيل قوائمي')).toBe(false);
+    expect(hasUserPossessiveThing('ترحيل نغماتي')).toBe(true);
+    expect(hasUserPossessiveThing('ترحيل مفضلاتي')).toBe(true);
+  });
+
+  test('bare «ترحيل احتياطي» alone stays (no dev marker either way)', () => {
+    expect(hasUserPossessiveThing('ترحيل احتياطي')).toBe(false);
+    expect(isDevFacingText('ترحيل احتياطي')).toBe(false);
+  });
+
+  test('CORRECTION to RESEARCH-14 §3b: «ترحيل تلقائي لقاعدة البيانات» (no verb) drops via the pre-existing context rule', () => {
+    // The research table says this "stays under both (no marker)"
+    // — but its third column is the OLD isDevFacingText, where the
+    // rescue fired first. With the rescue gone, the pre-existing
+    // ترحيل-only context rule (DEV_MIGRATION_CONTEXT_PATTERNS, the
+    // exact phrase «قاعدة البيانات») is reached and drops it — the
+    // same rule that drops the control «ترحيل قاعدة البيانات
+    // 22←23». That is the context rule working as designed, not a
+    // new false positive; no live bullet is affected either way
+    // (probe: live changed = 0).
+    expect(isDevFacingText('ترحيل تلقائي لقاعدة البيانات')).toBe(true);
   });
 });
