@@ -7,6 +7,31 @@
 import type { ParsedRelease, ParsedReadme } from '../types/app';
 import type { AppDefinition } from '../types/app';
 
+// Cycle 20, 540: Arabic orthography normalisation for search.
+// A user typing on a phone keyboard writes the plain forms — «ابو
+// جرين», «مشخص», «قريه» — while the indexed names carry hamza-alefs,
+// shadda and teh marbuta («أبو جرين», «مشخّص», «قرية»), so the plain
+// query ranked −1. Collapse the standard orthographic variants on
+// BOTH sides (query and indexed text) before comparing:
+//   أ إ آ ٱ → ا (plain alef)
+//   ة → ه (teh marbuta → heh)
+//   ى → ي (alef maksura → yeh)
+//   ؤ → و, ئ → ي (hamza on a seat → the bare letter)
+//   tashkeel U+064B–U+0652 (incl. shadda U+0651), superscript alef
+//   U+0670 and tatweel U+0640 are stripped.
+// Latin text is untouched apart from toLowerCase(), so English
+// queries behave exactly as before.
+export function normaliseArabicSearchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '');
+}
+
 export function matchesAppSearch(
   app: AppDefinition,
   readme: ParsedReadme | null,
@@ -33,26 +58,37 @@ export function rankAppSearch(
   release: ParsedRelease | null,
   query: string
 ): number {
-  const q = query.trim().toLowerCase();
+  // Cycle 20, 540: the query AND every haystack are normalised
+  // (see normaliseArabicSearchText above), so «ابو جرين» matches
+  // «أبو جرين» and «مشخص» matches «مشخّص». The raw README body
+  // (rawMarkdown) is still never matched (cycle 7 rule).
+  const q = normaliseArabicSearchText(query.trim());
   if (!q) {
     return 0;
   }
   if (
-    app.name.toLowerCase().includes(q) ||
-    app.repo.toLowerCase().includes(q)
+    normaliseArabicSearchText(app.name).includes(q) ||
+    normaliseArabicSearchText(app.repo).includes(q)
   ) {
     return 0;
   }
   const releaseText = release
-    ? `${release.tagName || ''} ${release.body || ''}`.toLowerCase()
+    ? normaliseArabicSearchText(
+        `${release.tagName || ''} ${release.body || ''}`
+      )
     : '';
   if (releaseText.includes(q)) {
     return 1;
   }
   const readmeText = readme
-    ? `${readme.description || ''} ${readme.features.join(' ')}`.toLowerCase()
+    ? normaliseArabicSearchText(
+        `${readme.description || ''} ${readme.features.join(' ')}`
+      )
     : '';
-  if (readmeText.includes(q) || app.category.toLowerCase().includes(q)) {
+  if (
+    readmeText.includes(q) ||
+    normaliseArabicSearchText(app.category).includes(q)
+  ) {
     return 2;
   }
   return -1;
