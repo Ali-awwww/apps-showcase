@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Play, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Download, Play } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   AppDefinition,
@@ -444,12 +444,8 @@ export function AppCard({
             rel="noopener noreferrer"
             className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
-            {showOpenApp ? (
-              <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-            )}
-            <span>{showOpenApp ? 'تحديث' : 'تحميل APK'}</span>
+            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>تحميل APK</span>
           </a>
         ) : app.webUrl ? (
           <a
