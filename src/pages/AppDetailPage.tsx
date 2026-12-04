@@ -1065,7 +1065,7 @@ export function AppDetailPage({
                                 replace it). No preview line when the
                                 row filters to nothing. */}
                             {previewBullet && (
-                              <p className="text-sm text-slate-400 leading-relaxed break-words" dir="auto">
+                              <p className="text-sm text-slate-400 leading-relaxed break-words line-clamp-2" dir="auto">
                                 {renderInlineMarkdown(
                                   previewBullet,
                                   `rn-preview-${prevIndex}`
