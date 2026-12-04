@@ -10,8 +10,12 @@ import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 // /api/releases answered 200 with the SPA page and /api/chat-session
 // 404'd locally — the two cycle-7 endpoints could only be tried live
 // after publish. Both handlers are imported here and mounted below, so
-// local behaviour matches production for them too.
+// local behaviour matches production for them too. Cycle 10, O4/R13:
+// /api/latest joins them (same story — SPA page locally until now),
+// and GET /api/chat (item 451, quota status) with it.
 import { onRequestGet as releasesOnRequestGet } from './functions/api/releases';
+import { onRequestGet as latestOnRequestGet } from './functions/api/latest';
+import { onRequestGet as chatQuotaOnRequestGet } from './functions/api/chat';
 import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -512,6 +516,44 @@ async function startServer() {
   // the Vite middleware / static SPA fallback below, so /api/* never
   // falls through to index.html. GITHUB_TOKEN comes from the environment
   // when set, exactly like production's secret.
+  // Cycle 10, O4/R13: /api/latest joins them — it used to answer with
+  // the SPA page locally (mounted only in production), so the footer
+  // feed link and the «ما الجديد» data could only be tried live after
+  // publish. Item 451: GET /api/chat (quota status, no consumption)
+  // is mounted too — the chatbot reads its remaining count from it
+  // when the window opens.
+  app.get('/api/latest', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const response = await latestOnRequestGet({
+      request: new Request(url),
+      env: {
+        VISITS_KV: devKv,
+        GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? '',
+      },
+    });
+    await sendFunctionResponse(res, response);
+  });
+
+  app.get('/api/chat', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    // Forward only the client-IP headers: the quota is per-IP, and a
+    // bare `new Request(url)` carries no headers, so without this the
+    // handler always sees «no IP» and fails closed (503) in dev.
+    const quotaHeaders: Record<string, string> = {};
+    for (const name of ['cf-connecting-ip', 'x-forwarded-for']) {
+      const value = req.get(name);
+      if (value) quotaHeaders[name] = value;
+    }
+    const response = await chatQuotaOnRequestGet({
+      request: new Request(url, { headers: quotaHeaders }),
+      env: {
+        VISITS_KV: devKv,
+        GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? '',
+      },
+    });
+    await sendFunctionResponse(res, response);
+  });
+
   app.get('/api/releases', async (req, res) => {
     const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
     const response = await releasesOnRequestGet({
