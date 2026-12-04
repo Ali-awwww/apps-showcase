@@ -18,6 +18,10 @@ export interface PreviousReleasesResponse {
   fetchError: boolean;
   // Cycle 8, (ح4) 329: true when the server returned a full page
   // (releases.length >= limit) — older releases may exist beyond it.
+  // Cycle 10, R6: the server now derives it from the exact total
+  // when known, so a full last page (total an exact multiple of the
+  // limit) no longer claims more pages exist; the heuristic survives
+  // only when the total is null.
   hasMore: boolean;
   limit: number;
   // Cycle 9, (ح5) 398/408: the page just fetched (echoed by the
@@ -25,6 +29,12 @@ export interface PreviousReleasesResponse {
   // Link header supplied it — null when it could not be determined.
   page: number;
   totalReleases: number | null;
+  // Cycle 10, 454: true when any fetched page actually contained the
+  // current (latest) tag — the server's total counts it, but this
+  // list excludes it, so the display total is totalReleases − 1
+  // when set. False when the latest was never in a fetched page (two
+  // caches racing at publish time), so the total is shown as-is.
+  excludedCurrentTag: boolean;
 }
 
 // Arabic plural for a release count: 1 «إصدار واحد», 2 «إصداران»,
@@ -84,6 +94,15 @@ export async function fetchPreviousReleases(
       releases,
       fetchError: data.fetchError === true,
       hasMore: data.hasMore === true,
+      // Cycle 10, 454: the server total counts the latest release,
+      // this list does not — say so when the latest was actually in
+      // a fetched page, so the display can show total − 1.
+      excludedCurrentTag:
+        currentTag !== null &&
+        Array.isArray(data.releases) &&
+        (data.releases as ServerLatestApp[]).some(
+          (r) => r && typeof r === 'object' && r.tag === currentTag
+        ),
       limit:
         typeof data.limit === 'number' && Number.isFinite(data.limit)
           ? data.limit
