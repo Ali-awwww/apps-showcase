@@ -50,6 +50,34 @@ export const ALLOWED_REPOS: ReadonlySet<string> = new Set(
   APPS.map((a) => a.repo)
 );
 
+// Cycle 18, 535: normalise a `?repo=` query value the way the router
+// does, and map it to the raw repo name — or null when it names no
+// showcase app. Accepts the raw repo name ('-AW'), the clean route
+// slug ('AW', the form `getAppRouteSlug` in src/data/apps.ts produces
+// by stripping leading dashes), and ANY casing of either ('-aw',
+// 'VIBE-CODING', 'Phone-Agent'). The fold is re-implemented here
+// because the Functions bundle cannot import src/ — keep the two in
+// sync. This does NOT widen ALLOWED_REPOS: it still holds exactly
+// the five raw repo names, and the caller still rejects with 400
+// when this returns null — retired/unknown repos never resolve.
+// Shared by /api/releases and /api/readmes (both already import
+// this module) so the two endpoints cannot drift apart again.
+export function resolveRepoParam(param: string): string | null {
+  const folded = param.trim().toLowerCase();
+  if (!folded) {
+    return null;
+  }
+  for (const app of APPS) {
+    if (
+      app.repo.toLowerCase() === folded ||
+      app.repo.replace(/^-+/, '').toLowerCase() === folded
+    ) {
+      return app.repo;
+    }
+  }
+  return null;
+}
+
 export interface LatestReleaseItem {
   repo: string;
   name: string;
