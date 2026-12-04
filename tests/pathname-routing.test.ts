@@ -13,7 +13,7 @@
 // renderPage() /app/ handling (AppDetailPage «التطبيق غير موجود»),
 // reused, not duplicated: pinned at source level below.
 import { readFileSync } from 'node:fs';
-import { findAppBySlug, parseHashRoute } from '../src/App';
+import { canonicalNewHash, findAppBySlug, parseHashRoute } from '../src/App';
 
 function setLocation(hash: string, pathname: string): void {
   (globalThis as unknown as { window: unknown }).window = {
@@ -727,5 +727,138 @@ describe('542 — encoded / literal leading slash before /new/ (cycle 21)', () =
   test('542: an encoded slash as the trailing slash of /new/ still reaches the page', () => {
     // Decoded, '#/new%2F' is '/new/' — one segment — like literal '#/new/'.
     expectPage('#/new%2F', '/', '/new', 'page:/new');
+  });
+});
+
+describe('543 — canonical /new rewrite helper (cycle 22)', () => {
+  // Backlog 543 (N1 from cycle 20): the first-load effect and the
+  // hashchange handler rewrote the address bar to '#/new' ONLY for
+  // the exact hashes '#/whats-new' / '#whats-new'. Routing already
+  // resolved every form below to /new (539 strips ?/# suffixes, 542
+  // decodes + collapses the encoded leading slash), so the page was
+  // right — only the address bar kept the non-canonical form.
+  // Decision (SPEC-22 §2): gate the rewrite on the RESOLVED route —
+  // rewrite whenever the hash resolves to /new and is not already
+  // exactly '#/new'. The decision is the pure exported helper
+  // canonicalNewHash (hash string → '#/new' or null), so it is
+  // unit-testable with no DOM: this closes the N1 note's "no test
+  // covers the canonicalisation effects" gap for the DECISION; the
+  // two one-line call sites are pinned at source level below, the
+  // same style as the 489 first-load pin.
+  test('543: every /new-resolving form rewrites to #/new', () => {
+    // The alias itself (was already rewritten at HEAD).
+    expect(canonicalNewHash('#/whats-new')).toBe('#/new');
+    expect(canonicalNewHash('#whats-new')).toBe('#/new');
+    // Alias + query / second fragment (539 cut, then alias).
+    expect(canonicalNewHash('#/whats-new?utm=x')).toBe('#/new');
+    expect(canonicalNewHash('#/whats-new#top')).toBe('#/new');
+    // Encoded alias (542 decode+collapse, then alias).
+    expect(canonicalNewHash('#/%2Fwhats-new')).toBe('#/new');
+    expect(canonicalNewHash('#/%2Fwhats-new?utm=x')).toBe('#/new');
+    // Encoded /new/ (542 decode+collapse).
+    expect(canonicalNewHash('#/%2Fnew')).toBe('#/new');
+    expect(canonicalNewHash('#/%2Fnew?utm=x')).toBe('#/new');
+    expect(canonicalNewHash('#/%2Fnew#top')).toBe('#/new');
+    // /new/ itself + query / second fragment (539 cut).
+    expect(canonicalNewHash('#/new?utm=x')).toBe('#/new');
+    expect(canonicalNewHash('#/new#top')).toBe('#/new');
+    // Rule consequences (SPEC-22 §7): trailing slash, case fold,
+    // and the no-slash form all resolve to /new, so they rewrite.
+    expect(canonicalNewHash('#/new/')).toBe('#/new');
+    expect(canonicalNewHash('#/whats-new/')).toBe('#/new');
+    expect(canonicalNewHash('#/NEW?utm=x')).toBe('#/new');
+    expect(canonicalNewHash('#new')).toBe('#/new');
+  });
+
+  test('543: guards — no rewrite when the hash does not resolve to /new, or is already canonical', () => {
+    // Already canonical: the loop guard — setting the hash to '#/new'
+    // re-fires hashchange, and the helper must return null on the
+    // second pass, or the rewrite would loop forever.
+    expect(canonicalNewHash('#/new')).toBe(null);
+    // Double-encoded slash stays home (one-decode-total invariant,
+    // the 542 pin): one decode leaves the literal '%2Fnew'.
+    expect(canonicalNewHash('#/%252Fnew')).toBe(null);
+    // Extra segment stays home (segments.length === 1 guard).
+    expect(canonicalNewHash('#/new/extra')).toBe(null);
+    expect(canonicalNewHash('#/whats-new/extra')).toBe(null);
+    expect(canonicalNewHash('#/new%2Fextra')).toBe(null);
+    // Not a /new route at all.
+    expect(canonicalNewHash('#/app/phone-agent')).toBe(null);
+    expect(canonicalNewHash('#/tutorials')).toBe(null);
+    // No hash route to canonicalise (the first-load effect's
+    // pathname → hash branch still handles these).
+    expect(canonicalNewHash('')).toBe(null);
+    expect(canonicalNewHash('#')).toBe(null);
+    expect(canonicalNewHash('#/')).toBe(null);
+  });
+
+  test('543: the helper agrees with the page the user actually sees (expectPage composition)', () => {
+    // For every firing form, the route really is /new; for every
+    // guard, the route really is NOT /new. The helper must never
+    // disagree with parseHashRoute — the rewrite decision IS the
+    // resolved route.
+    const firing: Array<[string, string]> = [
+      ['#/whats-new', '/new'],
+      ['#whats-new', '/new'],
+      ['#/whats-new?utm=x', '/new'],
+      ['#/whats-new#top', '/new'],
+      ['#/%2Fwhats-new', '/new'],
+      ['#/%2Fwhats-new?utm=x', '/new'],
+      ['#/%2Fnew', '/new'],
+      ['#/%2Fnew?utm=x', '/new'],
+      ['#/%2Fnew#top', '/new'],
+      ['#/new?utm=x', '/new'],
+      ['#/new#top', '/new'],
+      ['#/new/', '/new'],
+      ['#/whats-new/', '/new'],
+      ['#/NEW?utm=x', '/new'],
+      ['#new', '/new'],
+    ];
+    for (const [hash, route] of firing) {
+      setLocation(hash, '/');
+      expect(parseHashRoute()).toBe(route);
+      expect(canonicalNewHash(hash)).toBe('#/new');
+    }
+    const guards: Array<[string, string]> = [
+      ['#/%252Fnew', '/%252Fnew'],
+      ['#/new/extra', '/new/extra'],
+      ['#/whats-new/extra', '/whats-new/extra'],
+      ['#/new%2Fextra', '/new%2Fextra'],
+      ['#/app/phone-agent', '/app/phone-agent'],
+      ['#/tutorials', '/tutorials'],
+    ];
+    for (const [hash, route] of guards) {
+      setLocation(hash, '/');
+      expect(parseHashRoute()).toBe(route);
+      expect(canonicalNewHash(hash)).toBe(null);
+    }
+  });
+
+  test('543: BOTH useEffect sites call the helper, and the old exact-match conditions are gone', () => {
+    const appSource = readFileSync(
+      new URL('../src/App.tsx', import.meta.url),
+      'utf8'
+    );
+    // Two call sites: the first-load effect and the hashchange
+    // handler — no other place decides the rewrite.
+    const calls = appSource.split('canonicalNewHash(window.location.hash)');
+    expect(calls.length - 1).toBe(2);
+    // The old conditions matched only the two exact alias strings
+    // and missed every suffixed form in the fires table above.
+    expect(
+      appSource.includes("window.location.hash === '#/whats-new'")
+    ).toBe(false);
+    expect(
+      appSource.includes("window.location.hash === '#whats-new'")
+    ).toBe(false);
+    // The helper is exported and pure: it takes the hash string and
+    // returns the canonical hash or null (no window access inside).
+    const helperStart = appSource.indexOf(
+      'export function canonicalNewHash(hash: string)'
+    );
+    expect(helperStart).toBeGreaterThan(-1);
+    const helperEnd = appSource.indexOf('\n}\n', helperStart);
+    const helperBody = appSource.slice(helperStart, helperEnd);
+    expect(helperBody.includes('window.')).toBe(false);
   });
 });
