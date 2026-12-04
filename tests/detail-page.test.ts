@@ -153,16 +153,12 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
     );
     expect(sitemap.includes('https://apps-showcase.pages.dev/')).toBe(true);
     expect(sitemap.includes('#/new')).toBe(true);
-    // All nine apps, by route slug (leading dashes stripped).
+    // All five apps, by route slug (leading dashes stripped).
     for (const slug of [
-      'muslim-assistant',
       'phone-agent',
       'abu-jrin-market',
       'Vibe-coding',
       'AW',
-      'adhan-reminder',
-      'sadiq-al-muslim',
-      'sibaq-al-maalumat',
       'crash-diagnoser',
     ]) {
       expect(sitemap.includes(`#/app/${slug}`)).toBe(true);
@@ -171,6 +167,44 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
     expect(
       robots.includes('Sitemap: https://apps-showcase.pages.dev/sitemap.xml')
     ).toBe(true);
+  });
+
+  test('buildSitemap emits exactly the five apps it is given (cycle 15, 482)', async () => {
+    // The committed sitemap.xml is regenerated at build from the LIVE
+    // /api/latest, which still serves nine apps until cycle 15 deploys
+    // — so the four retired slugs can only be asserted ABSENT on the
+    // generator's output for a five-app input, not on the committed
+    // file (see BUILD-15 §11). The generator is the part this tree
+    // owns: given five apps it must emit five app URLs and no other.
+    const { buildSitemap } = await import(
+      '../scripts/generate-sitemap.ts'
+    );
+    const xml = buildSitemap(
+      [
+        'phone-agent',
+        'abu-jrin-market',
+        '-Vibe-coding',
+        '-AW',
+        'crash-diagnoser',
+      ].map((repo) => ({ repo, publishedAt: '2026-12-04T00:00:00Z' }))
+    );
+    for (const slug of [
+      'phone-agent',
+      'abu-jrin-market',
+      'Vibe-coding',
+      'AW',
+      'crash-diagnoser',
+    ]) {
+      expect(xml.includes(`#/app/${slug}`)).toBe(true);
+    }
+    for (const slug of [
+      'muslim-assistant',
+      'adhan-reminder',
+      'sadiq-al-muslim',
+      'sibaq-al-maalumat',
+    ]) {
+      expect(xml.includes(`#/app/${slug}`)).toBe(false);
+    }
   });
 });
 
