@@ -34,6 +34,9 @@ export interface PreviousReleasesResponse {
   // list excludes it, so the display total is totalReleases − 1
   // when set. False when the latest was never in a fetched page (two
   // caches racing at publish time), so the total is shown as-is.
+  // Cycle 11: the flag now comes from the SERVER (it excludes the tag
+  // before paging); the client keeps the array scan only as a
+  // fallback for payloads without the flag.
   excludedCurrentTag: boolean;
 }
 
@@ -64,8 +67,16 @@ export async function fetchPreviousReleases(
   signal?: AbortSignal
 ): Promise<PreviousReleasesResponse | null> {
   try {
+    // Cycle 11, 454: the current tag travels as `?excludeTag=` so the
+    // server excludes it BEFORE paging — page 1 returns `limit`
+    // previous releases instead of `limit` minus the latest. A tag
+    // with `+` (e.g. v1.4.2+327) is encoded, so it arrives intact.
+    const excludeParam =
+      currentTag !== null
+        ? `&excludeTag=${encodeURIComponent(currentTag)}`
+        : '';
     const response = await fetch(
-      `/api/releases?repo=${encodeURIComponent(repo)}&limit=${encodeURIComponent(String(limit))}&page=${encodeURIComponent(String(page))}`,
+      `/api/releases?repo=${encodeURIComponent(repo)}&limit=${encodeURIComponent(String(limit))}&page=${encodeURIComponent(String(page))}${excludeParam}`,
       {
         method: 'GET',
         headers: { Accept: 'application/json' },
@@ -82,11 +93,15 @@ export async function fetchPreviousReleases(
       limit?: unknown;
       page?: unknown;
       totalReleases?: unknown;
+      excludedCurrentTag?: unknown;
       releases?: unknown;
     };
     if (!data || data.ok !== true || !Array.isArray(data.releases)) {
       return null;
     }
+    // The server already excluded the tag, so this filter is normally
+    // a no-op — it stays as defence in depth (a stale unfiltered
+    // payload must never show the latest twice).
     const releases = (data.releases as ServerLatestApp[]).filter(
       (r) => r && typeof r === 'object' && r.tag !== currentTag
     );
@@ -94,15 +109,19 @@ export async function fetchPreviousReleases(
       releases,
       fetchError: data.fetchError === true,
       hasMore: data.hasMore === true,
-      // Cycle 10, 454: the server total counts the latest release,
-      // this list does not — say so when the latest was actually in
-      // a fetched page, so the display can show total − 1.
+      // Cycle 11, 454: the server reports whether IT excluded the
+      // latest from this page's items. Older payloads (no flag) fall
+      // back to the cycle-10 array scan — the flag is true when the
+      // fetched page actually held the tag. The display total is
+      // totalReleases − 1 when set (see AppDetailPage).
       excludedCurrentTag:
-        currentTag !== null &&
-        Array.isArray(data.releases) &&
-        (data.releases as ServerLatestApp[]).some(
-          (r) => r && typeof r === 'object' && r.tag === currentTag
-        ),
+        typeof data.excludedCurrentTag === 'boolean'
+          ? data.excludedCurrentTag
+          : currentTag !== null &&
+            Array.isArray(data.releases) &&
+            (data.releases as ServerLatestApp[]).some(
+              (r) => r && typeof r === 'object' && r.tag === currentTag
+            ),
       limit:
         typeof data.limit === 'number' && Number.isFinite(data.limit)
           ? data.limit
