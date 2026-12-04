@@ -43,6 +43,19 @@ export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
   );
 }
 
+// Cycle 19, O3: decode a path once (single decodeURIComponent).
+// Malformed escapes fall back to the raw path — exactly as
+// renderPage()'s own decode does. Used by normaliseAppPath (so an
+// encoded slash is a slash) and by parseHashRoute()'s empty-slug
+// check below (so '#/app/%2F' is the empty slug, like '/app/').
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 // Cycle 17, 496 + 497: normalise a '/app/<slug>' path — shared by
 // the hash and pathname branches of parseHashRoute below. Collapse
 // repeated slashes, strip trailing slashes, drop extra segments
@@ -58,11 +71,18 @@ export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
 // only.) The fold is for matching only: the returned route is always
 // the canonical lowercase-prefix form, so renderPage()'s
 // startsWith('/app/') check needs no change.
+// Cycle 19, O3: the path is decoded ONCE before splitting, so an
+// encoded slash is a slash — '#/app/phone-agent%2Fextra' decodes
+// to '/app/phone-agent/extra' and lands on the phone-agent detail
+// page by the existing extra-segment rule, instead of the
+// «التطبيق غير موجود» card. A single decode only: '%252D' decodes
+// to the literal '%2D' and still matches nothing.
 function normaliseAppPath(path: string): string | null {
-  if (path.slice(0, 5).toLowerCase() !== '/app/') {
+  const decoded = decodePath(path);
+  if (decoded.slice(0, 5).toLowerCase() !== '/app/') {
     return null;
   }
-  const segments = path
+  const segments = decoded
     .slice('/app/'.length)
     .split('/')
     .filter((s) => s.length > 0);
@@ -73,19 +93,35 @@ function normaliseAppPath(path: string): string | null {
   if (matched) {
     return `/app/${getAppRouteSlug(matched.repo)}`;
   }
-  return `/app/${segments[0].toLowerCase()}`;
+  // Cycle 19, O3: an UNMATCHED slug is returned RAW (lowercased),
+  // not decoded — the decode above is only for the MATCH decision.
+  // renderPage() decodes the route's slug once itself, so returning
+  // the decoded slug here would decode it TWICE in total and break
+  // the double-encoding pin: '#/app/phone%252Dagent' must stay
+  // not-found ('%252D' → '%2D' in renderPage, which matches
+  // nothing), not reach the phone-agent detail page.
+  const rawSegments = path
+    .slice('/app/'.length)
+    .split('/')
+    .filter((s) => s.length > 0);
+  return `/app/${(rawSegments[0] ?? segments[0]).toLowerCase()}`;
 }
 
 // Cycle 17, 497: '/new' and '/whats-new', each with an optional
 // trailing slash ('/new/', '/whats-new/'), all mean the «ما الجديد»
 // page. Anything else (including '/new/extra') is not a /new route.
+// Cycle 19, O2: the prefix is folded case-insensitively, like the
+// '/app/' prefix was in cycle 18 (534) — '/NEW/', '/WHATS-NEW' and
+// mixed case all mean '/new'. The segments.length === 1 guard is
+// untouched, so '/NEW/extra' still is not a /new route (home, like
+// '/new/extra').
 function normaliseNewPath(path: string): string | null {
   const segments = path.split('/').filter((s) => s.length > 0);
-  if (
-    segments.length === 1 &&
-    (segments[0] === 'new' || segments[0] === 'whats-new')
-  ) {
-    return '/new';
+  if (segments.length === 1) {
+    const first = segments[0].toLowerCase();
+    if (first === 'new' || first === 'whats-new') {
+      return '/new';
+    }
   }
   return null;
 }
@@ -119,7 +155,9 @@ export function parseHashRoute(): string {
     // `return path`, so '#/app/' reached renderPage() as '/app/'
     // and showed the «التطبيق غير موجود» card while '/app/' showed
     // home. Any other hash path is still returned verbatim.
-    if (/^\/app\/+$/i.test(path)) {
+    // Cycle 19, O3: the check runs on the decoded path, so
+    // '#/app/%2F' (decoded '/app/') is the empty slug too.
+    if (/^\/app\/+$/i.test(decodePath(path))) {
       return '/';
     }
     // Unchanged: any other hash path ('/tutorials', …) is returned
