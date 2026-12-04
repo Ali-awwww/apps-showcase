@@ -82,8 +82,100 @@ export function stripTashkeel(text: string): string {
 // «دليل المطور» for users is conceivable; zero live occurrences in the
 // 158 swept releases (RESEARCH-9 §أ-3). «المطورون» (nominative plural)
 // is covered via the `(ون)?` suffix.
+// Cycle 10, R3: the FIRST alternative used to be bare (`/للمطور(ين)?/`)
+// — it matched inside longer words («وللمطورين», «للمطورون»). It now
+// carries the same Unicode-aware boundaries as the standalone
+// alternative. NOTE (proved by test, not assumed): boundaries alone do
+// NOT save «شكراً للمطورين» — «للمطورين» IS a whole word there, so
+// the pattern still matches. A thanks heading is user-facing gratitude,
+// not a dev section, so it is carved out separately (see
+// THANKS_HEADING_PATTERN in filterDevBlocks below).
+// Cycle 10, 453: two more headings open dev sections. «إصلاحات
+// داخلية» as a PREFIX — it covers «إصلاحات داخلية (لا تغيير ظاهري
+// مباشر)» (Vibe v1.0.13) and a bare «إصلاحات داخلية» alike. Plain
+// «إصلاحات» is deliberately NOT here: the live survey (RESEARCH-10
+// §أ-2/2) found it MIXED — user-visible fixes sit under it («بطاقة
+// المراقبة تُمسح…»). And «اختبارات» opens one only as the EXACT
+// heading (anchored ^…$): an «اختبارات جديدة…» BULLET is user text
+// and is filtered on its own, and «ملاحظات» stays user-facing.
 const DEV_HEADING_PATTERN =
-  /للمطور(ين)?|developers?|(?<![\p{L}\p{N}])المطور(ين|ون)?(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])للمطور(ين)?(?![\p{L}\p{N}])|\bdevelopers?\b|(?<![\p{L}\p{N}])المطور(ين|ون)?(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])إصلاحات داخلية|^اختبارات$/iu;
+
+// Cycle 10, R3: a heading that THANKS the developers («شكراً
+// للمطورين», «Thanks to the developers») is user-facing gratitude, not
+// a developer section — it must never open a dev section, even though
+// it contains «للمطورين» / «developers» as whole words.
+const THANKS_HEADING_PATTERN = /^\s*(شكر|thanks?\b)/iu;
+
+// Cycle 10, 452: the Muslim Assistant release workflow prefixes every
+// body with a machine-generated preamble (28/30 live MA releases,
+// incl. the latest v1.4.1+326): a «📝 رسالة commit…» label + the raw
+// commit line, a «🚀 Automated build from commit …» line, a «📦 APK
+// Details:» label + its 4 build bullets (Build Number / Built at /
+// Branch / Workflow Run), a «👇 xdelta updates…» line, and a literal
+// «---» paragraph. No authoring convention can fix it — the workflow
+// generates it. Strip it here, BEFORE filtering/truncation, so the
+// build bullets never consume the 3-bullet compact budget (in «ما
+// الجديد» they used to eat it whole: 0 user bullets visible). The
+// labels are fixed strings the workflow emits, so literal matching is
+// safe; the raw commit line is dropped as «the paragraph right after
+// the 📝 label», whatever it says, and the build list as «the list
+// right after the 📦 label». The xdelta SECTION itself («⚡ تحديث فائق
+// السرعة عبر xdelta3…» — data saving, compatibility) is user-facing
+// and stays. A standalone «---» paragraph is a leaked Markdown rule,
+// never user content, and is dropped wherever it sits.
+const MACHINE_PREAMBLE_LABELS = [
+  '📝 رسالة commit التي بُني منها هذا التحديث:',
+  '📦 APK Details:',
+  '👇 xdelta updates are generated from this release.',
+];
+const MACHINE_BUILD_LINE_PREFIX = '🚀 Automated build from commit';
+
+export function stripMachinePreamble(blocks: NoteBlock[]): NoteBlock[] {
+  const out: NoteBlock[] = [];
+  let dropNextParagraph = false;
+  let dropNextList = false;
+  for (const block of blocks) {
+    if (block.kind === 'paragraph') {
+      const text = block.text.trim();
+      if (text === '---') {
+        dropNextParagraph = false;
+        dropNextList = false;
+        continue;
+      }
+      if (dropNextParagraph) {
+        // The raw commit line right after the 📝 label.
+        dropNextParagraph = false;
+        dropNextList = false;
+        continue;
+      }
+      dropNextList = false;
+      if (MACHINE_PREAMBLE_LABELS.includes(text)) {
+        if (text.startsWith('📝')) {
+          dropNextParagraph = true;
+        } else if (text.startsWith('📦')) {
+          dropNextList = true;
+        }
+        continue;
+      }
+      if (text.startsWith(MACHINE_BUILD_LINE_PREFIX)) {
+        continue;
+      }
+      out.push(block);
+      continue;
+    }
+    if (block.kind === 'list' && dropNextList) {
+      // The build-details list right after the 📦 label.
+      dropNextList = false;
+      dropNextParagraph = false;
+      continue;
+    }
+    dropNextParagraph = false;
+    dropNextList = false;
+    out.push(block);
+  }
+  return out;
+}
 
 // Dev-facing vocabulary (the safety net). Since cycle 9 NONE of these
 // matches on its own — each only counts next to a dev-instruction
@@ -97,6 +189,11 @@ const DEV_TOKEN_PATTERNS: RegExp[] = [
   /supabase/i,
   /\.sql/i,
   /\bsql\b/i,
+  // Cycle 10, R4/O2: the English word «database» is a token too (next
+  // to a marker verb — «Run / Apply / Deploy the migration» and
+  // «Deploy the database migration» drop, a bare «our database» does
+  // not). Without it, English dev text had no database token at all.
+  /\bdatabase\b/i,
   // The exact phrase «قاعدة البيانات» (WITH the «ال») is a token too —
   // but ONLY next to a marker verb below. That is what catches «رحِّل
   // قاعدة البيانات» (no «ترحيل» word in it at all) while keeping
@@ -116,9 +213,25 @@ const DEV_TOKEN_PATTERNS: RegExp[] = [
 // would match inside unrelated words («قمت», «المرحلة» has ر-ا-ح-ل
 // so it does NOT contain «رحل», but «رحّلت»/«مرحّل» would) — so they
 // use the same Unicode-aware lookarounds as the heading pattern.
+// Cycle 10, R1/R2: three noun/present forms CONTAIN a verb without
+// being an instruction — «مشغل» (player/operator), «تنفذ» (it/you
+// execute, present tense), «منفذ» (port/outlet) — so «مشغل الموسيقى
+// عبر Supabase» and «تنفذ الخطة عبر Supabase» used to drop user text.
+// They are scrubbed out before the verb test (only those exact words;
+// a «و»/«س»-prefixed true verb such as «ونفّذ» is NOT scrubbed).
+const DEV_VERB_EXCEPTION_PATTERN = /مشغل|تنفذ|منفذ/g;
 const DEV_VERB_PATTERN = /نفذ|شغل|طبق|انقل/i;
 const DEV_SHORT_VERB_PATTERN =
-  /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(?![\p{L}\p{N}])/u;
+  /(?<![\p{L}\p{N}])قم(?![\p{L}\p{N}])|(?<![\p{L}\p{N}])رحل(ت|نا|وا|تم|تن|تما)?(?![\p{L}\p{N}])/u;
+// Cycle 10, O1: the «رحل» alternative used to require a word boundary
+// right after «رحل», so the suffixed past forms escaped — «رحّلت»
+// (→ «رحلت» after tashkeel stripping) carried the ت suffix and
+// leaked. The optional suffix group covers «رحّلت» / «رحّلتُ» /
+// «رحّلنا» / «رحّلوا» / «رحلتم» / «رحلتن» / «رحلتما» while the
+// lookarounds still block «المرحلة» / «مرحّل» (letter before «رحل»)
+// and «رحلتنا» (a letter after the suffix). «قم» is NOT extended the
+// same way: «قمت بترحيل …» already drops via the migration context,
+// and a bare past «قمت» is not an instruction marker.
 
 // Dev-context tokens (cycle 9, N5/D2/D5): a «SQL Editor» instruction, a
 // GitHub PR/issue reference («…/pull/5» — the Vibe v1.0.9 «What's
@@ -136,6 +249,13 @@ const DEV_CONTEXT_PATTERNS: RegExp[] = [
   /vite_/i,
   /^\s*(feat|fix|chore|refactor|perf|build|ci|docs|test|style)(\([^)]*\))?:/i,
   /\b(ship|harden|deprecat\w*)\b/i,
+  // Cycle 10, O2/R4: the English migration verbs — «Run / Apply /
+  // Deploy / Execute the migration» used to leak (only ship/harden/
+  // deprecat… were listed). «Update» is deliberately NOT here: it
+  // would also match user text such as «the migration update is
+  // ready», so «Update the database schema before release» remains a
+  // documented leak with zero live occurrences (see BUILD-10).
+  /\b(run|apply|deploy|execute)\b/i,
 ];
 
 // Context markers scoped to «ترحيل» only (cycle 9, N5): the exact
@@ -143,13 +263,26 @@ const DEV_CONTEXT_PATTERNS: RegExp[] = [
 // no «ال», stays) and a numbered schema migration («ترحيل 22←23» —
 // the digit is the schema version, dev vocabulary). Together they
 // catch the two Vibe v1.0.12 leaks, which carry no imperative verb.
+// Cycle 10, O3: the number rule used to be bare (`/ترحيل\s*\d/`) and
+// dropped ordinary user counts — «ترحيل 22 صورة من هاتفك القديم»,
+// «ترحيل 5 صور». A number now counts only as a SCHEMA range: an
+// arrow right after it («ترحيل 22←23», «ترحيل 22 → 23», «ترحيل 22
+// -> 23»), «الإصدار» after it, or «إلى» + a version / «الإصدار»
+// («ترحيل 23 إلى 24», «ترحيل 22 إلى الإصدار الجديد»). A count of
+// user things («ترحيل 22 صورة», «ترحيل 5 صور», «ترحيل 22 صورة إلى
+// هاتفك») stays.
 const DEV_MIGRATION_CONTEXT_PATTERNS: RegExp[] = [
   /قاعدة البيانات/,
-  /ترحيل\s*\d/,
+  /ترحيل\s*\d+\s*(←|→|->|الإصدار|إلى\s*(الإصدار|\d))/,
 ];
 
 function hasDevInstructionMarker(normalized: string): boolean {
-  if (DEV_VERB_PATTERN.test(normalized)) return true;
+  // Cycle 10, R1/R2: scrub the three noun/present forms that contain
+  // a verb without being an instruction before testing the verbs.
+  if (
+    DEV_VERB_PATTERN.test(normalized.replace(DEV_VERB_EXCEPTION_PATTERN, ''))
+  )
+    return true;
   if (DEV_SHORT_VERB_PATTERN.test(normalized)) return true;
   if (DEV_CONTEXT_PATTERNS.some((re) => re.test(normalized))) return true;
   // A migration file path: «migration» AND «.sql» in the same
@@ -183,18 +316,34 @@ export function isDevFacingText(text: string): boolean {
 // display modes. A dev heading drops its whole section; a dev paragraph
 // or bullet is dropped on its own; a list left empty by the filter is
 // dropped too. Exported for tests.
+// Cycle 10, 452: the machine preamble goes first — its build bullets
+// must never reach the compact budget (see stripMachinePreamble).
 export function filterDevBlocks(blocks: NoteBlock[]): NoteBlock[] {
+  const stripped = stripMachinePreamble(blocks);
   const out: NoteBlock[] = [];
   let inDevSection = false;
-  for (const block of blocks) {
+  for (const block of stripped) {
     if (block.kind === 'heading') {
       // Cycle 9, D6/D8: the heading is tashkeel-normalized before
       // matching («المطوّر» → «المطور»), so a vowelled heading still
       // opens a dev section.
-      inDevSection =
-        DEV_HEADING_PATTERN.test(stripTashkeel(block.text)) ||
-        isDevFacingText(block.text);
-      if (inDevSection) {
+      // Cycle 10, R11: ONLY DEV_HEADING_PATTERN opens a dev section.
+      // A heading that merely IS dev-facing text («ترحيل قاعدة
+      // البيانات») used to open one too, so a dev-worded heading
+      // dropped its whole section — user bullets under it included.
+      // Now such a heading is dropped on its own and its section
+      // stays, its bullets filtered one by one like everywhere else.
+      // Cycle 10, R3: a thanks heading never opens a dev section.
+      const headingText = stripTashkeel(block.text);
+      if (
+        !THANKS_HEADING_PATTERN.test(headingText) &&
+        DEV_HEADING_PATTERN.test(headingText)
+      ) {
+        inDevSection = true;
+        continue;
+      }
+      inDevSection = false;
+      if (isDevFacingText(block.text)) {
         continue;
       }
       out.push(block);
@@ -237,8 +386,26 @@ export function truncateCompactBlocks(
       visible.push({ kind: 'list', items: kept });
     }
   }
+  // Cycle 10, 455: drop ORPHAN headings — a heading whose section
+  // contributes nothing visible (its list was truncated away entirely,
+  // e.g. Vibe v1.0.13 showed «إصلاحات داخلية» + «اختبارات» +
+  // «ملاحظات» in a row with no bullets, AW v1.0.9 «جديد في v1.0.8»
+  // with none). A heading stays when a visible list or paragraph
+  // follows it before the next heading. Counts are untouched — they
+  // come from lists only, and expanding («عرض الكامل») still shows
+  // the full blocks, heading included.
+  const dedupedVisible: NoteBlock[] = visible.filter((block, index) => {
+    if (block.kind !== 'heading') {
+      return true;
+    }
+    // Kept iff the block right after it is visible content (a list or
+    // a paragraph) — a heading followed by another heading, or by
+    // nothing, heads an empty section.
+    const next = visible[index + 1];
+    return next !== undefined && next.kind !== 'heading';
+  });
   return {
-    visible,
+    visible: dedupedVisible,
     totalBullets,
     hiddenBullets: totalBullets - keptBullets,
   };
@@ -301,12 +468,15 @@ export function parseBlocks(body: string): NoteBlock[] {
     // space) instead of starting a new paragraph. Only while a list is
     // open and the previous line was a list line — never after a blank
     // line, a heading, or a paragraph. A line that looks like a heading
-    // («  ## …») is not a continuation.
+    // («  ## …») is not a continuation. Cycle 10, R10: the heading
+    // exception covers all six Markdown levels (#{1,6}), not just
+    // #{1,4} — a «  ##### …» line after a bullet used to be glued
+    // onto it («ميزة ##### عنوان»).
     if (
       prevWasListLine &&
       listItems.length > 0 &&
       /^[\t ]/.test(rawLine) &&
-      !/^#{1,4}\s/.test(line)
+      !/^#{1,6}\s/.test(line)
     ) {
       listItems[listItems.length - 1] += ` ${line}`;
       continue;
@@ -315,7 +485,7 @@ export function parseBlocks(body: string): NoteBlock[] {
 
     flushList();
 
-    const headingMatch = line.match(/^#{1,4}\s+(.*)$/);
+    const headingMatch = line.match(/^#{1,6}\s+(.*)$/);
     if (headingMatch) {
       blocks.push({ kind: 'heading', text: headingMatch[1] });
       continue;
@@ -394,8 +564,7 @@ export function ReleaseNotes({ body, compact = false }: ReleaseNotesProps) {
       </p>
     );
   }
-  const truncation = compact ? truncateCompactBlocks(blocks) : null;
-  const shownBlocks =
+  const truncation = compact ? truncateCompactBlocks(blocks) : null;  const shownBlocks =
     truncation && !expanded ? truncation.visible : blocks;
   const hiddenBullets = truncation ? truncation.hiddenBullets : 0;
 
