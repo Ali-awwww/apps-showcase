@@ -2141,3 +2141,131 @@ describe('cycle 14 — 6a (bare-nisba: user-thing stem allowlist, first-person b
     expect(isDevFacingText('ترحيل تلقائي لقاعدة البيانات')).toBe(true);
   });
 });
+
+describe('cycle 15 — 483 (database schema v 22 gap, follow-up of 472)', () => {
+  test('«v 22» with a space drops — the reported gap', () => {
+    expect(isDevFacingText('Room database schema v 22')).toBe(true);
+    expect(isDevFacingText('database schema v  22')).toBe(true);
+    expect(isEnglishDevText('database schema v 22')).toBe(true);
+  });
+
+  test('adjacent gaps the probe found also drop: «v.22» and Arabic-Indic digits', () => {
+    expect(isDevFacingText('database schema v.22')).toBe(true);
+    expect(isDevFacingText('database schema v. 22')).toBe(true);
+    expect(isDevFacingText('database schema v ٢٢')).toBe(true);
+    expect(isDevFacingText('Database Schema V 23')).toBe(true);
+  });
+
+  test('controls: the old form still drops; the spelled-out form stays by design', () => {
+    expect(isDevFacingText('Room database schema v21')).toBe(true);
+    expect(isDevFacingText('database schema 22')).toBe(true);
+    // «database schema version 22» (spelled out) still escapes — BY
+    // DESIGN (SPEC-15 §2): zero live occurrences, and widening to
+    // `version` is a separate spec decision, not speculated here.
+    expect(isDevFacingText('database schema version 22')).toBe(false);
+    // No version at all: no false positive.
+    expect(isDevFacingText('the user database schema is new')).toBe(false);
+  });
+});
+
+describe('cycle 15 — 484 (the 31 missing user-thing stems, follow-up of 6a)', () => {
+  // 34 → 65 stems (reviewer F1: the old prose said "33 stems"; the
+  // code always held 34). Islamic-content stems (آية/سورة/دعاء/حديث/
+  // درس) are NOT added — their apps left the showcase in item 482.
+  // Each row: [stem, possessive form as it appears after «ترحيل»].
+  // The «أغانيي» form is a constructed doubled-ي (RESEARCH-15 §3):
+  // what matters is the STEM («أغاني» after stripping one ي).
+  const NEW_STEMS: [string, string][] = [
+    ['أغنية', 'أغنيتي'],
+    ['أغنيات', 'أغنياتي'],
+    ['أغاني', 'أغانيي'],
+    ['دردشة', 'دردشتي'],
+    ['دردشات', 'دردشاتي'],
+    ['فيديو', 'فيديوي'],
+    ['فيديوهات', 'فيديوهاتي'],
+    ['مقطع', 'مقطعي'],
+    ['مقاطع', 'مقاطعي'],
+    ['تسجيل', 'تسجيلي'],
+    ['تسجيلات', 'تسجيلاتي'],
+    ['صوت', 'صوتي'],
+    ['أصوات', 'أصواتي'],
+    ['تنزيل', 'تنزيلي'],
+    ['تنزيلات', 'تنزيلاتي'],
+    ['مكتبة', 'مكتبتي'],
+    ['مكتبات', 'مكتباتي'],
+    ['مجلد', 'مجلدي'],
+    ['مجلدات', 'مجلداتي'],
+    ['ملاحظة', 'ملاحظتي'],
+    ['ملاحظات', 'ملاحظاتي'],
+    ['تذكير', 'تذكيري'],
+    ['تذكيرات', 'تذكيراتي'],
+    ['مهمة', 'مهمتي'],
+    ['مهام', 'مهامي'],
+    ['إشعار', 'إشعاري'],
+    ['إشعارات', 'إشعاراتي'],
+    ['خلفية', 'خلفيتي'],
+    ['خلفيات', 'خلفياتي'],
+    ['كتاب', 'كتابي'],
+    ['كتب', 'كتبي'],
+  ];
+
+  test('all 31 new stems rescue a «قمنا بترحيل X لقاعدة البيانات» bullet', () => {
+    expect(NEW_STEMS.length).toBe(31);
+    for (const [, possessive] of NEW_STEMS) {
+      expect(
+        hasUserPossessiveThing(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(true);
+      expect(
+        isDevFacingText(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(false);
+    }
+  });
+
+  test('the two QA-named pairs stay: أغنياتي / دردشاتي', () => {
+    expect(isDevFacingText('قمنا بترحيل أغنياتي لقاعدة البيانات')).toBe(
+      false
+    );
+    expect(isDevFacingText('قمنا بترحيل دردشاتي لقاعدة البيانات')).toBe(
+      false
+    );
+  });
+
+  test('guards still hold: dev «ترحيل» bullets still drop', () => {
+    expect(isDevFacingText('قام بترحيل احتياطي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(isDevFacingText('ترحيل قاعدة البيانات 22←23')).toBe(true);
+  });
+});
+
+describe('cycle 15 — 485 (clamp the 476 preview to two lines)', () => {
+  const DETAIL_SOURCE = readFileSync(
+    new URL('../src/pages/AppDetailPage.tsx', import.meta.url),
+    'utf8'
+  );
+
+  test('the preview <p> carries line-clamp-2 (CSS clamp, not truncation)', () => {
+    // The preview paragraph is the one rendering previewBullet
+    // (AppDetailPage.tsx:1068). Two lines, not one: at 360px a
+    // 593-char Arabic bullet is ~6 lines; line-clamp-1 would cut
+    // most bullets to a fragment. line-clamp-<number> is a core
+    // Tailwind utility in v4.3.3 (verified via Context7) — no
+    // plugin, no config change. Precedent in-tree: AppCard.tsx
+    // already uses line-clamp-3 on the description.
+    expect(
+      DETAIL_SOURCE.includes(
+        'className="text-sm text-slate-400 leading-relaxed break-words line-clamp-2"'
+      )
+    ).toBe(true);
+  });
+
+  test('firstVisibleBullet still returns the WHOLE bullet (no truncation in the pipeline)', () => {
+    // REJECTED alternative: truncating inside firstVisibleBullet
+    // would change the shared pipeline's return value and strip
+    // text from the DOM (screen readers/copy). The CSS clamp keeps
+    // the full text — the pipeline must keep returning it whole.
+    const longBullet = 'ميزة جديدة للمستخدم '.repeat(30).trim();
+    expect(longBullet.length).toBeGreaterThan(500);
+    expect(firstVisibleBullet(`- ${longBullet}\n- ثانية`)).toBe(longBullet);
+  });
+});
