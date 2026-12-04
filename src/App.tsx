@@ -393,34 +393,71 @@ export default function App() {
   }, [loadAllData]);
 
   useEffect(() => {
-    // Cycle 22, 543: canonicalise any hash that resolves to /new
-    // (alias, alias+query/fragment, encoded alias, /new+query/
-    // fragment) to the canonical '#/new' on first load too.
+    // Cycle 24, 547 (RESEARCH-24 approach (b), generalised): on first
+    // load, replace the entry URL with the canonical form of the
+    // resolved route — pathname '/' + the canonical hash — in a single
+    // history.replaceState. The hash decision itself is unchanged
+    // (543/544 below + the 489 pathname branch): only the mechanism
+    // changed, from a hash assignment (which canonicalised the hash
+    // only and left the entry pathname in the bar, e.g.
+    // '/app/phone-agent#/app/phone-agent') to one rewrite of the
+    // whole URL. One site, mount-only: the pathname is fixed at mount
+    // for the whole session (nothing else ever writes it), so this
+    // fixes every downstream flow at once — Home clicks, '/new' and
+    // detail navigation, refresh, bookmark, copy/share of the bar.
+    // Cycle 22, 543: the canonical hash for any hash that resolves
+    // to /new (alias, alias+query/fragment, encoded alias,
+    // /new+query/fragment) is '#/new'.
+    // Cycle 23, 544: the canonical hash for any hash that resolves
+    // to a known app route (trailing slash, capitalised prefix/slug,
+    // double slash, query/fragment, raw repo name, extra segment,
+    // encoded forms) is '#/app/<slug>'. Unknown/retired slugs are
+    // never rewritten (the helper returns null for them), so the
+    // not-found card keeps the slug as typed.
     const newHash = canonicalNewHash(window.location.hash);
     const appHash = canonicalAppHash(window.location.hash);
+    let targetHash: string | null = null;
     if (newHash) {
-      window.location.hash = newHash;
+      targetHash = newHash;
     } else if (appHash) {
-      // Cycle 23, 544: canonicalise any hash that resolves to a known
-      // app route (trailing slash, capitalised prefix/slug, double
-      // slash, query/fragment, raw repo name, extra segment, encoded
-      // forms) to the canonical '#/app/<slug>' on first load too.
-      // Unknown/retired slugs are never rewritten (the helper returns
-      // null for them), so the not-found card keeps the slug as typed.
-      window.location.hash = appHash;
+      targetHash = appHash;
     } else if (
       !window.location.hash ||
       window.location.hash === '#' ||
       window.location.hash === '#/'
     ) {
       // Cycle 16, 489: the first load came in on a clean pathname
-      // deep link — canonicalise the URL to the hash form so
+      // deep link — the canonical hash is the derived route, so
       // refresh/bookmark/share all use the app's canonical links.
-      // The hashchange this triggers re-renders with the same route.
+      // The derivedRoute !== '/' guard stays: a '#/' home URL is not
+      // re-canonicalised to a detail hash (545 fix B).
       const derivedRoute = parseHashRoute();
       if (derivedRoute !== '/') {
-        window.location.hash = `#${derivedRoute}`;
+        targetHash = `#${derivedRoute}`;
       }
+    }
+    // No canonical hash was decided: keep the hash exactly as written
+    // (an unknown slug, '#/tutorials', ... — never rewritten, only
+    // its pathname resets; '' stays '' so a plain '/' entry keeps its
+    // clean URL and is never rewritten to '/#/').
+    const canonicalHash = targetHash ?? window.location.hash;
+    // location.search is preserved, not dropped: nothing in the app
+    // reads it, but dropping user-visible params (e.g. utm) would be
+    // a behaviour change — a recorded decision, not an accident
+    // (RESEARCH-24 §2.1).
+    const canonicalUrl = `/${window.location.search}${canonicalHash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (canonicalUrl !== currentUrl) {
+      // replaceState is a rewrite, not a navigation: it overwrites
+      // the current entry in place (no new entry, so no Back trap)
+      // and fires neither hashchange nor popstate — so the route is
+      // updated explicitly here. At mount this is idempotent (the
+      // useState(parseHashRoute) initialiser already computed the
+      // same route — canonicalisation preserves the route by
+      // construction), but it must be explicit, not assumed. No
+      // scrollTo is needed at mount (the page loads at the top).
+      window.history.replaceState(null, '', canonicalUrl);
+      setRoute(parseHashRoute());
     }
   }, []);
 
@@ -459,6 +496,25 @@ export default function App() {
     } else {
       setRoute(parseHashRoute());
       window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    // Cycle 24, 547: belt-and-braces pathname reset — NOT the fix
+    // (the fix is the mount effect above, RESEARCH-24 approach (b):
+    // once it runs, the pathname is '/' for the whole session, so
+    // this guard is unreachable in practice). Kept deliberately as
+    // defence-in-depth against any future code path that writes a
+    // deep pathname mid-session (RESEARCH-24 §2.4: harmless if kept).
+    // It runs AFTER the hash assignment, so the assignment still
+    // fires hashchange and still creates the history entry — Back
+    // behaviour is unchanged (this is not the §2.2.4 variant where
+    // replaceState replaces the assignment and Back skips the detail
+    // page). location.search is preserved, as in the mount effect.
+    // Never pushState.
+    if (window.location.pathname !== '/') {
+      window.history.replaceState(
+        null,
+        '',
+        `/${window.location.search}${window.location.hash}`
+      );
     }
   }, []);
 
