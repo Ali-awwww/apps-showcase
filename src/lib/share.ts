@@ -2,13 +2,19 @@
 // One share flow everywhere: native Web Share sheet when the browser
 // offers it, otherwise a small menu with WhatsApp / Telegram / copy link.
 
+// Cycle 23, 546: share URLs are built from the ROOT, always — the
+// pathname never changes inside the SPA, so it stayed the entry
+// pathname and a shared link carried a stale deep path (a platform
+// share from /app/phone-agent opened the detail page, not home; an
+// app share from /app/AW carried `…/app/AW#/app/…`). The base is
+// `origin + '/'` and the canonical hash follows.
 export function buildAppShareUrl(repo: string): string {
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base = `${window.location.origin}/`;
   return `${base}#/app/${encodeURIComponent(repo)}`;
 }
 
 export function buildPlatformShareUrl(): string {
-  return `${window.location.origin}${window.location.pathname}`;
+  return `${window.location.origin}/`;
 }
 
 export function buildShareText(appName?: string): string {
