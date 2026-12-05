@@ -131,38 +131,4 @@ export function buildReleasesFromServer(
   return map;
 }
 
-// Merge server data into the client-side releases map. A server entry with
-// a release always wins (same data the assistant answers from); a server
-// entry without a release keeps the client-side entry when the client
-// already has one, so one failed repo fetch never hides a published release.
-export function mergeServerLatestIntoReleases(
-  clientReleases: ReleasesMap,
-  server: ServerLatestResponse
-): ReleasesMap {
-  const merged: ReleasesMap = { ...clientReleases };
-  const byRepo = new Map(server.apps.map((app) => [app.repo, app]));
-
-  for (const app of APPS_CATALOG) {
-    const item = byRepo.get(app.repo);
-    if (!item) {
-      continue;
-    }
-    if (item.hasRelease && item.tag && item.publishedAt) {
-      merged[app.repo] = serverItemToReleaseState(item);
-    } else if (
-      merged[app.repo]?.status !== 'ready' &&
-      merged[app.repo]?.status !== 'loading'
-    ) {
-      merged[app.repo] = {
-        status: 'not_found',
-        release: null,
-        errorReason: null,
-        errorMessage: null,
-      };
-    }
-  }
-
-  return merged;
-}
-
 export type { AppDefinition, ReleaseLoadStatus };
