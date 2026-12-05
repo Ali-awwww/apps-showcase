@@ -71,9 +71,25 @@ export function isLargeApkDownload(bytes: number | null): boolean {
   return typeof bytes === 'number' && bytes > LARGE_APK_WARNING_BYTES;
 }
 
-function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
+// Cycle 41: prefer the arm64-v8a APK when a release attaches two
+// (al-rafeeq v1.0.0 ships arm64-v8a + armeabi-v7a) — GitHub's asset
+// order is upload order, not a contract, so "first .apk" could pick
+// armeabi after a re-upload. The fallback is today's behaviour
+// (first `.apk`); single-APK releases are unaffected, and the
+// server (functions/api/_lib/latest.ts parseReleaseRaw)
+// applies the same rule, so the two sites can never disagree.
+// Exported for tests (cycle 41): the arm64 rule is unit-proven in
+// tests/arm64-apk-pick.test.ts.
+export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
   const apkAsset =
+    assets.find(
+      (asset) =>
+        typeof asset.name === 'string' &&
+        asset.name.toLowerCase().includes('arm64-v8a') &&
+        asset.name.toLowerCase().endsWith('.apk') &&
+        typeof asset.browser_download_url === 'string'
+    ) ??
     assets.find(
       (asset) =>
         typeof asset.name === 'string' &&
