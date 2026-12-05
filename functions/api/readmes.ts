@@ -135,11 +135,11 @@ async function fetchOneReadme(
 
 export async function onRequestGet(context: any): Promise<Response> {
   // Cycle 17, 494: optional `?repo=` filter, mirroring /api/releases.
-  // No param (or an empty/whitespace-only one) → all six READMEs,
+  // No param (or an empty/whitespace-only one) → all seven READMEs,
   // exactly as before — the client (fetchServerReadmes) calls this
   // endpoint with no param. A known repo → that one README only; an
   // unknown repo → 400, rejected BEFORE any fetch (same Arabic error
-  // wording as /api/releases). The KV cache still stores all six;
+  // wording as /api/releases). The KV cache still stores all seven;
   // a single-repo request never writes a partial cache entry.
   let requestedRepo: string | undefined;
   try {
