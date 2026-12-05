@@ -8,7 +8,8 @@ export type AppIconId =
   | '-Vibe-coding'
   | '-AW'
   | 'crash-diagnoser'
-  | 'family-games';
+  | 'family-games'
+  | 'al-rafeeq';
 
 export interface AppScreenshot {
   /** Site path under public/screenshots/<repo>/. */
