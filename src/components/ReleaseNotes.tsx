@@ -952,12 +952,13 @@ export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
 // most general-shaped of the eight — if any live workflow ever
 // emits the same line verbatim, re-add that one pattern (and only
 // that one); see BUILD-37 §2.
-// Deliberately NOT here: Sadiq's Android-Auto / lock-screen notes
-// (repeated in v1.4.15 + v1.4.17 only — a two-version repeat, not
-// standing template) and Sibaq's «الحفاظ الكامل على كل مميزات…»
+// Deliberately NOT here: Sibaq's «الحفاظ الكامل على كل مميزات…»
 // bullets (each names a different previous version). Those need the
 // general cross-version rule (previous body as input), which does
-// not fit this single-body filter — see BUILD-12.
+// not fit this single-body filter — see BUILD-12. (Cycle 38, 563:
+// Sadiq's Android-Auto / lock-screen notes used to be listed here
+// as the other cross-version case; their patterns are deleted with
+// the app's retirement, so such a repeat no longer drops anywhere.)
 const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
   // 468 — phone-agent standing paragraphs (single lines in the
   // bodies; the fingerprint block is a «البصمة:» paragraph plus two
@@ -1140,12 +1141,14 @@ export function isEnglishDevText(text: string): boolean {
 // (Cycle 14 correction: BUILD-13 §2أ printed "600 → 489" for the
 // same 105 drops — 600 − 105 = 495, not 489.)
 // Cycle 14, 479 (V5): the comparison is against ALL earlier
-// bodies now, not just the immediate previous one — so the Sadiq
-// limit above is closed for the two literal Sadiq notes (see
-// SADIQ_NOTE_PATTERNS below): v1.4.17 repeats v1.4.15's two notes,
-// and v1.4.15 is in the earlier-bodies list even though v1.4.16
-// (between them) has neither. The preservation rule keeps the
-// same all-earlier comparison (measured V3 = 0 extra drops).
+// bodies now, not just the immediate previous one — so a
+// preservation repeat whose matching body is not the immediate
+// previous one still drops (see the 563 guard test: a v1.5.6
+// repeat drops against v1.5.4 with an unrelated body between).
+// The preservation rule keeps the same all-earlier comparison
+// (measured V3 = 0 extra drops). (Cycle 38, 563: the Sadiq-note
+// case that first motivated the all-earlier comparison is deleted
+// with the retired app's patterns.)
 const PRESERVATION_MARKER_PATTERN = /الحفاظ (الكامل )?على/;
 function normalizeBulletText(text: string): string {
   return stripTashkeel(text).trim().replace(/\s+/g, ' ');
@@ -1159,24 +1162,6 @@ function normalizeBulletTextWithoutVersions(text: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
-
-// Cycle 14, 479 (RESEARCH-14 §1, variant V5): the Sadiq notes —
-// the two literal notes below repeat verbatim in v1.4.15 and
-// v1.4.17, with v1.4.16 (no notes) between them, so the
-// immediate-previous rule cannot catch them. A bullet drops under
-// this rule ONLY if it matches one of these two literal patterns
-// AND its normalized form appears in an earlier body. The
-// pattern gate is the whole decision: the general rule (drop ANY
-// bullet identical to an earlier one) was measured again on rel14
-// (V1 −89, V2 −120 — Sibaq feature lists, MA delta rows emptied,
-// phone-agent fixes, Vibe's CI note, SHA values) and is REJECTED,
-// and the literal patterns WITHOUT the earlier-bodies check (V4)
-// drop 4, erasing the content from v1.4.15 too. First occurrence
-// always stays.
-const SADIQ_NOTE_PATTERNS: RegExp[] = [
-  /ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب/,
-  /ملاحظة: أزرار شاشة القفل تعمل ما دام التطبيق يعمل في الخلفية فقط/,
-];
 
 export function dropRepeatedFromPreviousVersion(
   blocks: NoteBlock[],
@@ -1211,12 +1196,6 @@ export function dropRepeatedFromPreviousVersion(
       // Preservation statements only (see the comment above): a
       // repeated feature announcement IS the version's content.
       if (PRESERVATION_MARKER_PATTERN.test(stripTashkeel(item))) {
-        return false;
-      }
-      // Cycle 14, 479 (V5): a Sadiq note repeating an earlier body.
-      if (
-        SADIQ_NOTE_PATTERNS.some((re) => re.test(stripTashkeel(item)))
-      ) {
         return false;
       }
       return true;
