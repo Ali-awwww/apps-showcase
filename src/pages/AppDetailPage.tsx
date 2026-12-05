@@ -197,6 +197,15 @@ export function AppDetailPage({
     readmeState.status !== 'ready' || (readme?.features.length ?? 0) > 0;
   const showInstallSection =
     readmeState.status !== 'ready' || Boolean(readme?.installUsageMarkdown);
+  // Cycle 31, 548: the description block only renders while loading /
+  // on error / when there is no README ("قريباً") or when the README
+  // actually has a description paragraph — a README with no
+  // description hides the block instead of printing the absence
+  // notice as the app's description. Mirrors showFeaturesSection /
+  // showInstallSection; like AppCard, which returns null with no
+  // summary (item 298).
+  const showDescriptionSection =
+    readmeState.status !== 'ready' || Boolean(readme?.description);
   const hasAnyError =
     releaseState.status === 'error' || readmeState.status === 'error';
   const combinedErrorMessage =
@@ -477,6 +486,7 @@ export function AppDetailPage({
           className="w-full"
         />
 
+        {showDescriptionSection && (
         <div className="space-y-2">
           <h2 className="font-display text-sm font-bold text-sky-300">
             الوصف
@@ -496,15 +506,16 @@ export function AppDetailPage({
               قريباً — لا يوجد ملف README منشور في المستودع بعد.
             </p>
           )}
-          {hasReadme && (
+          {hasReadme && readme.description && (
             <p
               dir="auto"
               className="text-base text-slate-200 leading-relaxed"
             >
-              {readme.description || 'غير مذكور في README'}
+              {readme.description}
             </p>
           )}
         </div>
+        )}
 
         {/* Cycle 9, (ح5) 409: trust line — the platform's competitive
             edge users praise elsewhere (no ads, no tracking, open
