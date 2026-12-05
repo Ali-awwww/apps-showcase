@@ -553,6 +553,28 @@ export function AppDetailPage({
           </a>
         </p>
 
+        {/* Cycle 32, 550 (RESEARCH-25 §4.1): one «تابع التحديثات»
+            line beside the feed links — the first complaint against
+            sideloading is that nobody tells you about updates, and
+            Obtainium watches the releases page and notifies on each
+            new release. Text + link only: no push notifications, no
+            Firebase, no server code. A plain block paragraph (not
+            inside a flex row), so it wraps freely at 360px —
+            text-wrap-guard: no truncation, no break-word on the
+            Arabic text. */}
+        <p className="text-xs text-slate-400 leading-relaxed">
+          تابع التحديثات: الصق رابط Atom في{' '}
+          <a
+            href="https://obtainium.imranr.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sky-300 hover:text-white hover:underline font-semibold"
+          >
+            Obtainium (obtainium.imranr.dev)
+          </a>{' '}
+          ليُعلمك عند كل إصدار جديد.
+        </p>
+
         {hasAnyError && (
           <div
             role="alert"
