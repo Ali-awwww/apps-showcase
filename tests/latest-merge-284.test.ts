@@ -6,10 +6,12 @@
 // delete it, or employ it as a fallback on partial server failure.
 // Deletion is the correct one, and these tests pin it:
 //  - The client-side `ServerLatestApp` carries no per-repo fetch-error
-//    flag (the server's `fetchError` never leaves
-//    functions/api/_lib/latest.ts), so the merge cannot tell a failed
-//    repo from an app that legitimately has no release — employing it
-//    would need an API change, not a one-line wiring.
+//    flag (the server's `fetchError` IS on the wire — buildSnapshot
+//    keeps it on every item and /api/latest returns `apps:
+//    snapshot.items` verbatim — but the client type omits it), so
+//    the merge cannot tell a failed repo from an app that
+//    legitimately has no release — employing it would need a
+//    client-type change, not a one-line wiring.
 //  - Employing it would also mean fetching every repo's release from
 //    the visitor's browser on any partial failure, reintroducing the
 //    unauthenticated GitHub calls (60/hour, shared behind NAT) that
