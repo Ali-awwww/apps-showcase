@@ -1200,9 +1200,11 @@ export function AppDetailPage({
                                 loaded yet, so it passes nothing. Cycle
                                 14, 479 (V5): the row passes ALL older
                                 rows' bodies, so a repeat that skips a
-                                version (Sadiq v1.4.17's notes, whose
-                                previous version v1.4.16 lacks them)
-                                drops too — first occurrence stays. */}
+                                version (a Sibaq «الحفاظ الكامل…»
+                                repeat whose previous version lacks it)
+                                drops too — first occurrence stays.
+                                (Cycle 38, 563: the Sadiq-note example
+                                is deleted with the retired app.) */}
                             {isExpanded && (
                               <div className="pt-3 border-t border-sky-400/15">
                                 <ReleaseNotes
