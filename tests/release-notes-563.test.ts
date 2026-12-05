@@ -2,8 +2,8 @@
 // deleted: SADIQ_NOTE_PATTERNS + its branch in
 // dropRepeatedFromPreviousVersion (src/components/ReleaseNotes.tsx).
 // Their app retired in cycle 15 and getVisibleBlocks only ever sees
-// the six live apps' bodies (src/data/apps.ts: phone-agent,
-// abu-jrin-market, -Vibe-coding, -AW, crash-diagnoser, family-games), so the branch
+// the seven live apps' bodies (src/data/apps.ts: phone-agent,
+// abu-jrin-market, -Vibe-coding, -AW, crash-diagnoser, family-games, al-rafeeq), so the branch
 // could never fire on live input — dead weight + a comment that
 // documented the cycle-14 decision as if live. The cycle-37 probe
 // (review/qa37/probe37-live-bodies.ts) tested both patterns on every

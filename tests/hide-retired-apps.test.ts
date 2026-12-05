@@ -40,6 +40,7 @@ const KEPT_REPOS = [
   '-AW',
   'crash-diagnoser',
   'family-games',
+  'al-rafeeq',
 ] as const;
 
 const CHAT_SOURCE = readFileSync(
@@ -79,8 +80,8 @@ const EMPTY_SNAPSHOT: LatestSnapshot = {
 };
 
 describe('482 — the four retired apps are gone from the catalog', () => {
-  test('APPS_CATALOG has exactly the six remaining apps', () => {
-    expect(APPS_CATALOG.length).toBe(6);
+  test('APPS_CATALOG has exactly the seven remaining apps', () => {
+    expect(APPS_CATALOG.length).toBe(7);
     expect(APPS_CATALOG.map((a) => a.repo).sort()).toEqual(
       [...KEPT_REPOS].sort()
     );
@@ -107,8 +108,8 @@ describe('482 — the four retired apps are gone from the catalog', () => {
 });
 
 describe('482 — the server mirror narrows with the catalog', () => {
-  test('ALLOWED_REPOS is exactly the same six repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(6);
+  test('ALLOWED_REPOS is exactly the same seven repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(7);
     for (const repo of KEPT_REPOS) {
       expect(ALLOWED_REPOS.has(repo)).toBe(true);
     }
@@ -142,9 +143,10 @@ describe('482 — the server mirror narrows with the catalog', () => {
 });
 
 describe('482 — the chat no longer knows the four apps', () => {
-  test('the system prompt says «الستة» and lists only the six', () => {
+  test('the system prompt says «السبعة» and lists only the seven', () => {
     const prompt = buildSystemInstruction([], EMPTY_SNAPSHOT);
-    expect(prompt.includes('الستة')).toBe(true);
+    expect(prompt.includes('السبعة')).toBe(true);
+    expect(prompt.includes('الستة')).toBe(false);
     expect(prompt.includes('الخمسة')).toBe(false);
     expect(prompt.includes('التسعة')).toBe(false);
     for (const name of [
@@ -154,6 +156,7 @@ describe('482 — the chat no longer knows the four apps', () => {
       'AW',
       'مشخّص الكراش',
       'تحدي العائلة',
+      'الرفيق',
     ]) {
       expect(prompt.includes(name)).toBe(true);
     }
@@ -168,9 +171,12 @@ describe('482 — the chat no longer knows the four apps', () => {
   });
 
   test('the quick suggestions ask about remaining apps only', () => {
-    // The two dead ones: 'ما أفضل تطبيق للصلاة؟' (no prayer app
-    // remains) and 'كيف أحمّل مساعد المسلم؟' (removed app).
-    expect(CHATBOT_SOURCE.includes('للصلاة')).toBe(false);
+    // Cycle 41, F2 (BUILD-41): 'ما أفضل تطبيق للصلاة؟' is LIVE again
+    // — a prayer app IS listed now (الرفيق), so the dead suggestion
+    // was re-added to QUICK_SUGGESTIONS instead of keeping this
+    // assertion's old premise. Only the removed-app question stays
+    // dead: 'كيف أحمّل مساعد المسلم؟' (removed app).
+    expect(CHATBOT_SOURCE.includes('للصلاة')).toBe(true);
     expect(CHATBOT_SOURCE.includes('مساعد المسلم')).toBe(false);
     expect(CHATBOT_SOURCE.includes('وكيل الهاتف')).toBe(true);
   });
@@ -193,6 +199,9 @@ describe('482 — dead types, icons and comments are gone', () => {
     expect(ICON_SOURCE.includes("case 'phone-agent'")).toBe(true);
     // Cycle 40, 564: the new game has its own geometric case.
     expect(ICON_SOURCE.includes("case 'family-games'")).toBe(true);
+    // Cycle 41: الرفيق has its own geometric case (teal crescent +
+    // gold dome) — a union member without a case renders an empty tile.
+    expect(ICON_SOURCE.includes("case 'al-rafeeq'")).toBe(true);
   });
 
   test('no «nine / التسعة» header comment survives in the API', () => {
@@ -217,7 +226,7 @@ describe('482 — dead types, icons and comments are gone', () => {
       'utf8'
     );
     expect(releasesSource.includes('nine showcase apps')).toBe(false);
-    expect(releasesSource.includes('six showcase apps')).toBe(true);
+    expect(releasesSource.includes('seven showcase apps')).toBe(true);
   });
 });
 

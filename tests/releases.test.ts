@@ -464,7 +464,7 @@ describe('535 — resolveRepoParam (cycle 18)', () => {
   // functions/api/_lib/latest.ts): raw repo, clean slug, or any
   // casing of either → the raw repo name; anything else → null.
   // ALLOWED_REPOS itself is NOT widened — it still holds exactly
-  // the six raw repo names.
+  // the seven raw repo names.
   test('maps clean slugs and any casing to the raw repo; rejects the rest', async () => {
     const { resolveRepoParam } = await import(
       '../functions/api/_lib/latest'
@@ -481,6 +481,9 @@ describe('535 — resolveRepoParam (cycle 18)', () => {
     expect(resolveRepoParam('-Vibe-coding')).toBe('-Vibe-coding');
     expect(resolveRepoParam('crash-diagnoser')).toBe('crash-diagnoser');
     expect(resolveRepoParam('Crash-Diagnoser')).toBe('crash-diagnoser');
+    expect(resolveRepoParam('al-rafeeq')).toBe('al-rafeeq');
+    expect(resolveRepoParam('AL-RAFEEQ')).toBe('al-rafeeq');
+    expect(resolveRepoParam('Al-Rafeeq')).toBe('al-rafeeq');
     expect(resolveRepoParam('abu-jrin-market')).toBe('abu-jrin-market');
     expect(resolveRepoParam('  AW  ')).toBe('-AW');
     expect(resolveRepoParam('muslim-assistant')).toBeNull();
@@ -1131,9 +1134,9 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
     expect(head.includes('/api/readmes')).toBe(true);
   });
 
-  test('the mounted handler answers JSON for the six apps (not the SPA page)', async () => {
+  test('the mounted handler answers JSON for the seven apps (not the SPA page)', async () => {
     // Direct handler invocation with a stubbed GitHub fetch — the
-    // same proof the mount gives in dev: a JSON body with all six
+    // same proof the mount gives in dev: a JSON body with all seven
     // readmes, never index.html. (No live server is spawned in this
     // suite; the mount itself is pinned by the source test above.)
     const originalFetch = globalThis.fetch;
@@ -1162,6 +1165,7 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
         '-AW',
         'crash-diagnoser',
         'family-games',
+        'al-rafeeq',
       ]);
       for (const app of body.apps) {
         expect(app.status).toBe('ready');
@@ -1177,7 +1181,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
   // Direct handler invocation with a stubbed GitHub fetch (same style
   // as the mount test above). The no-param contract is unchanged: the
   // client calls /api/readmes with no param and must keep getting all
-  // six READMEs. With ?repo=, one README — and 400 for an unknown
+  // seven READMEs. With ?repo=, one README — and 400 for an unknown
   // repo, mirroring /api/releases.
   const callReadmes = async (url: string, fetchStub: any) => {
     const originalFetch = globalThis.fetch;
@@ -1198,7 +1202,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     text: async () => '# Test README',
   })) as any;
 
-  test('no ?repo= → 200 with all 6 READMEs (contract unchanged)', async () => {
+  test('no ?repo= → 200 with all 7 READMEs (contract unchanged)', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes',
       okFetch
@@ -1216,6 +1220,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       '-AW',
       'crash-diagnoser',
       'family-games',
+      'al-rafeeq',
     ]);
   });
 
@@ -1294,7 +1299,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     }
   });
 
-  test('?repo= (empty) behaves like no param → 200 with all 6', async () => {
+  test('?repo= (empty) behaves like no param → 200 with all 7', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes?repo=',
       okFetch
@@ -1305,7 +1310,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       apps: { repo: string }[];
     };
     expect(body.ok).toBe(true);
-    expect(body.apps).toHaveLength(6);
+    expect(body.apps).toHaveLength(7);
   });
 });
 

@@ -176,16 +176,26 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
     expect(filterBy('ألعاب').map((a) => a.repo)).toEqual(['family-games']);
   });
 
-  test('«الكل» still shows all six apps', () => {
+  test('«الكل» still shows all seven apps', () => {
     expect(filterBy('الكل').map((a) => a.repo).sort()).toEqual(
       [
         '-AW',
         '-Vibe-coding',
         'abu-jrin-market',
+        'al-rafeeq',
         'crash-diagnoser',
         'family-games',
         'phone-agent',
       ].sort()
+    );
+  });
+
+  test('«أدوات» shows exactly the four tools (cycle 41: al-rafeeq joins it)', () => {
+    // Cycle 41, RESEARCH-41 §3: no new «ديني»/«إسلامي» category —
+    // الرفيق is a daily utility, so it lands in «أدوات» with the
+    // other three tools. Mirrors the «ألعاب» isolation test above.
+    expect(filterBy('أدوات').map((a) => a.repo).sort()).toEqual(
+      ['-AW', 'al-rafeeq', 'crash-diagnoser', 'phone-agent'].sort()
     );
   });
 

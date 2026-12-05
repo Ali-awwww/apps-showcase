@@ -2287,9 +2287,12 @@ describe('cycle 17 — 492 (the 31 more user-thing stems)', () => {
     );
   });
 
-  test('USER_THING_STEMS holds 100 stems (69 + 31)', () => {
+  test('USER_THING_STEMS holds 110 stems (69 + 31 + 10 cycle-41)', () => {
     // The set is not exported, so count its entries at source level
-    // (same pinning style as the 485/486 tests).
+    // (same pinning style as the 485/486 tests). Cycle 41 adds the 10
+    // Islamic-content stems (RESEARCH-41 §8.3 #13) — 100 → 110 — so
+    // the total pinned here moves with it; the cycle-41 describe below
+    // pins the 10 new stems themselves.
     const source = readFileSync(
       new URL('../src/components/ReleaseNotes.tsx', import.meta.url),
       'utf8'
@@ -2302,13 +2305,82 @@ describe('cycle 17 — 492 (the 31 more user-thing stems)', () => {
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l.startsWith("'") && l.endsWith(','));
-    expect(entries.length).toBe(100);
+    expect(entries.length).toBe(110);
     for (const stem of NEW_STEMS.map(([s]) => s)) {
       expect(entries).toContain(`'${stem}',`);
     }
     for (const excluded of ['عطل', 'أعطال', 'مرور', 'اتصال']) {
       expect(entries).not.toContain(`'${excluded}',`);
     }
+  });
+});
+
+describe('cycle 41 — Islamic-content stems re-added (الرفيق listed)', () => {
+  // RESEARCH-41 §8.3 #13: the L484-486 comment prescribed exactly
+  // this — «re-add them only if Rafeeq is ever listed». Rafeeq is now
+  // listed, so the 10 stems return (100 → 110): the five singulars
+  // the comment named + their plurals, the set's singular+plural
+  // convention (cf. 'أغنية'/'أغنيات'/'أغاني'). Same shape as the
+  // 484/486/492 rows: [stem, possessive form after «ترحيل»].
+  const NEW_STEMS: [string, string][] = [
+    ['آية', 'آيتي'],
+    ['آيات', 'آياتي'],
+    ['سورة', 'سورتي'],
+    ['سور', 'سوري'],
+    ['دعاء', 'دعاءي'],
+    ['أدعية', 'أدعيتي'],
+    ['حديث', 'حديثي'],
+    ['أحاديث', 'أحاديثي'],
+    ['درس', 'درسي'],
+    ['دروس', 'دروسي'],
+  ];
+
+  test('all 10 new stems rescue a «قمنا بترحيل X لقاعدة البيانات» bullet', () => {
+    expect(NEW_STEMS.length).toBe(10);
+    for (const [, possessive] of NEW_STEMS) {
+      expect(
+        hasUserPossessiveThing(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(true);
+      expect(
+        isDevFacingText(`قمنا بترحيل ${possessive} لقاعدة البيانات`)
+      ).toBe(false);
+    }
+  });
+
+  test('the regression bullet stays visible: a migrated hadith is user data, not dev text', () => {
+    // The §8.4.7 case: an Islamic-content «ترحيل» bullet must no
+    // longer be dropped once الرفيق is listed.
+    expect(
+      isDevFacingText('قمنا بترحيل حديثي المحفوظ إلى الإصدار الجديد')
+    ).toBe(false);
+    expect(
+      isDevFacingText('قمنا بترحيل آياتي إلى الهاتف الجديد')
+    ).toBe(false);
+  });
+
+  test('USER_THING_STEMS holds the 10 cycle-41 stems', () => {
+    const source = readFileSync(
+      new URL('../src/components/ReleaseNotes.tsx', import.meta.url),
+      'utf8'
+    );
+    const start = source.indexOf('const USER_THING_STEMS = new Set([');
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf(']);', start);
+    const block = source.slice(start, end);
+    const entries = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("'") && l.endsWith(','));
+    for (const stem of NEW_STEMS.map(([s]) => s)) {
+      expect(entries).toContain(`'${stem}',`);
+    }
+  });
+
+  test('guards still hold: dev «ترحيل» bullets still drop', () => {
+    expect(isDevFacingText('قام بترحيل احتياطي لقاعدة البيانات')).toBe(
+      true
+    );
+    expect(isDevFacingText('ترحيل قاعدة البيانات 22←23')).toBe(true);
   });
 });
 

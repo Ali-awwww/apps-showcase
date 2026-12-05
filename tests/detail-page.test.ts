@@ -153,7 +153,20 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
     );
     expect(sitemap.includes('https://apps-showcase.pages.dev/')).toBe(true);
     expect(sitemap.includes('#/new')).toBe(true);
-    // All five apps, by route slug (leading dashes stripped).
+    // The COMMITTED file is a stale build artifact by design: it is
+    // regenerated at build from the LIVE /api/latest (scripts/
+    // generate-sitemap.ts, prebuild) and is never committed
+    // regenerated, so it is frozen since cycle 16 — it still lists
+    // only the five apps it held then, not family-games (cycle
+    // 40) or al-rafeeq (cycle 41), and it will lag however many
+    // cycles pass until a post-deploy refresh is committed.
+    // Asserting the new slugs HERE would
+    // fail on every fresh checkout until a cycle commits a
+    // post-deploy refresh. The seven-slug pin lives on the generator
+    // output below (the part this tree owns) — that is where
+    // family-games + al-rafeeq are asserted.
+    // The five slugs the committed file actually holds, by route slug
+    // (leading dashes stripped).
     for (const slug of [
       'phone-agent',
       'abu-jrin-market',
@@ -169,13 +182,15 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
     ).toBe(true);
   });
 
-  test('buildSitemap emits exactly the five apps it is given (cycle 15, 482)', async () => {
+  test('buildSitemap emits exactly the seven apps it is given (cycle 41)', async () => {
     // The committed sitemap.xml is regenerated at build from the LIVE
-    // /api/latest, which still serves nine apps until cycle 15 deploys
-    // — so the four retired slugs can only be asserted ABSENT on the
-    // generator's output for a five-app input, not on the committed
-    // file (see BUILD-15 §11). The generator is the part this tree
-    // owns: given five apps it must emit five app URLs and no other.
+    // /api/latest — so the four retired slugs can only be asserted
+    // ABSENT on the generator's output for a seven-app input, not on
+    // the committed file (see the test above: the committed file is
+    // frozen since cycle 16 by design). The generator is the part this
+    // tree owns: given seven apps it must emit seven app URLs and no
+    // other. Cycle 41: the input gains family-games (the cycle-40 gap
+    // — it was never added) and al-rafeeq.
     const { buildSitemap } = await import(
       '../scripts/generate-sitemap.ts'
     );
@@ -186,6 +201,8 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
         '-Vibe-coding',
         '-AW',
         'crash-diagnoser',
+        'family-games',
+        'al-rafeeq',
       ].map((repo) => ({ repo, publishedAt: '2026-12-04T00:00:00Z' }))
     );
     for (const slug of [
@@ -194,6 +211,8 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
       'Vibe-coding',
       'AW',
       'crash-diagnoser',
+      'family-games',
+      'al-rafeeq',
     ]) {
       expect(xml.includes(`#/app/${slug}`)).toBe(true);
     }

@@ -2,9 +2,9 @@
 // patterns are deleted: seven Sadiq-template patterns + the Sibaq
 // question-bank line in STANDING_BOILERPLATE_PATTERNS
 // (src/components/ReleaseNotes.tsx). Their apps retired in cycle 15
-// and getVisibleBlocks only ever sees the six live apps' bodies
+// and getVisibleBlocks only ever sees the seven live apps' bodies
 // (src/data/apps.ts: phone-agent, abu-jrin-market, -Vibe-coding,
-// -AW, crash-diagnoser, family-games), so the patterns could never match live
+// -AW, crash-diagnoser, family-games, al-rafeeq), so the patterns could never match live
 // input again — dead weight + misleading documentation.
 //
 // Deletion, not frozen fixtures (the item's other option): the

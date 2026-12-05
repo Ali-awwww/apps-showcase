@@ -10,10 +10,10 @@
 // Why THIS question is genuinely answerable (verified, not assumed):
 // - Both apps are LIVE: 'AW' (repo -AW) and 'مشخّص الكراش' (repo
 //   crash-diagnoser) are in APPS_CATALOG, and the system instruction
-//   (chat.ts) names exactly these six apps. The backlog item's example
+//   (chat.ts) names exactly these seven apps. The backlog item's example
 //   alternative («الفرق بين مساعد المسلم وصديق المسلم») is STALE —
 //   both apps retired in cycle 15, so the assistant (instructed to
-//   answer only about the six live apps) could not answer it either.
+//   answer only about the seven live apps) could not answer it either.
 //   It is rejected here, not used.
 // - The comparison is grounded in data the assistant ACTUALLY receives:
 //   the JSON table in formatAppsContextJson carries, per app, «الوصف من
@@ -81,6 +81,11 @@ const CHAT_SOURCE = readFileSync(
 
 const FORBIDDEN_QUESTION = 'هل التطبيقات مجانية؟';
 const REPLACEMENT_QUESTION = 'ما الفرق بين AW ومشخّص الكراش؟';
+// Cycle 41, F2: the retired-in-cycle-15 prayer question is live again
+// — الرفيق is a prayer app, so 'ما أفضل تطبيق للصلاة؟' is genuinely
+// answerable from its live README (prayer times, adhan alerts) and
+// returns as the 5th suggestion. See BUILD-41 for the decision.
+const PRAYER_QUESTION = 'ما أفضل تطبيق للصلاة؟';
 
 // The first three suggestions, byte-identical to the base — this cycle
 // changes ONLY the 4th.
@@ -140,8 +145,8 @@ function ctxItem(overrides: Partial<CtxItem>): CtxItem {
 }
 
 describe('267 — the 4th suggestion is not the forbidden question', () => {
-  test('QUICK_SUGGESTIONS has exactly 4 entries', () => {
-    expect(extractSuggestions(CHATBOT_SOURCE).length).toBe(4);
+  test('QUICK_SUGGESTIONS has exactly 5 entries', () => {
+    expect(extractSuggestions(CHATBOT_SOURCE).length).toBe(5);
   });
 
   test('suggestions 1–3 are byte-identical to the base', () => {
@@ -173,7 +178,23 @@ describe('267 — the 4th suggestion is not the forbidden question', () => {
     expect(suggestions.slice(0, 3).some((s) => s.includes('الفرق بين'))).toBe(
       false
     );
-    expect(new Set(suggestions).size).toBe(4);
+    expect(new Set(suggestions).size).toBe(5);
+  });
+
+  test('the 5th suggestion is the prayer question, naming الرفيق (cycle 41, F2)', () => {
+    const suggestions = extractSuggestions(CHATBOT_SOURCE);
+    expect(suggestions[4]).toBe(PRAYER_QUESTION);
+    // It names exactly one live app — الرفيق, the only prayer app —
+    // so the assistant can answer it by recommending that app from
+    // its live README, not by guessing.
+    const liveNames = APPS_CATALOG.map((a) => a.name);
+    const namedCount = (s: string) =>
+      liveNames.filter((n) => s.includes(n)).length;
+    expect(namedCount(suggestions[4])).toBe(0); // the question names no app; the ANSWER is الرفيق
+    expect(APPS_CATALOG.some((a) => a.name === 'الرفيق')).toBe(true);
+    expect(
+      APPS_CATALOG.filter((a) => a.name === 'الرفيق')[0].category
+    ).toBe('أدوات');
   });
 
   test('the suggestion buttons render every entry (wiring pin)', () => {
@@ -205,7 +226,7 @@ describe('267 — the 4th suggestion is not the forbidden question', () => {
       createElement(GeminiChatbot, { releases, readmes, route: '/' })
     );
     expect(html.includes('اسأل المساعد')).toBe(true);
-    for (const s of [...FIRST_THREE, REPLACEMENT_QUESTION]) {
+    for (const s of [...FIRST_THREE, REPLACEMENT_QUESTION, PRAYER_QUESTION]) {
       expect(html.includes(s)).toBe(false);
     }
     expect(html.includes(FORBIDDEN_QUESTION)).toBe(false);
