@@ -58,6 +58,19 @@ export function formatFileSize(bytes: number | null): string | null {
   return `${Math.max(1, Math.round(kb))} KB`;
 }
 
+// Cycle 30, backlog 280: the Wi-Fi size warning. An APK strictly ABOVE
+// 50 MiB warns the visitor to download over Wi-Fi (Play Store reviews:
+// users are angry at size misdirection — the item's example is an
+// 87.69 MB file). Exactly 50 MiB does NOT warn («فوق ~50 MB»). No LIVE
+// APK can trigger this today (largest live: Vibe, 24,983,406 B ≈
+// 23.8 MB) — the leg is unit-test-proven only, see
+// tests/detail-web-qr-copy-size.test.ts and review/BUILD-30.md.
+export const LARGE_APK_WARNING_BYTES = 50 * 1024 * 1024;
+
+export function isLargeApkDownload(bytes: number | null): boolean {
+  return typeof bytes === 'number' && bytes > LARGE_APK_WARNING_BYTES;
+}
+
 function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
   const apkAsset =
