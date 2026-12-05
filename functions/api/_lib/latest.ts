@@ -42,9 +42,12 @@ export const APPS: Array<{
   // Cycle 40, backlog 564 — no webUrl (no web version), no androidScheme
   // (the manifest at tag v1.0.0 declares no custom URL scheme).
   { repo: 'family-games', name: 'تحدي العائلة', category: 'ألعاب' },
+  // Cycle 41 — no webUrl (no web version), no androidScheme (the manifest
+  // declares a custom scheme only for the OAuth redirect, host auth-callback).
+  { repo: 'al-rafeeq', name: 'الرفيق', category: 'أدوات' },
 ];
 
-// The six repos, as a set — the single source of truth for which repos
+// The seven repos, as a set — the single source of truth for which repos
 // the assistant may talk about (cycle 7, backlog 262). The Functions
 // endpoint (functions/api/chat.ts) and the local dev server (server.ts)
 // both import this instead of carrying their own copies (server.ts used
@@ -61,7 +64,7 @@ export const ALLOWED_REPOS: ReadonlySet<string> = new Set(
 // 'VIBE-CODING', 'Phone-Agent'). The fold is re-implemented here
 // because the Functions bundle cannot import src/ — keep the two in
 // sync. This does NOT widen ALLOWED_REPOS: it still holds exactly
-// the six raw repo names, and the caller still rejects with 400
+// the seven raw repo names, and the caller still rejects with 400
 // when this returns null — retired/unknown repos never resolve.
 // Shared by /api/releases and /api/readmes (both already import
 // this module) so the two endpoints cannot drift apart again.
@@ -243,9 +246,11 @@ interface GitHubReleaseRaw {
 // Parse one GitHub release payload into a LatestReleaseItem, or null
 // when the payload is malformed (no tag / no publish date). Shared by
 // the latest-release fetch below and the releases list (cycle 7, 258):
-// the same asset picking (first `.apk`, first `.delta`) applies to
-// every release, not just the latest.
-function parseReleaseRaw(
+// the same asset picking (prefer the arm64-v8a `.apk`, else the first
+// `.apk`; first `.delta`) applies to every release, not just the latest.
+// Exported for tests (cycle 41): the arm64 rule is unit-proven in
+// tests/arm64-apk-pick.test.ts.
+export function parseReleaseRaw(
   raw: GitHubReleaseRaw,
   meta: {
     repo: string;
@@ -269,7 +274,21 @@ function parseReleaseRaw(
     return null;
   }
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
+  // Cycle 41: prefer the arm64-v8a APK when a release attaches two
+  // (al-rafeeq v1.0.0 ships arm64-v8a + armeabi-v7a) — GitHub's asset
+  // order is upload order, not a contract, so "first .apk" could pick
+  // armeabi after a re-upload. The fallback is today's behaviour
+  // (first `.apk`); single-APK releases are unaffected, and the
+  // client fallback (src/services/github.ts parseReleasePayload)
+  // applies the same rule, so the two sites can never disagree.
   const apk =
+    assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().includes('arm64-v8a') &&
+        a.name.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string'
+    ) ??
     assets.find(
       (a) =>
         typeof a.name === 'string' &&
