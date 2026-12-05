@@ -78,7 +78,42 @@ interface AppCardProps {
 // calc keeps the loaded rendering untouched and only grows the
 // loading placeholder. Note `calc()` needs spaces around `+`, written
 // as underscores in the Tailwind arbitrary value.
+//
+// Cycle 26, item 399 (the «N تنزيل» count on the card): the count
+// segment pushed the longest meta to 343.1px @13px / 321.6px @12px
+// (فيب كودينغ — measured with the same HarfBuzz setup,
+// review/qa26/measure26-399.py; AW's tag is corrected 46.8 → 54.6,
+// live v1.0.17 is 7 chars). The binding boundary moved to a 453.1px
+// card at sm+ (423.6px below sm); the 430px content-box threshold
+// still covers it (cards to 478px at sm+ / 470px below sm), with the
+// margin down from ~42px to ~25px at sm+ (~46px below sm) — so the
+// 430 threshold is UNCHANGED. But the meta now needs THREE lines
+// while the content box is below 266px: viewports 320–324, and
+// 1024–1053 — the 3-column breakpoint, where cards shrink to ~304px
+// while the meta grew ~65px. A second reserve tier (below) reserves
+// 3 lines there: calc(3lh + 8px) = 56px, three 16px lines plus two
+// 4px gaps. The top boundary is razor-thin (viewport 1053, content
+// box 265.67px, needs 3; viewport 1054, content box exactly 266.0px,
+// needs 2), and the tier is EXCLUSIVE like the container query it
+// models (`@max-[266px]` compiles to `not (width >= 266px)`, i.e.
+// width < 266px — verified in the built CSS): 1054 reserves 2, which
+// is exactly what its 2-line meta needs. The old border-box-only
+// model (card < 430 → 2) under-covered once the boundary passed 430
+// (cards 430–453, viewports 932–978) and had no third tier, so
+// metaReservedLines now takes the viewport and models the runtime
+// content-box reserve exactly (see below) — the model IS the reserve
+// now, not a conservative approximation. Dead bands are re-derived
+// by the sweep in tests/meta-line.test.ts: 325–337 (3-line tier,
+// needed 2), 456–501 and 979–1023 (2-line tier, needed 1); the old
+// lg dead band 1277–1920 is GONE — at lg the meta never fits on 1
+// line anymore (widest card 389px, text column 279px < 343.1px), so
+// the 2-line reserve is always needed there.
 export const META_LINE_NARROW_CARD_MAX_PX = 430;
+
+// Content-box width below which the meta line reserves 3 lines
+// (cycle 26, item 399 — see the note above). Exclusive, matching the
+// compiled container query (`not (width >= 266px)`).
+export const META_LINE_THREE_LINE_MAX_PX = 266;
 
 // Width of the text column next to the 48px app icon (px).
 export function metaTextColumnWidth(
@@ -90,8 +125,26 @@ export function metaTextColumnWidth(
 }
 
 // Lines the meta line must reserve at a card width (px).
-export function metaReservedLines(cardWidthPx: number): number {
-  return cardWidthPx < META_LINE_NARROW_CARD_MAX_PX ? 2 : 1;
+//
+// Cycle 26, item 399: this used to be a border-box-only model
+// (card < 430 → 2), the CONSERVATIVE side of the runtime content-box
+// reserve. The count segment moved the binding boundary to 453.1px
+// (sm+) — past 430 — so the border-box model under-covered at card
+// 430–453 (viewports 932–978) and had no third tier for the 3-line
+// bands (viewports 320–324, 1024–1053). It now takes the viewport
+// and computes the content box exactly as the container query does
+// (card − 2×padding: p-5 below sm, p-6 at sm+); the model IS the
+// runtime reserve, so the sweep in tests/meta-line.test.ts proves the
+// real reserve, not an approximation.
+export function metaReservedLines(
+  cardWidthPx: number,
+  viewportWidthPx: number
+): number {
+  const contentBox =
+    cardWidthPx - 2 * (viewportWidthPx < 640 ? 20 : 24);
+  if (contentBox < META_LINE_THREE_LINE_MAX_PX) return 3;
+  if (contentBox < META_LINE_NARROW_CARD_MAX_PX) return 2;
+  return 1;
 }
 
 // Greedy wrap count of atomic items (each item unbreakable, gapPx
@@ -223,6 +276,25 @@ export function AppCard({
               dir="ltr"
             >
               {formatFileSize(release.apkSizeBytes)}
+            </span>
+          </>
+        ) : null}
+        {release.apkDownloadCount != null &&
+        release.apkDownloadCount > 0 ? (
+          <>
+            <span aria-hidden="true">·</span>
+            {/* Cycle 26, item 399: the download count on the CARD, where
+                the download decision is made — the detail header already
+                shows it (long form «N تنزيل لهذا الإصدار»); the card uses
+                the short form. Hidden when 0 or null: a bare «0 تنزيل»
+                on every card is noise, not signal (AW is live at 0).
+                nowrap: the count is one phrase — it moves to the next
+                line whole, never «5 / تنزيل». */}
+            <span
+              className="font-mono-tabular text-slate-300 whitespace-nowrap"
+              dir="ltr"
+            >
+              {release.apkDownloadCount.toLocaleString('en-US')} تنزيل
             </span>
           </>
         ) : null}
@@ -408,8 +480,15 @@ export function AppCard({
                   and the loaded meta never pushes the card taller than
                   its loading placeholder; at 430px content-box and up
                   it fits on one line and reserves nothing. See
-                  metaReservedLines and the threshold derivation above. */}
-              <div className="@max-[430px]:min-h-[calc(2lh_+_4px)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
+                  metaReservedLines and the threshold derivation above.
+                  Cycle 26, item 399: a second tier reserves 3 lines
+                  (calc(3lh + 8px) = 56px) while the content box is
+                  below 266px — the count segment pushed the meta to 3
+                  lines at viewports 320–324 and 1024–1053. When both
+                  tiers match, the narrower (3-line) one must win — the
+                  built CSS order decides that; tests/meta-line.test.ts
+                  pins the class strings and the sweep pins the bands. */}
+              <div className="@max-[266px]:min-h-[calc(3lh_+_8px)] @max-[430px]:min-h-[calc(2lh_+_4px)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
                 <span className="text-slate-300 font-medium">{app.category}</span>
                 <span aria-hidden="true">·</span>
                 {renderReleaseMeta()}
