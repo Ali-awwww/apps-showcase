@@ -131,6 +131,26 @@ export function WhatsNewPage({
                           <span className="whitespace-nowrap">{release.formattedDate}</span>
                         </>
                       )}
+                      {release.apkDownloadCount != null &&
+                      release.apkDownloadCount > 0 ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          {/* Cycle 33, item 552: the download count in
+                              the ROW meta line — the third surface after
+                              the card (399) and the detail header (462).
+                              Mirrors 399 exactly: short form «N تنزيل»,
+                              hidden when 0 or null (a bare «0 تنزيل» on
+                              every row is noise, not signal), nowrap so
+                              the count moves to the next line whole,
+                              never «5 / تنزيل». */}
+                          <span
+                            className="font-mono-tabular text-slate-300 whitespace-nowrap"
+                            dir="ltr"
+                          >
+                            {release.apkDownloadCount.toLocaleString('en-US')} تنزيل
+                          </span>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                 </div>
