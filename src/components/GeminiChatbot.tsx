@@ -80,6 +80,11 @@ const QUICK_SUGGESTIONS = [
   'كيف أفتح نسخة الويب لسوق قرية أبو جرين؟',
   'ما آخر إصدار؟',
   'ما الفرق بين AW ومشخّص الكراش؟',
+  // Cycle 41, F2: the prayer question returns — الرفيق is a prayer
+  // app, so it is answerable again (recommend الرفيق from its live
+  // README: prayer times, adhan alerts). Retired in cycle 15 with
+  // the four Rafeeq-source apps; re-added, not invented.
+  'ما أفضل تطبيق للصلاة؟',
 ];
 
 // ---------------------------------------------------------------------------

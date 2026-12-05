@@ -24,7 +24,7 @@ export type NoteBlock =
 // (across all lists) are shown, with a «عرض الكامل» toggle for the
 // rest. Headings and paragraphs pass through untouched — they are short
 // structural text in practice; a paragraph-heavy body is not truncated
-// (not observed in the six apps' releases). Exported for tests.
+// (not observed in the seven apps' releases). Exported for tests.
 export const COMPACT_BULLET_LIMIT = 3;
 
 // ---------------------------------------------------------------------------
@@ -479,10 +479,12 @@ const USER_THING_STEMS = new Set([
   'خطة',
   'خطط',
   // Cycle 15, 484 (follow-up of 6a): 31 more user-thing stems a
-  // «ترحيل X» bullet could carry in the six remaining apps — media
+  // «ترحيل X» bullet could carry in the seven remaining apps — media
   // (AW Player) + personal data (phone-agent). Islamic-content stems
   // (آية/سورة/دعاء/حديث/درس) are NOT added: their apps left the
   // showcase in item 482; re-add them only if Rafeeq is ever listed.
+  // (Cycle 41: Rafeeq IS listed now — the 10 stems are re-added at
+  // the end of this set, 100 → 110; see the cycle-41 comment there.)
   // Noted trade-off (accepted): «صوت»/«مكتبة» have nisba-adjective
   // readings — same class as existing stems, and in a «قمنا
   // بترحيل…» bullet the possessive reading dominates.
@@ -524,7 +526,7 @@ const USER_THING_STEMS = new Set([
   'مشروع',
   'مشاريع',
   // Cycle 17, 492 (RESEARCH-16 §5, follow-up of 484/486): 31 more
-  // user-thing stems a «ترحيل X» bullet could carry in the six
+  // user-thing stems a «ترحيل X» bullet could carry in the seven
   // remaining apps — market + crash-diagnoser + phone-agent + Vibe +
   // AW Player. 69 → 100 stems. Deliberately NOT added: «عطل»/
   // «أعطال» (a fault is not a user possession; crash-log migration
@@ -564,6 +566,22 @@ const USER_THING_STEMS = new Set([
   'بودكاستات',
   'قناة',
   'قنوات',
+  // Cycle 41 (RESEARCH-41 §8.3 #13): the 10 Islamic-content stems
+  // the L484-486 comment prescribed re-adding «only if Rafeeq is
+  // ever listed» — الرفيق is listed now, so they return, singular +
+  // plural per the set's convention. 100 → 110 stems. A «قمنا
+  // بترحيل حديث…» bullet is user data (a migrated hadith), not a
+  // dev-facing migration note, so it stays visible.
+  'آية',
+  'آيات',
+  'سورة',
+  'سور',
+  'دعاء',
+  'أدعية',
+  'حديث',
+  'أحاديث',
+  'درس',
+  'دروس',
 ]);
 
 // Cycle 34, 493 (RESEARCH-16 §5): two-word user things — «كلمة
@@ -941,7 +959,7 @@ export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
 // «تذكيرات محلية…», «مخطط الرابط المخصص: sadiqalmuslim…»,
 // «بصمة SHA-256 للشهادة: …») + 468's Sibaq question-bank line
 // («بنك الأسئلة ما زال N سؤال فريد»). Both apps retired in
-// cycle 15 and getVisibleBlocks only ever sees the six live apps'
+// cycle 15 and getVisibleBlocks only ever sees the seven live apps'
 // bodies, so the patterns could never match live input again —
 // dead weight + documentation that described retired groups as if
 // live. Proven by the sweep qa/sweep12-diff.ts on the frozen corpus

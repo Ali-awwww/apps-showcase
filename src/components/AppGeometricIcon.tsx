@@ -219,6 +219,43 @@ export function AppGeometricIcon({
             />
           </>
         );
+
+      case 'al-rafeeq':
+        // Cycle 41 — teal crescent + gold mosque dome in the standard
+        // hexagon frame: the app's own motif from its launcher
+        // foreground vector (ic_launcher_foreground.xml: crescent
+        // #00F5D4 + dome #E8C547 on #050816), simplified to geometric
+        // primitives. Crescent: outer semicircle (r 8) + inner arc
+        // (r 10.2), horns pointing right; dome: two quadratics + base
+        // + finial line. Verified by a PIL render (see BUILD-41).
+        return (
+          <>
+            <polygon
+              points="24,5 39,14 39,34 24,43 9,34 9,14"
+              fill="rgba(0, 180, 255, 0.08)"
+              stroke="#38bdf8"
+              strokeWidth="1.6"
+            />
+            {/* Crescent inner arc flags 0 0 1: large-arc 0 = minor arc = the crescent cut; large-arc 1 selects the 257° major arc and spills outside the hexagon — do not "fix" it back. */}
+            <path
+              d="M25 7 A8 8 0 1 0 25 23 A10.2 10.2 0 0 1 25 7 Z"
+              fill="#00F5D4"
+            />
+            <path
+              d="M18 35 Q18 27 24 27 Q30 27 30 35 Z"
+              fill="#E8C547"
+            />
+            <rect x="17" y="35" width="14" height="2" fill="#E8C547" />
+            <line
+              x1="24"
+              y1="27"
+              x2="24"
+              y2="24.5"
+              stroke="#E8C547"
+              strokeWidth="1.4"
+            />
+          </>
+        );
     }
   };
 
