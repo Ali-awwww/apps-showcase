@@ -1,4 +1,4 @@
-// GET /api/readmes — README.md of each of the 5 apps, fetched server-side
+// GET /api/readmes — README.md of each of the 6 apps, fetched server-side
 // (authenticated GitHub token + 5-minute KV cache) so the browser no longer
 // spends up to 16+ unauthenticated GitHub API calls per visit.
 // Response: { ok, source, apps: [{ repo, status, markdown, htmlUrl }] }
@@ -135,11 +135,11 @@ async function fetchOneReadme(
 
 export async function onRequestGet(context: any): Promise<Response> {
   // Cycle 17, 494: optional `?repo=` filter, mirroring /api/releases.
-  // No param (or an empty/whitespace-only one) → all five READMEs,
+  // No param (or an empty/whitespace-only one) → all six READMEs,
   // exactly as before — the client (fetchServerReadmes) calls this
   // endpoint with no param. A known repo → that one README only; an
   // unknown repo → 400, rejected BEFORE any fetch (same Arabic error
-  // wording as /api/releases). The KV cache still stores all five;
+  // wording as /api/releases). The KV cache still stores all six;
   // a single-repo request never writes a partial cache entry.
   let requestedRepo: string | undefined;
   try {

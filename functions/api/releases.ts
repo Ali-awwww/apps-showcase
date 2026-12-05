@@ -8,7 +8,7 @@
 // Response: { ok, repo, source, fetchedAt, ageText, fetchError,
 //   limit, page, totalReleases, hasMore, releases: [...] } — each release in the same
 //   LatestReleaseItem shape as /api/latest. Unknown repos are rejected
-//   (400): only the five showcase apps are served. If GitHub cannot be
+//   (400): only the six showcase apps are served. If GitHub cannot be
 //   reached at all it still answers 200 with an empty list and
 //   fetchError:true, so the page can show a retry instead of an empty
 //   section.
