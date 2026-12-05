@@ -41,8 +41,19 @@ describe('cycle 32 — 550 (follow-updates line beside the feed links)', () => {
     expect(
       DETAIL_SOURCE.split('href="https://obtainium.imranr.dev"').length - 1
     ).toBe(1);
-    expect(DETAIL_SOURCE.includes('target="_blank"')).toBe(true);
-    expect(DETAIL_SOURCE.includes('rel="noopener noreferrer"')).toBe(true);
+    // Cycle 33, reviewer F2 (cycle 32): the old file-wide pins passed
+    // even if target/rel sat on ANY anchor in the file (the feed links
+    // carry them too). Pin them on the Obtainium anchor itself.
+    const anchorAt = DETAIL_SOURCE.indexOf(
+      'href="https://obtainium.imranr.dev"'
+    );
+    const openAt = DETAIL_SOURCE.lastIndexOf('<a', anchorAt);
+    const closeAt = DETAIL_SOURCE.indexOf('>', anchorAt);
+    expect(openAt).toBeGreaterThan(-1);
+    expect(closeAt).toBeGreaterThan(openAt);
+    const anchorTag = DETAIL_SOURCE.slice(openAt, closeAt);
+    expect(anchorTag).toContain('target="_blank"');
+    expect(anchorTag).toContain('rel="noopener noreferrer"');
   });
 
   test('the line sits beside the feed links, after the Atom link', () => {
