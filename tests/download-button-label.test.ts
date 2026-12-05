@@ -43,6 +43,24 @@ Object.defineProperty(globalThis, 'window', {
   configurable: true,
 });
 
+// Cycle 26, F2: the globals are restored in afterAll, not in a last
+// test — a last-test cleanup leaves the stubs in place if an earlier
+// test fails first (or the tests are reordered).
+afterAll(() => {
+  Object.defineProperty(globalThis, 'navigator', {
+    value: realNavigator,
+    configurable: true,
+  });
+  if (realWindow === undefined) {
+    delete (globalThis as unknown as { window?: unknown }).window;
+  } else {
+    Object.defineProperty(globalThis, 'window', {
+      value: realWindow,
+      configurable: true,
+    });
+  }
+});
+
 const APK_URL =
   'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.28/app.apk';
 
@@ -67,6 +85,36 @@ const release: ParsedRelease = {
 const releaseState: RepoReleaseState = {
   status: 'ready',
   release,
+  errorReason: null,
+  errorMessage: null,
+};
+
+// Cycle 26, F3: the AW pin used to reuse the phone-agent releaseState
+// above (tag v1.0.28, phone-agent APK URL) — it pinned the label for a
+// card that never carried AW's own release. AW gets its own release
+// here: tag v1.0.17, its own APK URL, count 0 (live). The byte size is
+// incidental to this pin (label only) — v1.0.14's measured size, as the
+// phone-agent release above also rounds its size.
+const AW_APK_URL =
+  'https://github.com/Ali-awwww/-AW/releases/download/v1.0.17/app-release.apk';
+const awRelease: ParsedRelease = {
+  tagName: 'v1.0.17',
+  publishedAt: '2026-12-04T08:33:00Z',
+  formattedDate: '4 ديسمبر 2026',
+  body: 'نقطة اختبار',
+  htmlUrl: 'https://github.com/Ali-awwww/-AW/releases/tag/v1.0.17',
+  apkUrl: AW_APK_URL,
+  apkName: 'app-release.apk',
+  apkSizeBytes: 16786347,
+  apkDownloadCount: 0,
+  deltaUrl: null,
+  deltaName: null,
+  deltaSizeBytes: null,
+  isNew: true,
+};
+const awReleaseState: RepoReleaseState = {
+  status: 'ready',
+  release: awRelease,
   errorReason: null,
   errorMessage: null,
 };
@@ -116,11 +164,11 @@ function paragraphContaining(html: string, needle: string): string {
     .trim();
 }
 
-function renderCard(app: typeof phoneAgent) {
+function renderCard(app: typeof phoneAgent, state: RepoReleaseState = releaseState) {
   return renderToStaticMarkup(
     React.createElement(AppCard, {
       app,
-      releaseState,
+      releaseState: state,
       readmeState,
       onOpenDetails: () => {},
     })
@@ -164,10 +212,15 @@ describe('item 264 — the APK download button always reads «تحميل APK»',
   test('pin: a non-phone-agent app already read «تحميل APK» and still does (AW, Android)', () => {
     // AW has an androidPackage but no androidScheme, so it never had
     // an «افتح التطبيق» button and its download label was already
-    // «تحميل APK» — the fix must not change it either way.
-    const html = renderCard(aw);
-    expect(anchorText(html, APK_URL)).toBe('تحميل APK');
+    // «تحميل APK» — the fix must not change it either way. Cycle 26,
+    // F3: this now renders AW's OWN release (v1.0.17, its own APK
+    // URL), not the phone-agent release — and the 0 count stays hidden
+    // on the AW card (item 399, hide-when-0).
+    const html = renderCard(aw, awReleaseState);
+    expect(anchorText(html, AW_APK_URL)).toBe('تحميل APK');
     expect(html).not.toContain('افتح التطبيق');
+    expect(html).toContain('v1.0.17');
+    expect(html).not.toContain('تنزيل');
   });
 
   test('pin: the chatbot instruction no longer calls the button «تحديث»', () => {
@@ -196,21 +249,5 @@ describe('item 264 — the APK download button always reads «تحميل APK»',
     expect(detailSource.includes('phone-agent — the only live app')).toBe(
       true
     );
-  });
-
-  test('cleanup: restores the real navigator/window globals', () => {
-    Object.defineProperty(globalThis, 'navigator', {
-      value: realNavigator,
-      configurable: true,
-    });
-    if (realWindow === undefined) {
-      delete (globalThis as unknown as { window?: unknown }).window;
-    } else {
-      Object.defineProperty(globalThis, 'window', {
-        value: realWindow,
-        configurable: true,
-      });
-    }
-    expect(globalThis.navigator).toBe(realNavigator);
   });
 });
