@@ -4,11 +4,25 @@ import { useEffect, useState } from 'react';
 interface QrCodeBoxProps {
   url: string;
   appName: string;
+  // Cycle 30, item 280: 'apk' (default) encodes the APK download link
+  // with the download caption; 'web' encodes the live web version with
+  // its own caption + alt — the two boxes must never be confused, so the
+  // kind switches BOTH texts, never just the url.
+  kind?: 'apk' | 'web';
 }
 
-export function QrCodeBox({ url, appName }: QrCodeBoxProps) {
+export function QrCodeBox({ url, appName, kind = 'apk' }: QrCodeBoxProps) {
   const [dataUrl, setDataUrl] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
+
+  const caption =
+    kind === 'web'
+      ? 'امسح الرمز لفتح نسخة الويب على الهاتف'
+      : 'امسح الرمز للتحميل مباشرة على الهاتف';
+  const alt =
+    kind === 'web'
+      ? `رمز QR لفتح نسخة الويب من تطبيق ${appName}`
+      : `رمز QR لتحميل تطبيق ${appName}`;
 
   useEffect(() => {
     let active = true;
@@ -52,7 +66,7 @@ export function QrCodeBox({ url, appName }: QrCodeBoxProps) {
         {dataUrl ? (
           <img
             src={dataUrl}
-            alt={`رمز QR لتحميل تطبيق ${appName}`}
+            alt={alt}
             className="w-full h-full object-contain"
           />
         ) : (
@@ -62,7 +76,7 @@ export function QrCodeBox({ url, appName }: QrCodeBoxProps) {
         )}
       </div>
       <span className="text-xs text-sky-200/90 text-center max-w-[150px] leading-snug">
-        امسح الرمز للتحميل مباشرة على الهاتف
+        {caption}
       </span>
     </div>
   );
