@@ -298,8 +298,22 @@ export function HomePage({
             )}
           </div>
 
+          {/* Cycle 27, backlog 265: these are TOGGLE BUTTONS, not
+              tabs — deliberately. The old markup carried tab roles
+              (tab + tablist, with a selected state) with no
+              arrow-key navigation and no tabpanel anywhere: the
+              WAI-ARIA tabs pattern (APG) REQUIRES a tabpanel per
+              tab plus Left/Right/Home/End and roving tabindex.
+              This control filters the app grid in the next section
+              — it switches no panel — so tab semantics were
+              dishonest. Toggle buttons with a pressed state are
+              the honest pattern: natively keyboard-operable (Tab
+              + Space/Enter), no JS key handling, and no RTL
+              arrow-direction problem (the page is Arabic RTL). Do
+              NOT restore tab roles here unless a real tabpanel is
+              added with them. */}
           <div
-            role="tablist"
+            role="group"
             aria-label="تصفية حسب التصنيف"
             className="flex items-center gap-1.5 p-1.5 bg-[#071127] border border-sky-400/20 rounded-xl overflow-x-auto"
           >
@@ -308,9 +322,8 @@ export function HomePage({
               return (
                 <button
                   key={category}
-                  role="tab"
                   type="button"
-                  aria-selected={isActive}
+                  aria-pressed={isActive}
                   onClick={() => setSelectedCategory(category)}
                   className={`min-h-[44px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     isActive
