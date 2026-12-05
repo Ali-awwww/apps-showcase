@@ -259,10 +259,12 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     // the SQL instruction is bullet 5 of 6, so cycle-7 truncation hid
     // it in compact mode only by luck — full mode showed it verbatim.
     // The filter must remove it from the parsed blocks themselves, so
-    // NEITHER mode can show it, and the remaining 4 bullets are the
-    // truncation budget (3 visible + 1 hidden), not 6 — the 6th
-    // bullet is the standing question-bank line, dropped by cycle 12
-    // item 468 (see below).
+    // NEITHER mode can show it, and the remaining 5 bullets are the
+    // truncation budget (3 visible + 2 hidden), not 6 — the 6th
+    // bullet is the standing question-bank line, which cycle 37
+    // item 554 deleted from the boilerplate list (Sibaq retired in
+    // cycle 15): it now STAYS, because no live pattern matches it.
+    // Only the SQL bullet drops.
     const body = [
       'تحديث سباق المعلومات إلى v1.5.15:',
       '- إصلاح عيب الشريط السفلي الثابت الذي كان يغطي زر «السؤال التالي» على سطح المكتب (1920×998): بطاقة الشرح تُمرَّر إلى العرض عند ظهورها، والشريط السفلي مخفي أثناء شاشة السباق (لها زر خروج خاص).',
@@ -280,18 +282,18 @@ describe('filterDevBlocks (cycle 8, (ح4) 331 — backlog 319)', () => {
     expect(text.toLowerCase().includes('migration')).toBe(false);
     expect(text.toLowerCase().includes('supabase')).toBe(false);
     expect(text.toLowerCase().includes('sql')).toBe(false);
-    // Cycle 12, 468: the last bullet («بنك الأسئلة ما زال 1000 سؤال
-    // فريد…») is a standing status line, not a change — it drops too.
-    // 4 user bullets remain (the SQL one and the status line are
-    // gone, not truncated).
+    // Cycle 37, 554: the last bullet («بنك الأسئلة ما زال 1000 سؤال
+    // فريد…») is a standing status line of a retired app, but its
+    // pattern is deleted — it stays now. 5 user bullets remain
+    // (only the SQL one is gone, not truncated).
     const bullets = filtered
       .filter((b) => b.kind === 'list')
       .flatMap((b) => (b.kind === 'list' ? b.items : []));
-    expect(bullets.length).toBe(4);
-    // And compact truncation now budgets over the 4, not 6.
+    expect(bullets.length).toBe(5);
+    // And compact truncation now budgets over the 5, not 6.
     const truncation = truncateCompactBlocks(filtered);
-    expect(truncation.totalBullets).toBe(4);
-    expect(truncation.hiddenBullets).toBe(1);
+    expect(truncation.totalBullets).toBe(5);
+    expect(truncation.hiddenBullets).toBe(2);
   });
 
   test('the component filters before truncating, in both modes', () => {
@@ -1087,35 +1089,14 @@ describe('cycle 12 — 460 (cumulative bodies) / fix-round-2 findings / 464 / 46
   });
 });
 
-describe('cycle 12 — 466 (Sadiq template) / 467 (dependency upgrades) / 468 (standing paragraphs)', () => {
-  test('466: the 7 Sadiq template bullets drop; new bullets stay (RESEARCH-12 B1)', () => {
-    const body = [
-      '## الجديد في هذا الإصدار',
-      '',
-      '- ميزة جديدة أ.',
-      '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، حفظ، وتتبع الختمة.',
-      '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، وتتبع الختمة.',
-      '- فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد مع زرّي «تحديث» و«لا تذكرني اليوم»، وقسم «التحديثات» في الإعدادات يعرض الإصدار الحالي ويتيح التحقق اليدوي من وجود تحديث.',
-      '- تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات.',
-      '- قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف.',
-      '- تذكيرات محلية بإشعارات أندرويد.',
-      '- مخطط الرابط المخصص: sadiqalmuslim (يفتح التطبيق من زر «افتح التطبيق» في المعرض).',
-      '- بصمة SHA-256 للشهادة: 04:A8:D1:6F:F7:6C:60:26:4F:DA:79:9D:22:3F:7B:57:96:3A:8D:85:06:71:26:1C:D8:C4:97:02:EB:34:B8:59',
-      '- ميزة جديدة ب.',
-    ].join('\n');
-    const filtered = filterDevBlocks(parseBlocks(body));
-    const bullets = filtered
-      .filter((b) => b.kind === 'list')
-      .flatMap((b) => (b.kind === 'list' ? b.items : []));
-    expect(bullets).toEqual(['ميزة جديدة أ.', 'ميزة جديدة ب.']);
-    // Live proof (sweep qa/sweep12-diff.ts): v1.4.17 15→8, v1.4.14
-    // 15→6 (7 template + 2 upgrade), v1.4.15 17→12 (5 template).
-  });
-
-  test('466: a similarly-worded NEW bullet stays — the AW false positive', () => {
-    // The bare prefix «فحص التحديث داخل التطبيق:» also matches two
-    // genuine AW feature bullets; the pattern requires the Sadiq
-    // template's own continuation, so these stay.
+describe('cycle 12 — 467 (dependency upgrades) / 468 (standing paragraphs); 466 deleted in cycle 37 (item 554)', () => {
+  test('554: genuine AW update-check bullets stay — no Sadiq template pattern matches them any more', () => {
+    // Cycle 37, 554: the Sadiq template patterns (466) are deleted,
+    // so these live AW bullets stay because nothing matches them —
+    // the old rationale (the pattern required the template's full
+    // continuation) is gone with the patterns. Pinned here so the
+    // live AW wording stays visible if a future pattern ever
+    // over-reaches again.
     expect(
       filterDevBlocks(
         parseBlocks(
@@ -1201,7 +1182,7 @@ describe('cycle 12 — 466 (Sadiq template) / 467 (dependency upgrades) / 468 (s
     ).toBe(false);
   });
 
-  test('468: standing paragraphs drop — WorkManager, install, fingerprint, bank line (RESEARCH-12 B3)', () => {
+  test('468: standing paragraphs drop — WorkManager, install, fingerprint (RESEARCH-12 B3)', () => {
     const body = [
       'ملاحظة عن الأذونات: مكتبة WorkManager 2.12.0 تدمج إذنَي FOREGROUND_SERVICE و WAKE_LOCK (عاديان، بلا طلب من المستخدم) في الـ APK المدمج؛ التطبيق نفسه لا يستدعي setForeground ولا يمسك WakeLock.',
       '',
@@ -1212,7 +1193,6 @@ describe('cycle 12 — 466 (Sadiq template) / 467 (dependency upgrades) / 468 (s
       '- SHA-1: سيطبعها سجل البناء (apksigner)',
       '- SHA-256: سيطبعها سجل البناء (apksigner)',
       '',
-      '- بنك الأسئلة ما زال 1000 سؤال فريد (35 سؤالاً أساسياً + 965 سؤالاً موسعاً، إضافة إلى 20 سؤال حفظ)، بلا إضافة أو حذف لأي سؤال.',
       '- إصلاح حقيقي للمستخدم.',
     ].join('\n');
     const filtered = filterDevBlocks(parseBlocks(body));
@@ -1368,31 +1348,22 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
 });
 
 describe('cycle 13 — standing-info card (reviewer item 3)', () => {
-  const sadiqBody = [
-    '## الجديد في هذا الإصدار',
+  // Cycle 37, 554: the Sadiq-template body that used to fixture this
+  // describe is deleted with the 466 patterns — the standing-info
+  // mechanism is now fixtured on the live phone-agent body only
+  // (the same body as the test below).
+  const phoneAgentBody = [
+    'ملاحظة عن الأذونات: مكتبة WorkManager 2.12.0 تدمج إذنَي FOREGROUND_SERVICE و WAKE_LOCK (عاديان، بلا طلب من المستخدم) في الـ APK المدمج؛ التطبيق نفسه لا يستدعي setForeground ولا يمسك WakeLock.',
     '',
-    '- ميزة جديدة أ.',
-    '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، حفظ، وتتبع الختمة.',
-    '- فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد مع زرّي «تحديث» و«لا تذكرني اليوم»، وقسم «التحديثات» في الإعدادات يعرض الإصدار الحالي ويتيح التحقق اليدوي من وجود تحديث.',
-    '- تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات.',
-    '- قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف.',
-    '- تذكيرات محلية بإشعارات أندرويد.',
-    '- مخطط الرابط المخصص: sadiqalmuslim (يفتح التطبيق من زر «افتح التطبيق» في المعرض).',
-    '- بصمة SHA-256 للشهادة: 04:A8:D1:6F:F7:6C:60:26:4F:DA:79:9D:22:3F:7B:57:96:3A:8D:85:06:71:26:1C:D8:C4:97:02:EB:34:B8:59',
-    '- ميزة جديدة ب.',
+    'للتثبيت: حمّل app-release.apk وثبّته فوق النسخة الحالية دون حذفها — لا تحذف التطبيق أولاً، حتى تبقى محادثاتك ومهامك.',
+    '',
+    'البصمة:',
+    '',
+    '- SHA-1: سيطبعها سجل البناء (apksigner)',
+    '- SHA-256: سيطبعها سجل البناء (apksigner)',
+    '',
+    '- إصلاح حقيقي للمستخدم.',
   ].join('\n');
-
-  test('extractStandingInfo returns the template lines, in order, from the newest body', () => {
-    expect(extractStandingInfo(sadiqBody)).toEqual([
-      'مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، حفظ، وتتبع الختمة.',
-      'فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد مع زرّي «تحديث» و«لا تذكرني اليوم»، وقسم «التحديثات» في الإعدادات يعرض الإصدار الحالي ويتيح التحقق اليدوي من وجود تحديث.',
-      'تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات.',
-      'قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف.',
-      'تذكيرات محلية بإشعارات أندرويد.',
-      'مخطط الرابط المخصص: sadiqalmuslim (يفتح التطبيق من زر «افتح التطبيق» في المعرض).',
-      'بصمة SHA-256 للشهادة: 04:A8:D1:6F:F7:6C:60:26:4F:DA:79:9D:22:3F:7B:57:96:3A:8D:85:06:71:26:1C:D8:C4:97:02:EB:34:B8:59',
-    ]);
-  });
 
   test('extractStandingInfo covers install + WorkManager + fingerprint placeholder lines', () => {
     const body = [
@@ -1423,10 +1394,10 @@ describe('cycle 13 — standing-info card (reviewer item 3)', () => {
     expect(extractStandingInfo('')).toEqual([]);
     // Every extracted line is dropped from the notes list of the
     // same body — the card is the only place it appears.
-    const kept = filterDevBlocks(parseBlocks(sadiqBody)).flatMap((b) =>
+    const kept = filterDevBlocks(parseBlocks(phoneAgentBody)).flatMap((b) =>
       b.kind === 'list' ? b.items : b.kind === 'paragraph' ? [b.text] : []
     );
-    for (const line of extractStandingInfo(sadiqBody)) {
+    for (const line of extractStandingInfo(phoneAgentBody)) {
       expect(kept).not.toContain(line);
     }
   });
@@ -1510,73 +1481,7 @@ describe('cycle 13 — QA-11-FIXROUND2 §7 leftovers', () => {
   });
 });
 
-describe('cycle 13 — 7b (tightened 466 prefixes) / CRLF / install tail', () => {
-  test('7b: genuine features starting with a template prefix stay', () => {
-    expect(
-      isDevFacingText(
-        'مصحف متكامل على الويب: أضفنا وضع القراءة الليلية'
-      )
-    ).toBe(false);
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- مصحف متكامل على الويب: أضفنا وضع القراءة الليلية'
-        )
-      ).length
-    ).toBe(1);
-    expect(
-      isDevFacingText(
-        'مخطط الرابط المخصص: sadiqalmuslim يدعم الآن مشاركة الآيات'
-      )
-    ).toBe(false);
-    expect(
-      isDevFacingText(
-        'بصمة SHA-256 للشهادة: تحقق الآن من داخل التطبيق'
-      )
-    ).toBe(false);
-  });
-
-  test('7b: the exact template lines still drop (both مصحف wordings)', () => {
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، حفظ، وتتبع الختمة.'
-        )
-      ).length
-    ).toBe(0);
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، وتتبع الختمة.'
-        )
-      ).length
-    ).toBe(0);
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- مخطط الرابط المخصص: sadiqalmuslim (يفتح التطبيق من زر «افتح التطبيق» في المعرض).'
-        )
-      ).length
-    ).toBe(0);
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- بصمة SHA-256 للشهادة: 04:A8:D1:6F:F7:6C:60:26:4F:DA:79:9D:22:3F:7B:57:96:3A:8D:85:06:71:26:1C:D8:C4:97:02:EB:34:B8:59'
-        )
-      ).length
-    ).toBe(0);
-    // The genuine AW update-check bullets still stay.
-    expect(
-      filterDevBlocks(
-        parseBlocks(
-          '- فحص التحديث داخل التطبيق: يفحص وجود إصدار جديد صامتاً عند فتح التطبيق (مرة واحدة في اليوم كحد أقصى)، ويعرض بطاقة «يوجد تحديث جديد» مع زرّي «تحديث» و«لا تذكرني اليوم».'
-        )
-      )
-        .filter((b) => b.kind === 'list')
-        .flatMap((b) => (b.kind === 'list' ? b.items : [])).length
-    ).toBe(1);
-  });
-
+describe('cycle 13 — CRLF / install tail (7b deleted in cycle 37, item 554)', () => {
   test('CRLF: parseBlocks treats CRLF exactly like LF (no CRLF defect)', () => {
     const lf = 'مقدمة\n\n- أ\n- ب\n\nفقرة ثانية';
     const crlf = 'مقدمة\r\n\r\n- أ\r\n- ب\r\n\r\nفقرة ثانية';
