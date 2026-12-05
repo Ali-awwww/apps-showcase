@@ -1327,23 +1327,19 @@ describe('cycle 13 — cross-version drop (reviewer item 2)', () => {
     );
   });
 
-  test('Sadiq v1.4.17 notes stay — their repeat skips v1.4.16 (documented limit)', () => {
-    // v1.4.17 repeats v1.4.15's two notes verbatim, but its
-    // immediate previous version v1.4.16 has neither — so a
-    // single-previous-body comparison cannot catch them. Pinned
-    // here so the single-body behaviour stays visible.
-    // Cycle 14, 479 (V5): in the real wiring the row passes ALL
-    // earlier bodies, so v1.4.15 IS in the list and the notes DO
-    // drop there (see the cycle-14 479 test above) — this test
-    // pins only the one-body case, not the shipped behaviour.
-    const note1 =
-      'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
-    const note2 =
-      'ملاحظة: أزرار شاشة القفل تعمل ما دام التطبيق يعمل في الخلفية فقط — لا توجد خدمة أمامية (foreground service) تُبقي الصوت بعد إغلاق عملية التطبيق.';
-    const curr = filterDevBlocks(parseBlocks(`- ${note1}\n- ${note2}`));
-    const prevV1416 =
-      '• زر «استمع» جديد في صفحة السورة\n• 5 قرّاء جدد — أصبح المجموع 10 قرّاء.';
-    expect(dropRepeatedFromPreviousVersion(curr, [prevV1416])).toEqual(curr);
+  test('a preservation repeat of a body NOT in the passed list stays — the drop only fires on the bodies passed in', () => {
+    // The one-body case pins only what is in that body: the v1.5.5
+    // preservation bullet repeats an earlier body, but the single
+    // previous body passed here does not carry it, so nothing
+    // drops. (Cycle 38, 563: the Sadiq-note fixture that used to
+    // pin this case is reworked — Sadiq retired in cycle 15 and
+    // its notes can never arrive as live input.)
+    const curr = filterDevBlocks(parseBlocks(`- ${sibaqCurr}`));
+    const unrelatedPrev =
+      '- ميزة سابقة\n- للتثبيت: حمّل app-release.apk وثبّته فوق النسخة الحالية دون حذفها.';
+    expect(dropRepeatedFromPreviousVersion(curr, [unrelatedPrev])).toEqual(
+      curr
+    );
   });
 });
 
@@ -1576,32 +1572,38 @@ describe('cycle 13 — 472 (English dev bullets)', () => {
   });
 });
 
-describe('cycle 14 — 479 (Sadiq notes, variant V5: literal patterns + ALL earlier bodies)', () => {
-  const sadiqNote1 =
-    'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
-  const sadiqNote2 =
-    'ملاحظة: أزرار شاشة القفل تعمل ما دام التطبيق يعمل في الخلفية فقط — لا توجد خدمة أمامية (foreground service) تُبقي الصوت بعد إغلاق عملية التطبيق.';
-  const v1416Body =
-    '• زر «استمع» جديد في صفحة السورة\n• 5 قرّاء جدد — أصبح المجموع 10 قرّاء.';
-  const v1415Body = `- ميزة قديمة\n- ${sadiqNote1}\n- ${sadiqNote2}`;
+describe('cycle 14 — 479 reworked in cycle 38, 563 (all-earlier comparison, preservation-gated, live fixtures)', () => {
+  const sibaqKeepV154 =
+    'الحفاظ الكامل على كل مميزات v1.5.4، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+  const sibaqKeepV155 =
+    'الحفاظ الكامل على كل مميزات v1.5.5، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+  const sibaqKeepV156 =
+    'الحفاظ الكامل على كل مميزات v1.5.6، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
 
-  test('v1.4.17 notes drop when an earlier body (v1.4.15) carries them — skipping v1.4.16', () => {
+  test('a preservation repeat drops when a non-immediate earlier body carries it — skipping the version between', () => {
+    // Cycle 38, 563: the Sadiq-note fixture that used to pin the
+    // all-earlier comparison is reworked to the live Sibaq chain —
+    // the v1.5.6 preservation bullet repeats v1.5.4's, with an
+    // unrelated body between them, so only the all-earlier
+    // comparison catches it.
     const blocks = filterDevBlocks(
-      parseBlocks(`- ميزة جديدة\n- ${sadiqNote1}\n- ${sadiqNote2}`)
+      parseBlocks(`- ميزة جديدة\n- ${sibaqKeepV156}`)
     );
     const out = dropRepeatedFromPreviousVersion(blocks, [
-      v1416Body,
-      v1415Body,
+      '- نص مختلف تماماً',
+      `- ${sibaqKeepV154}`,
     ]);
     expect(out).toEqual([{ kind: 'list', items: ['ميزة جديدة'] }]);
   });
 
-  test('v1.4.15 notes stay — first occurrence is kept, only repeats drop', () => {
+  test('a preservation first occurrence stays — only repeats drop', () => {
+    // Cycle 38, 563: reworked from the Sadiq v1.4.15 fixture — the
+    // same first-occurrence property, on the live Sibaq wording.
     const blocks = filterDevBlocks(
-      parseBlocks(`- ميزة قديمة\n- ${sadiqNote1}\n- ${sadiqNote2}`)
+      parseBlocks(`- ميزة قديمة\n- ${sibaqKeepV155}`)
     );
     const out = dropRepeatedFromPreviousVersion(blocks, [
-      '- إصدار أقدم بلا الملاحظتين',
+      '- إصدار أقدم بلا هذه الجملة',
     ]);
     expect(out).toEqual(blocks);
   });
@@ -1609,9 +1611,9 @@ describe('cycle 14 — 479 (Sadiq notes, variant V5: literal patterns + ALL earl
   test('a repeated MA «توافق تلقائي» bullet stays even against ALL earlier bodies (V1/V2 rejected)', () => {
     // The general rule + all earlier bodies (variant (a)) was measured
     // dropping 89 (V1) / 120 (V2) bullets on rel14 — including this
-    // line from 26 MA rows. The Sadiq rule is pattern-gated, so a
-    // repeated non-Sadiq bullet never drops, however many earlier
-    // bodies carry it.
+    // line from 26 MA rows. The cross-version rule is
+    // preservation-gated, so a repeated non-preservation bullet
+    // never drops, however many earlier bodies carry it.
     const compat =
       'توافق تلقائي: يتم تثبيت التحديث وتطبيقه تلقائياً داخل التطبيق لجميع المعماريات (ARM64 / ARMv7 / x86_64).';
     const blocks = filterDevBlocks(parseBlocks(`- ${compat}`));
@@ -1745,12 +1747,16 @@ describe('cycle 14 — 476 (one-line preview: first VISIBLE bullet of an older r
   });
 
   test('firstVisibleBullet respects the cross-version drop', () => {
-    const sadiqNote =
-      'ملاحظة: دعم Android Auto غير ممكن من تطبيق Capacitor الويب (يحتاج خدمة وسائط أصلية) — لم يُبنَ ولم يُدَّعَ؛ أزرار سماعات البلوتوث تعمل عبر MediaSession.';
-    const prev =
-      '- ميزة قديمة\n- ' + sadiqNote;
+    // Cycle 38, 563: reworked from the Sadiq-note fixture — the
+    // same property (a dropped repeat is skipped in the preview),
+    // on the live Sibaq preservation wording.
+    const keepV155 =
+      'الحفاظ الكامل على كل مميزات v1.5.5، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+    const keepV154 =
+      'الحفاظ الكامل على كل مميزات v1.5.4، بما فيها بنك الأسئلة (1000 سؤال) وبقاء تسجيل الدخول بـ Google داخل تطبيق أندرويد.';
+    const prev = '- ميزة قديمة\n- ' + keepV154;
     expect(
-      firstVisibleBullet(`- ${sadiqNote}\n- ميزة جديدة`, [prev])
+      firstVisibleBullet(`- ${keepV155}\n- ميزة جديدة`, [prev])
     ).toBe('ميزة جديدة');
   });
 
@@ -1892,8 +1898,10 @@ describe('cycle 14 — §ج-3/3 boundary items (LEAVE/KEEP, stay-pinned)', () =>
       parseBlocks(`* ${delta1}\n* ${delta2}\n* ${delta3}`)
     );
     // Even against a previous body carrying the IDENTICAL trio,
-    // nothing drops — the Sadiq rule is pattern-gated, and the
-    // preservation rule needs the preservation marker.
+    // nothing drops — the cross-version rule is preservation-gated:
+    // a repeated bullet drops only if it carries the preservation
+    // marker. (Cycle 38, 563: the Sadiq rule named here before is
+    // deleted with the retired app.)
     expect(
       dropRepeatedFromPreviousVersion(blocks, [
         `* ${delta1}\n* ${delta2}\n* ${delta3}`,
