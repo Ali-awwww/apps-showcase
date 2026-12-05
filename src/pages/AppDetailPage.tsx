@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Copy,
   Download,
   ExternalLink,
   Play,
@@ -15,11 +16,11 @@ import { MarkdownContent, renderInlineMarkdown } from '../components/MarkdownCon
 import { QrCodeBox } from '../components/QrCodeBox';
 import { ReleaseNotes, extractStandingInfo, firstVisibleBullet } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
-import { buildAppShareUrl, buildShareText } from '../lib/share';
+import { buildAppShareUrl, buildShareText, copyText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { sortScreenshots } from '../lib/screenshots';
-import { formatFileSize } from '../services/github';
+import { formatFileSize, isLargeApkDownload } from '../services/github';
 import {
   fetchPreviousReleases,
   formatReleaseCount,
@@ -88,6 +89,14 @@ export function AppDetailPage({
     });
   };
 
+  // Cycle 30, item 280: «نسخ رابط APK» feedback — the label flips to
+  // «تم النسخ» for 2s after a successful copy, then flips back. A plain
+  // setTimeout, no ref/effect: the page remounts on navigation
+  // (key={repo}, item 481 — this file must stay effect-free, see
+  // tests/detail-navigation.test.ts), and a late setState on an
+  // unmounted component is a harmless no-op in React 18+.
+  const [copiedApkLink, setCopiedApkLink] = useState(false);
+
   const app = APPS_CATALOG.find((item) => item.repo === repo);
 
   if (!app) {
@@ -132,6 +141,11 @@ export function AppDetailPage({
   const hasRelease = status === 'ready' && release !== null;
   const hasApk = hasRelease && Boolean(release.apkUrl);
   const apkSizeLabel = hasRelease ? formatFileSize(release.apkSizeBytes) : null;
+  // Cycle 30, item 280: strictly above 50 MiB (isLargeApkDownload) — no
+  // live APK triggers this today (largest live: Vibe, ~23.8 MB), so the
+  // warning is unit-test-proven only; see BUILD-30.md.
+  const showLargeApkWarning =
+    hasRelease && isLargeApkDownload(release.apkSizeBytes);
   const hasDelta = hasRelease && Boolean(release.deltaUrl);
   const deltaSizeLabel = hasRelease ? formatFileSize(release.deltaSizeBytes) : null;
   const githubRepoUrl = getRepoGithubUrl(app.repo);
@@ -148,6 +162,21 @@ export function AppDetailPage({
         release?.apkUrl ?? `${githubRepoUrl}/releases`,
       )
     : null;
+
+  // Cycle 30, item 280: «نسخ رابط APK» — copies the APK download link
+  // via the shared copyText() helper (clipboard API, textarea fallback).
+  const handleCopyApkLink = () => {
+    if (!release?.apkUrl) {
+      return;
+    }
+    void copyText(release.apkUrl).then((ok) => {
+      if (!ok) {
+        return;
+      }
+      setCopiedApkLink(true);
+      window.setTimeout(() => setCopiedApkLink(false), 2000);
+    });
+  };
 
   const readme = readmeState.readme;
   const hasReadme = readmeState.status === 'ready' && readmeState.exists && readme !== null;
@@ -550,6 +579,25 @@ export function AppDetailPage({
                     <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
                     <span>تحميل APK</span>
                   </a>
+                  {/* Cycle 30, item 280: «نسخ رابط APK» — copies the
+                      download link (copyText: clipboard API + textarea
+                      fallback); the label flips to «تم النسخ» for 2s.
+                      Same size/shape as its neighbours; the span carries
+                      min-w-0 so the label never squeezes its icon. */}
+                  <button
+                    type="button"
+                    onClick={handleCopyApkLink}
+                    className="w-full sm:w-auto min-h-[54px] px-7 py-3.5 rounded-xl font-bold text-base text-sky-200 bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] hover:text-white transition-colors inline-flex items-center justify-center gap-3"
+                  >
+                    {copiedApkLink ? (
+                      <Check className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-5 h-5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="min-w-0">
+                      {copiedApkLink ? 'تم النسخ' : 'نسخ رابط APK'}
+                    </span>
+                  </button>
                   {showOpenApp && openAppUrl && (
                     <a
                       href={openAppUrl}
@@ -574,6 +622,27 @@ export function AppDetailPage({
                     </a>
                   )}
                 </div>
+                {/* Cycle 30, item 280: large-file Wi-Fi warning — shown
+                    ONLY when the APK is strictly above 50 MiB
+                    (isLargeApkDownload). It carries the real size label
+                    so the visitor is never misled about the download.
+                    No live APK triggers it today (largest live: Vibe,
+                    ~23.8 MB) — unit-test-proven only, see BUILD-30.md. */}
+                {showLargeApkWarning && (
+                  <div
+                    role="note"
+                    className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-950/40 border border-amber-400/40 text-amber-100"
+                  >
+                    <AlertTriangle
+                      className="w-5 h-5 text-amber-300 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <p className="text-sm min-w-0">
+                      ملف كبير ({apkSizeLabel}) — يُفضَّل تحميله عبر Wi-Fi
+                      لتوفير بيانات الهاتف.
+                    </p>
+                  </div>
+                )}
                 {/* Differential update (xdelta) — shown ONLY when the
                     release actually attaches a `.delta` file (deltaUrl
                     present). It updates from the previous version only;
@@ -664,6 +733,13 @@ export function AppDetailPage({
                 <p className="text-xs sm:text-sm text-slate-400">
                   نسخة ويب — تُفتح مباشرة في المتصفح، بلا تحميل.
                 </p>
+                {/* Cycle 30, item 280: the web QR also renders when the
+                    release has no APK (web-only branch) — the flex
+                    wrapper keeps the box shrink-to-fit instead of
+                    stretching across the column. */}
+                <div className="pt-1 flex">
+                  <QrCodeBox url={app.webUrl} appName={app.name} kind="web" />
+                </div>
               </div>
             ) : (
               <div className="space-y-2">
@@ -686,8 +762,18 @@ export function AppDetailPage({
             )}
           </div>
 
+          {/* Cycle 30, item 280: the APK QR plus, for apps with a live
+              web version (today only سوق قرية أبو جرين), a SECOND box
+              encoding the WEB url (kind="web", its own caption) — never
+              the APK url twice. Stacked vertically so two 176px boxes
+              never overflow a 360px viewport side by side. */}
           {hasApk && release?.apkUrl && (
-            <QrCodeBox url={release.apkUrl} appName={app.name} />
+            <div className="flex flex-col gap-3 shrink-0">
+              <QrCodeBox url={release.apkUrl} appName={app.name} />
+              {app.webUrl && (
+                <QrCodeBox url={app.webUrl} appName={app.name} kind="web" />
+              )}
+            </div>
           )}
         </div>
       </section>
