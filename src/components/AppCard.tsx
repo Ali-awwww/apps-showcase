@@ -436,12 +436,20 @@ export function AppCard({
     );
   };
 
+  // Cycle 28, backlog 266: NO role="link" on this article — the card
+  // wraps links and buttons (title link, download/web/open links,
+  // Details/Share buttons, description toggle), and role="link" may
+  // not contain interactive content (axe nested-interactive, serious,
+  // WCAG 4.1.2 — screen readers announce only one of the nested
+  // controls). A bare tabindex="0" container is the documented
+  // passing shape. The card stays keyboard-operable via tabIndex +
+  // handleCardKeyDown (Enter/Space) below, and the title link keeps
+  // its real href to the details route.
   return (
     <article
       onClick={handleCardClick}
       onKeyDown={handleCardKeyDown}
       tabIndex={0}
-      role="link"
       aria-label={`عرض تفاصيل ${app.name}`}
       className="@container cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
     >
