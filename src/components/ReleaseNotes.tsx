@@ -930,20 +930,28 @@ export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
 // once, not in every body. The filter sees one body at a time, so
 // this is a literal list (same mechanism as the machine-preamble
 // labels above): fixed strings the workflows emit, matched on
-// distinctive prefixes so trailing wording may vary. Proven by the
-// sweep qa/sweep12-diff.ts on the frozen corpus (170 releases):
-// Sadiq v1.4.17 15→8, v1.4.15 →10, v1.4.14 →8; phone-agent standing
-// paragraphs drop in every body that carries them; Sibaq's
-// question-bank line drops in v1.0.10–16.
-// 466 — Sadiq's fixed 7-bullet template (5 standing features +
-// deep-link scheme + SHA-256 fingerprint; «تذكيرات محلية» ×21,
-// fingerprint ×20, scheme ×20 across 22 releases). The fingerprint
-// is a verification datum, not a change — it belongs on the detail
-// page once (follow-up in BUILD-12), not repeated 20 times.
-// 468 — phone-agent: the WorkManager permissions paragraph (×6
-// consecutive releases), the «البصمة:» block («سيطبعها سجل البناء»
-// ×15), the install paragraph (×12 new wording + ×9 old wording),
-// and Sibaq's «بنك الأسئلة ما زال 1000 سؤال فريد» line (×7).
+// distinctive prefixes so trailing wording may vary.
+// 468 — phone-agent (the only live app whose bodies carry standing
+// lines): the WorkManager permissions paragraph (×6 consecutive
+// releases), the «البصمة:» block («سيطبعها سجل البناء» ×15), the
+// install paragraph (×12 new wording + ×9 old wording).
+// Cycle 37, 554: the other eight patterns in this list are DELETED
+// — 466's seven Sadiq-template patterns («مصحف متكامل…»,
+// «فحص التحديث…», «تمييز أصفر…», «قائمة خيارات شبكية…»,
+// «تذكيرات محلية…», «مخطط الرابط المخصص: sadiqalmuslim…»,
+// «بصمة SHA-256 للشهادة: …») + 468's Sibaq question-bank line
+// («بنك الأسئلة ما زال N سؤال فريد»). Both apps retired in
+// cycle 15 and getVisibleBlocks only ever sees the five live apps'
+// bodies, so the patterns could never match live input again —
+// dead weight + documentation that described retired groups as if
+// live. Proven by the sweep qa/sweep12-diff.ts on the frozen corpus
+// (170 releases): Sadiq v1.4.17 15→8, v1.4.15 →10, v1.4.14 →8;
+// Sibaq's question-bank line dropped in v1.0.10–16 — historical
+// measurements, kept here as the record of what the deleted
+// patterns used to do. Caveat: the fingerprint pattern was the
+// most general-shaped of the eight — if any live workflow ever
+// emits the same line verbatim, re-add that one pattern (and only
+// that one); see BUILD-37 §2.
 // Deliberately NOT here: Sadiq's Android-Auto / lock-screen notes
 // (repeated in v1.4.15 + v1.4.17 only — a two-version repeat, not
 // standing template) and Sibaq's «الحفاظ الكامل على كل مميزات…»
@@ -951,24 +959,6 @@ export function dropOlderVersionSections(blocks: NoteBlock[]): NoteBlock[] {
 // general cross-version rule (previous body as input), which does
 // not fit this single-body filter — see BUILD-12.
 const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
-  // 466 — Sadiq template. Cycle 13, 7b (QA-12 O1): the first three
-  // prefixes used to be bare, so a genuine new feature starting
-  // with the template's own opening words would drop. Each now
-  // requires the template's full distinctive continuation, the way
-  // «فحص التحديث» was tightened in cycle 12. The «مصحف» pattern
-  // covers both live wordings («…، تفسير، حفظ، وتتبع الختمة.» ×16
-  // and «…، تفسير، وتتبع الختمة.» ×5); the «مخطط» pattern requires
-  // the «(يفتح التطبيق من زر …)» continuation (×20, one wording);
-  // the «بصمة» pattern requires a colon-separated hex fingerprint
-  // (×20, one value) — so «بصمة SHA-256 للشهادة: تحقق الآن من داخل
-  // التطبيق» stays.
-  /^مصحف متكامل على الويب: قراءة بالرسم العثماني، تلاوة القراء، تفسير، (حفظ، )?وتتبع الختمة\./,
-  /^فحص التحديث داخل التطبيق: بطاقة عند فتح التطبيق عند وجود تحديث جديد/,
-  /^تمييز أصفر شفاف للآية الحالية مباشرة على صفحة المصحف يواكب الصوت وانتقال الصفحات\.?$/,
-  /^قائمة خيارات شبكية مدمجة ومنظمة لشاشات الهواتف\.?$/,
-  /^تذكيرات محلية بإشعارات أندرويد\.?$/,
-  /^مخطط الرابط المخصص: sadiqalmuslim \(يفتح التطبيق من زر «افتح التطبيق» في المعرض\)/,
-  /^بصمة SHA-256 للشهادة: [0-9A-F]{2}(?::[0-9A-F]{2})+/,
   // 468 — phone-agent standing paragraphs (single lines in the
   // bodies; the fingerprint block is a «البصمة:» paragraph plus two
   // «SHA-…: سيطبعها سجل البناء» bullets).
@@ -976,8 +966,6 @@ const STANDING_BOILERPLATE_PATTERNS: RegExp[] = [
   /^للتثبيت: حمل app-release\.apk/,
   /^البصمة:$/,
   /SHA-\d+: سيطبعها سجل البناء/,
-  // 468 — Sibaq question-bank status line (a bullet, v1.5.10–16).
-  /^بنك الأسئلة ما زال [\d٠-٩]+ سؤال فريد/,
   // Cycle 13 (found while verifying the CRLF check): the old/mid
   // install wordings are TWO lines — the filter dropped the first
   // («للتثبيت: حمل…») and left the tail «يفضل إزالة النسخة السابقة
