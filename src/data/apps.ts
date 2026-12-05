@@ -80,6 +80,20 @@ export const APPS_CATALOG: AppDefinition[] = [
     iconId: 'family-games',
     androidPackage: 'com.aistudio.familygames',
   },
+  {
+    // Cycle 41: الرفيق — daily companion for prayer, Quran and quiz.
+    // No androidScheme: the manifest declares a custom scheme only for the
+    // Supabase Google OAuth redirect (scheme com.aistudio.rafeeq.app, host
+    // auth-callback) — a generic open intent could never match it, same as
+    // -Vibe-coding. No webUrl: no web version exists (only release.yml).
+    // README.md exists at tag v1.0.0 (2,940 B), so the card/detail
+    // description sections render from it.
+    repo: 'al-rafeeq',
+    name: 'الرفيق',
+    category: 'أدوات',
+    iconId: 'al-rafeeq',
+    androidPackage: 'com.aistudio.rafeeq.app',
+  },
 ];
 
 export function getRepoGithubUrl(repo: string): string {
