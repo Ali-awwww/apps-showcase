@@ -1,4 +1,4 @@
-export type AppCategory = 'أدوات' | 'تسوق' | 'تطوير';
+export type AppCategory = 'أدوات' | 'تسوق' | 'تطوير' | 'ألعاب';
 
 export type FilterCategory = 'الكل' | AppCategory;
 
@@ -7,7 +7,8 @@ export type AppIconId =
   | 'abu-jrin-market'
   | '-Vibe-coding'
   | '-AW'
-  | 'crash-diagnoser';
+  | 'crash-diagnoser'
+  | 'family-games';
 
 export interface AppScreenshot {
   /** Site path under public/screenshots/<repo>/. */
