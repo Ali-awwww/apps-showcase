@@ -194,6 +194,31 @@ export function AppGeometricIcon({
             />
           </>
         );
+
+      case 'family-games':
+        // Cycle 40, backlog 564 — four 2×2 dots (the four players on
+        // one device) around a centre diamond, in the standard hexagon
+        // frame. Geometric primitives only, no copied game artwork.
+        return (
+          <>
+            <polygon
+              points="24,5 39,14 39,34 24,43 9,34 9,14"
+              fill="rgba(0, 180, 255, 0.08)"
+              stroke="#38bdf8"
+              strokeWidth="1.6"
+            />
+            <circle cx="18" cy="18" r="2.5" fill="#00b4ff" />
+            <circle cx="30" cy="18" r="2.5" fill="#00b4ff" />
+            <circle cx="18" cy="30" r="2.5" fill="#00b4ff" />
+            <circle cx="30" cy="30" r="2.5" fill="#00b4ff" />
+            <polygon
+              points="24,19 28,24 24,29 20,24"
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth="1.5"
+            />
+          </>
+        );
     }
   };
 

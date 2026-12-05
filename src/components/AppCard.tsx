@@ -406,8 +406,8 @@ export function AppCard({
       // contradicted the hide-empty-sections rule the detail page
       // follows. Cost, stated honestly: for a description-less app the
       // card settles from the 3-line loading placeholder to no
-      // description line once on load (none of the five apps is in
-      // this state today).
+      // description line once on load (family-games is the first app in
+      // this state — it has a release but no README.md yet, cycle 40).
       return null;
     }
 
