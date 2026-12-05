@@ -39,6 +39,7 @@ const KEPT_REPOS = [
   '-Vibe-coding',
   '-AW',
   'crash-diagnoser',
+  'family-games',
 ] as const;
 
 const CHAT_SOURCE = readFileSync(
@@ -78,8 +79,8 @@ const EMPTY_SNAPSHOT: LatestSnapshot = {
 };
 
 describe('482 — the four retired apps are gone from the catalog', () => {
-  test('APPS_CATALOG has exactly the five remaining apps', () => {
-    expect(APPS_CATALOG.length).toBe(5);
+  test('APPS_CATALOG has exactly the six remaining apps', () => {
+    expect(APPS_CATALOG.length).toBe(6);
     expect(APPS_CATALOG.map((a) => a.repo).sort()).toEqual(
       [...KEPT_REPOS].sort()
     );
@@ -89,7 +90,13 @@ describe('482 — the four retired apps are gone from the catalog', () => {
   });
 
   test('the «إسلامي» filter category is gone (no app uses it)', () => {
-    expect(FILTER_CATEGORIES).toEqual(['الكل', 'أدوات', 'تسوق', 'تطوير']);
+    expect(FILTER_CATEGORIES).toEqual([
+      'الكل',
+      'أدوات',
+      'تسوق',
+      'تطوير',
+      'ألعاب',
+    ]);
     // (cast: 'إسلامي' is no longer a member of AppCategory, so the
     // plain comparison is a type error — the point is that no app
     // carries it anymore.)
@@ -100,8 +107,8 @@ describe('482 — the four retired apps are gone from the catalog', () => {
 });
 
 describe('482 — the server mirror narrows with the catalog', () => {
-  test('ALLOWED_REPOS is exactly the same five repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(5);
+  test('ALLOWED_REPOS is exactly the same six repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(6);
     for (const repo of KEPT_REPOS) {
       expect(ALLOWED_REPOS.has(repo)).toBe(true);
     }
@@ -135,9 +142,10 @@ describe('482 — the server mirror narrows with the catalog', () => {
 });
 
 describe('482 — the chat no longer knows the four apps', () => {
-  test('the system prompt says «الخمسة» and lists only the five', () => {
+  test('the system prompt says «الستة» and lists only the six', () => {
     const prompt = buildSystemInstruction([], EMPTY_SNAPSHOT);
-    expect(prompt.includes('الخمسة')).toBe(true);
+    expect(prompt.includes('الستة')).toBe(true);
+    expect(prompt.includes('الخمسة')).toBe(false);
     expect(prompt.includes('التسعة')).toBe(false);
     for (const name of [
       'وكيل الهاتف',
@@ -145,6 +153,7 @@ describe('482 — the chat no longer knows the four apps', () => {
       'فيب كودينغ',
       'AW',
       'مشخّص الكراش',
+      'تحدي العائلة',
     ]) {
       expect(prompt.includes(name)).toBe(true);
     }
@@ -182,6 +191,8 @@ describe('482 — dead types, icons and comments are gone', () => {
       expect(ICON_SOURCE.includes(`case '${repo}'`)).toBe(false);
     }
     expect(ICON_SOURCE.includes("case 'phone-agent'")).toBe(true);
+    // Cycle 40, 564: the new game has its own geometric case.
+    expect(ICON_SOURCE.includes("case 'family-games'")).toBe(true);
   });
 
   test('no «nine / التسعة» header comment survives in the API', () => {
@@ -206,7 +217,7 @@ describe('482 — dead types, icons and comments are gone', () => {
       'utf8'
     );
     expect(releasesSource.includes('nine showcase apps')).toBe(false);
-    expect(releasesSource.includes('five showcase apps')).toBe(true);
+    expect(releasesSource.includes('six showcase apps')).toBe(true);
   });
 });
 

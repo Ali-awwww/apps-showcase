@@ -22,7 +22,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { HomePage } from '../src/pages/HomePage';
-import { FILTER_CATEGORIES } from '../src/data/apps';
+import { APPS_CATALOG, FILTER_CATEGORIES } from '../src/data/apps';
 
 const SOURCE = readFileSync(
   new URL('../src/pages/HomePage.tsx', import.meta.url),
@@ -107,15 +107,15 @@ describe('category filter is toggle buttons, not tabs (item 265)', () => {
 
   test('one aria-pressed toggle button per category, exactly one pressed', () => {
     const group = filterGroupHtml(renderHome());
-    // Four categories: الكل / أدوات / تسوق / تطوير.
-    expect(FILTER_CATEGORIES).toHaveLength(4);
+    // Five categories: الكل / أدوات / تسوق / تطوير / ألعاب.
+    expect(FILTER_CATEGORIES).toHaveLength(5);
     for (const category of FILTER_CATEGORIES) {
       expect(group.includes(`>${category}<`)).toBe(true);
     }
     const pressed = group.split('aria-pressed="true"');
     expect(pressed.length - 1).toBe(1);
     const unpressed = group.split('aria-pressed="false"');
-    expect(unpressed.length - 1).toBe(3);
+    expect(unpressed.length - 1).toBe(4);
     // Default selection is «الكل»: the pressed button is the first one.
     const allAt = group.indexOf('>الكل<');
     const pressedAt = group.indexOf('aria-pressed="true"');
@@ -159,5 +159,44 @@ describe('category filter source pins (item 265)', () => {
   test('the pressed state is wired to the active category', () => {
     expect(SOURCE.includes('aria-pressed={isActive}')).toBe(true);
     expect(SOURCE.includes('role="group"')).toBe(true);
+  });
+});
+
+describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
+  // SSR cannot click a toggle button, so this applies the exact
+  // matching predicate HomePage.tsx:103-107 uses
+  // (selectedCategory === 'الكل' || app.category === selectedCategory)
+  // to the real catalog — the rule the component applies.
+  const filterBy = (selected: (typeof FILTER_CATEGORIES)[number]) =>
+    APPS_CATALOG.filter(
+      (app) => selected === 'الكل' || app.category === selected
+    );
+
+  test('«ألعاب» shows exactly family-games', () => {
+    expect(filterBy('ألعاب').map((a) => a.repo)).toEqual(['family-games']);
+  });
+
+  test('«الكل» still shows all six apps', () => {
+    expect(filterBy('الكل').map((a) => a.repo).sort()).toEqual(
+      [
+        '-AW',
+        '-Vibe-coding',
+        'abu-jrin-market',
+        'crash-diagnoser',
+        'family-games',
+        'phone-agent',
+      ].sort()
+    );
+  });
+
+  test('the game carries the «ألعاب» category and its package, no scheme, no web', () => {
+    const game = APPS_CATALOG.find((a) => a.repo === 'family-games');
+    expect(game !== undefined).toBe(true);
+    expect(game!.name).toBe('تحدي العائلة');
+    expect(game!.category).toBe('ألعاب');
+    expect(game!.iconId).toBe('family-games');
+    expect(game!.androidPackage).toBe('com.aistudio.familygames');
+    expect(game!.androidScheme).toBe(undefined);
+    expect(game!.webUrl).toBe(undefined);
   });
 });

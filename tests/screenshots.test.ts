@@ -40,8 +40,8 @@ const FIXTURE: AppScreenshot[] = [
 ];
 
 describe('257: the screenshots section stays hidden with zero screenshots', () => {
-  test('all 5 catalog apps define no screenshots, and no screenshots directory exists', () => {
-    expect(APPS_CATALOG.length).toBe(5);
+  test('all 6 catalog apps define no screenshots, and no screenshots directory exists', () => {
+    expect(APPS_CATALOG.length).toBe(6);
     for (const app of APPS_CATALOG) {
       expect(app.screenshots ?? []).toEqual([]);
     }

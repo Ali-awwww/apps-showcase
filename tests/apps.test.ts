@@ -1,8 +1,8 @@
 // Cycle 6 — catalog facts the build relies on: 257 (no app has
-// screenshots, so the detail section stays hidden for all five), item 6
+// screenshots, so the detail section stays hidden for all six), item 6
 // (scheme/webUrl inventory), and the short web label (293).
 // Cycle 15, 482: the four retired Rafeeq-source apps are hidden —
-// the catalog is five apps, phone-agent is the only scheme, the
+// the catalog is six apps, phone-agent is the only scheme, the
 // market is the only web URL, and no app has both.
 import { APPS_CATALOG, WEB_BUTTON_SHORT_LABEL } from '../src/data/apps';
 
@@ -11,7 +11,7 @@ describe('257 — screenshots section stays hidden with zero screenshots', () =>
     for (const app of APPS_CATALOG) {
       expect(app.screenshots ?? []).toEqual([]);
     }
-    expect(APPS_CATALOG.length).toBe(5);
+    expect(APPS_CATALOG.length).toBe(6);
   });
 });
 

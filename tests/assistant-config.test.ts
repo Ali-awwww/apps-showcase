@@ -9,9 +9,9 @@ import { MODEL_FALLBACK_CHAIN } from '../functions/api/_lib/assistant-config';
 import { APPS_CATALOG } from '../src/data/apps';
 
 describe('shared assistant config (262)', () => {
-  test('ALLOWED_REPOS is exactly the five catalog repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(5);
-    expect(APPS_CATALOG.length).toBe(5);
+  test('ALLOWED_REPOS is exactly the six catalog repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(6);
+    expect(APPS_CATALOG.length).toBe(6);
     for (const app of APPS_CATALOG) {
       expect(ALLOWED_REPOS.has(app.repo)).toBe(true);
     }
