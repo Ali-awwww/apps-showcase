@@ -566,6 +566,25 @@ const USER_THING_STEMS = new Set([
   'قنوات',
 ]);
 
+// Cycle 34, 493 (RESEARCH-16 §5): two-word user things — «كلمة
+// مرور» and «جهة اتصال». The possessive falls on the SECOND word
+// («مروري»/«اتصالي»), so the single-token stem allowlist above
+// never matches them, and the bare stems «مرور»/«اتصال» must NOT
+// be added (492: «اتصالي» alone is a connectivity adjective, not
+// a possession). Rescue only as a PHRASE: the possessive second
+// word immediately preceded by its first word (singular + plural
+// first words). Second-person forms need nothing here: «كلمة
+// مرورك» already rescues via the suffix branch in
+// hasUserPossessiveThing (any token ending in ـك rescues), so the
+// table lists first-person forms only («مروري»/«مرورنا»,
+// «اتصالي»/«اتصالنا»).
+const TWO_WORD_USER_THINGS = new Map<string, Set<string>>([
+  ['كلمة', new Set(['مروري', 'مرورنا'])],
+  ['كلمات', new Set(['مروري', 'مرورنا'])],
+  ['جهة', new Set(['اتصالي', 'اتصالنا'])],
+  ['جهات', new Set(['اتصالي', 'اتصالنا'])],
+]);
+
 function stemIsUserThing(token: string): boolean {
   // The caller guarantees a possessive ـي or ـنا suffix; strip it,
   // then allow the ة/ت spelling variant («نسختي» → «نسخت»).
@@ -637,6 +656,16 @@ export function hasUserPossessiveThing(normalized: string): boolean {
             return true;
           }
           return false;
+        }
+        // Cycle 34, 493: two-word user things («كلمة مرور»,
+        // «جهة اتصال») — the possessive falls on the SECOND word,
+        // so the stem allowlist below never matches («مروري» →
+        // «مرور», not a stem, by design — 492). Rescue only as a
+        // PHRASE: the possessive second word immediately preceded
+        // by its first word. Checked BEFORE the stem allowlist,
+        // which would wrongly reject the second word.
+        if (i > 0 && TWO_WORD_USER_THINGS.get(tokens[i - 1])?.has(token)) {
+          return true;
         }
         // Cycle 14, 6a: the stem allowlist (see stemIsUserThing
         // above) — a bare nisba («احتياطي») has no «ال» either, so
