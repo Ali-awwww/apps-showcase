@@ -8,6 +8,7 @@ export const FILTER_CATEGORIES: FilterCategory[] = [
   'أدوات',
   'تسوق',
   'تطوير',
+  'ألعاب',
 ];
 
 export const APPS_CATALOG: AppDefinition[] = [
@@ -65,6 +66,19 @@ export const APPS_CATALOG: AppDefinition[] = [
     category: 'أدوات',
     iconId: 'crash-diagnoser',
     androidPackage: 'com.aistudio.crashdiagnoser',
+  },
+  {
+    // Cycle 40, backlog 564: the family 4-player mini-games app.
+    // No androidScheme: the manifest at tag v1.0.0 declares no custom
+    // URL scheme (launcher intent-filter only), so there is no
+    // "Open the app" button for it. No webUrl: no web version exists.
+    // No README.md at the tag either, so the card/detail description
+    // sections stay hidden until the repo gains one.
+    repo: 'family-games',
+    name: 'تحدي العائلة',
+    category: 'ألعاب',
+    iconId: 'family-games',
+    androidPackage: 'com.aistudio.familygames',
   },
 ];
 
