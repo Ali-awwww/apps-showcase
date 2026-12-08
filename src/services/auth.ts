@@ -12,6 +12,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -209,81 +210,282 @@ export function hashToInternalEmail(usernameHashId: string): string {
   return `u_${usernameHashId.slice(0, 40)}@users.apps-showcase.invalid`;
 }
 
+export interface AuthOperationErrorOptions {
+  code?: string;
+  rawMessage?: string;
+  detail?: string;
+}
+
 export class AuthOperationError extends Error {
   readonly isProviderDisabled: boolean;
   readonly isIncompleteAccount: boolean;
+  readonly code?: string;
+  readonly rawMessage?: string;
+  readonly detail?: string;
 
   constructor(
     message: string,
     isProviderDisabled = false,
-    isIncompleteAccount = false
+    isIncompleteAccount = false,
+    options?: AuthOperationErrorOptions
   ) {
     super(message);
     this.name = 'AuthOperationError';
     this.isProviderDisabled = isProviderDisabled;
     this.isIncompleteAccount = isIncompleteAccount;
+    this.code = options?.code;
+    this.rawMessage = options?.rawMessage;
+    this.detail = options?.detail;
   }
 }
+
+// Plain message for auth/network-request-failed. Byte-identical everywhere
+// it appears: mapFirebaseAuthError and the probe fallback share this const
+// so the two can never drift apart.
+export const NETWORK_ERROR_PLAIN_MESSAGE =
+  'تعذر الاتصال بالخادم، تحقق من اتصال الإنترنت.';
 
 export function mapFirebaseAuthError(error: unknown): {
   message: string;
   isProviderDisabled: boolean;
+  code: string;
+  rawMessage: string;
 } {
   const code =
     typeof (error as { code?: unknown })?.code === 'string'
       ? (error as { code: string }).code
       : '';
+  const rawMessage =
+    typeof (error as { message?: unknown })?.message === 'string'
+      ? (error as { message: string }).message
+      : '';
+
+  let message: string;
+  let isProviderDisabled = false;
 
   switch (code) {
     case 'auth/email-already-in-use':
-      return {
-        message: 'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.',
-        isProviderDisabled: false,
-      };
+      message = 'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.';
+      break;
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return {
-        message: 'المعرف أو كلمة السر غير صحيحة.',
-        isProviderDisabled: false,
-      };
+      message = 'المعرف أو كلمة السر غير صحيحة.';
+      break;
     case 'auth/weak-password':
-      return {
-        message: `كلمة السر قصيرة جداً؛ يجب أن تكون ${PASSWORD_CONSTRAINTS.minLength} أحرف على الأقل.`,
-        isProviderDisabled: false,
-      };
+      message = `كلمة السر قصيرة جداً؛ يجب أن تكون ${PASSWORD_CONSTRAINTS.minLength} أحرف على الأقل.`;
+      break;
     case 'auth/too-many-requests':
-      return {
-        message: 'محاولات دخول متكررة، يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.',
-        isProviderDisabled: false,
-      };
+      message = 'محاولات دخول متكررة، يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
+      break;
     case 'auth/network-request-failed':
-      return {
-        message: 'تعذر الاتصال بالخادم، تحقق من اتصال الإنترنت.',
-        isProviderDisabled: false,
-      };
+      message = NETWORK_ERROR_PLAIN_MESSAGE;
+      break;
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      return {
-        message:
-          'مزوّد تسجيل الدخول بكلمة المرور غير مفعّل في Firebase Console حالياً (Authentication → Sign-in method → Email/Password).',
-        isProviderDisabled: true,
-      };
+      message =
+        'مزوّد تسجيل الدخول بكلمة المرور غير مفعّل في Firebase Console حالياً (Authentication → Sign-in method → Email/Password).';
+      isProviderDisabled = true;
+      break;
     default:
       if (error instanceof AuthOperationError) {
         return {
           message: error.message,
           isProviderDisabled: error.isProviderDisabled,
+          code: error.code ?? code,
+          rawMessage: error.rawMessage ?? rawMessage,
         };
       }
       if (error instanceof Error && error.message) {
-        return { message: error.message, isProviderDisabled: false };
+        return { message: error.message, isProviderDisabled: false, code, rawMessage };
       }
-      return {
-        message: 'تعذر إتمام العملية حالياً. يرجى المحاولة مرة أخرى.',
-        isProviderDisabled: false,
-      };
+      message = 'تعذر إتمام العملية حالياً. يرجى المحاولة مرة أخرى.';
+      break;
   }
+
+  return { message, isProviderDisabled, code, rawMessage };
+}
+
+// ---------------------------------------------------------------------------
+// Connectivity probe (SPEC-AUTH-ERROR-TRUTH §2): on
+// auth/network-request-failed only, find out WHICH leg failed so the UI can
+// show the real reason in plain Arabic instead of one generic line.
+// Keyless by construction: no apiKey, no query params, no request body.
+// The probe never throws and never runs longer than its total budget.
+// ---------------------------------------------------------------------------
+
+export const AUTH_CONNECTIVITY_PROBE_URL =
+  'https://identitytoolkit.googleapis.com/';
+export const AUTH_CONNECTIVITY_PROBE_TIMEOUT_MS = 3000;
+export const AUTH_CONNECTIVITY_PROBE_TOTAL_BUDGET_MS = 4000;
+
+export interface ConnectivityProbeResult {
+  internet: boolean;
+  authServer: boolean;
+  firestore: boolean;
+}
+
+export interface ProbeAuthConnectivityDeps {
+  fetchOwnOrigin?: () => Promise<unknown>;
+  fetchAuthServer?: () => Promise<unknown>;
+  fetchFirestoreDoc?: () => Promise<unknown>;
+  timeoutMs?: number;
+  totalBudgetMs?: number;
+}
+
+async function probeLegOk(
+  run: () => Promise<unknown>,
+  timeoutMs: number
+): Promise<boolean> {
+  try {
+    return await Promise.race([
+      run().then(
+        () => true,
+        () => false
+      ),
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return false;
+  }
+}
+
+async function defaultFetchOwnOrigin(): Promise<unknown> {
+  if (typeof window === 'undefined' || !window.location?.origin) {
+    throw new Error('no window origin');
+  }
+  return fetch(window.location.origin, { method: 'HEAD' });
+}
+
+async function defaultFetchAuthServer(): Promise<unknown> {
+  // Plain GET to the root: any HTTP status proves TCP+TLS+HTTP
+  // reachability. NO apiKey, NO query params, NO request body.
+  return fetch(AUTH_CONNECTIVITY_PROBE_URL, { method: 'GET' });
+}
+
+/**
+ * A Firestore rejection proves the server responded when it carries a
+ * server-side code. firestore.rules default-denies every read of
+ * test/connection, so 'permission-denied' (and 'unauthenticated') can
+ * only come from a Firestore server that received, evaluated and
+ * answered the request. Anything else (network-style failures such as
+ * 'unavailable', timeouts, fetch failures) still means unreachable.
+ */
+export function isFirestoreReachableRejection(error: unknown): boolean {
+  const code =
+    typeof (error as { code?: unknown })?.code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  return code === 'permission-denied' || code === 'unauthenticated';
+}
+
+async function defaultFetchFirestoreDoc(): Promise<unknown> {
+  // Cheap getDoc on a public doc, same pattern as testConnection() in
+  // src/lib/firebase.ts (doc test/connection).
+  try {
+    return await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (err) {
+    // Firestore rules deny every read of test/connection, so a rules
+    // denial still proves the database server responded. Only
+    // network-style failures rethrow (and read as unreachable).
+    if (isFirestoreReachableRejection(err)) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+export async function probeAuthConnectivity(
+  deps?: ProbeAuthConnectivityDeps
+): Promise<ConnectivityProbeResult> {
+  const timeoutMs = deps?.timeoutMs ?? AUTH_CONNECTIVITY_PROBE_TIMEOUT_MS;
+  const totalBudgetMs =
+    deps?.totalBudgetMs ?? AUTH_CONNECTIVITY_PROBE_TOTAL_BUDGET_MS;
+  const result: ConnectivityProbeResult = {
+    internet: false,
+    authServer: false,
+    firestore: false,
+  };
+  try {
+    const legs = Promise.all([
+      probeLegOk(
+        deps?.fetchOwnOrigin ?? defaultFetchOwnOrigin,
+        timeoutMs
+      ).then((value) => {
+        result.internet = value;
+      }),
+      probeLegOk(
+        deps?.fetchAuthServer ?? defaultFetchAuthServer,
+        timeoutMs
+      ).then((value) => {
+        result.authServer = value;
+      }),
+      probeLegOk(
+        deps?.fetchFirestoreDoc ?? defaultFetchFirestoreDoc,
+        timeoutMs
+      ).then((value) => {
+        result.firestore = value;
+      }),
+    ]);
+    await Promise.race([
+      legs,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, totalBudgetMs);
+      }),
+    ]);
+  } catch {
+    // The probe never throws: partial results are still useful.
+  }
+  return result;
+}
+
+export function describeConnectivityProbe(
+  result: ConnectivityProbeResult,
+  fallbackMessage: string = NETWORK_ERROR_PLAIN_MESSAGE
+): string {
+  if (!result.internet && !result.authServer) {
+    return 'لا يوجد اتصال بالإنترنت من جهازك.';
+  }
+  if (result.internet && !result.authServer) {
+    return 'الإنترنت يعمل، لكن خادم تسجيل الدخول لا يرد من جهازك (قد يحجبه VPN أو الشبكة).';
+  }
+  if (result.internet && result.authServer && !result.firestore) {
+    return 'خادم تسجيل الدخول يرد، لكن قاعدة البيانات لا ترد من جهازك.';
+  }
+  // All true, or internet false while the auth server still answers
+  // (captive/weird routing): no specific leg to blame — fall back to the
+  // plain mapped message, never invent a cause the probe did not measure.
+  return fallbackMessage;
+}
+
+function mappedAuthError(error: unknown): AuthOperationError {
+  const mapped = mapFirebaseAuthError(error);
+  return new AuthOperationError(mapped.message, mapped.isProviderDisabled, false, {
+    code: mapped.code || undefined,
+    rawMessage: mapped.rawMessage || undefined,
+  });
+}
+
+async function toAuthOperationError(
+  error: unknown,
+  probeDeps?: ProbeAuthConnectivityDeps
+): Promise<AuthOperationError> {
+  const mapped = mapFirebaseAuthError(error);
+  let detail: string | undefined;
+  if (mapped.code === 'auth/network-request-failed') {
+    const probe = await probeAuthConnectivity(probeDeps);
+    const described = describeConnectivityProbe(probe, mapped.message);
+    // Attach the probe line only when it says something more specific
+    // than the plain message; never show the same line twice in the UI.
+    if (described !== mapped.message) detail = described;
+  }
+  return new AuthOperationError(mapped.message, mapped.isProviderDisabled, false, {
+    code: mapped.code || undefined,
+    rawMessage: mapped.rawMessage || undefined,
+    ...(detail ? { detail } : {}),
+  });
 }
 
 export async function checkUsernameAvailable(username: string): Promise<boolean> {
@@ -503,6 +705,7 @@ export interface RegisterAccountDeps {
     executor: (ctx: RegisterAccountTxContext) => Promise<T>
   ) => Promise<T>;
   clearLocalCaches?: () => void;
+  probeDeps?: ProbeAuthConnectivityDeps;
 }
 
 export async function registerAccount(
@@ -554,8 +757,7 @@ export async function registerAccount(
       createdUid = created.uid;
       deleteCreatedUser = created.deleteUser;
     } catch (err) {
-      const mapped = mapFirebaseAuthError(err);
-      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+      throw await toAuthOperationError(err, deps?.probeDeps);
     }
   } else {
     let createdUser: User;
@@ -567,8 +769,7 @@ export async function registerAccount(
       );
       createdUser = cred.user;
     } catch (err) {
-      const mapped = mapFirebaseAuthError(err);
-      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+      throw await toAuthOperationError(err, deps?.probeDeps);
     }
 
     try {
@@ -702,6 +903,7 @@ export interface LoginAccountDeps {
   updateAuthProfile?: (displayName: string) => Promise<void>;
   signOutUser?: () => Promise<void>;
   clearLocalCaches?: () => void;
+  probeDeps?: ProbeAuthConnectivityDeps;
 }
 
 export async function loginWithUsername(
@@ -739,8 +941,7 @@ export async function loginWithUsername(
       authDisplayName = cred.user.displayName;
     }
   } catch (err) {
-    const mapped = mapFirebaseAuthError(err);
-    throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+    throw await toAuthOperationError(err, deps?.probeDeps);
   }
 
   const clearCaches = deps?.clearLocalCaches ?? clearRoomLocalStorageCaches;
@@ -1005,8 +1206,7 @@ export async function deleteIncompleteAccount(
       );
       return cred.user;
     } catch (err) {
-      const mapped = mapFirebaseAuthError(err);
-      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+      throw mappedAuthError(err);
     }
   };
 
@@ -1045,11 +1245,13 @@ export async function deleteIncompleteAccount(
       await refreshedUser.delete();
     } else if (code === 'auth/requires-recent-login') {
       throw new AuthOperationError(
-        'لأسباب أمنية، أدخل المعرف وكلمة السر ثم أعد الضغط على «احذف حسابي غير المكتمل وأعد التسجيل».'
+        'لأسباب أمنية، أدخل المعرف وكلمة السر ثم أعد الضغط على «احذف حسابي غير المكتمل وأعد التسجيل».',
+        false,
+        false,
+        { code: 'auth/requires-recent-login' }
       );
     } else {
-      const mapped = mapFirebaseAuthError(err);
-      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+      throw mappedAuthError(err);
     }
   }
 
