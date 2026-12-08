@@ -44,6 +44,8 @@
 
 تعتمد المنصة **Bun** أداةً رسمية موحّدة لإدارة الحزم وتشغيل الاختبارات والبناء (مع `bun.lock` بوصفه ملف القفل الوحيد المعتمد، ومن دون `package-lock.json`، لذا فإن `bun install --frozen-lockfile` هو مسار التثبيت الرسمي المعتمد بينما يتوقف `npm ci` لعدم وجود `package-lock.json`).
 
+npm غير مدعوم في هذا المشروع — لا تستخدم `npm install` أو `npm ci`؛ وأي `package-lock.json` يظهر يجب حذفه فوراً.
+
 ```bash
 git clone https://github.com/Ali-awwww/apps-showcase.git
 cd apps-showcase
