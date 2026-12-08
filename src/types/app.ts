@@ -9,7 +9,7 @@ export type AppIconId =
   | '-AW'
   | 'crash-diagnoser'
   | 'family-games'
-  | 'al-rafeeq';
+  | 'sadiq-al-muslim';
 
 export interface AppScreenshot {
   /** Site path under public/screenshots/<repo>/. */
