@@ -382,9 +382,28 @@
         },
         "text": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 2000,
-          "description": "Message body text."
+          "description": "Message body text or optional caption for media attachments."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["image", "video"],
+          "description": "Optional attachment media type (image or video) stored in Supabase Storage."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000,
+          "pattern": "^https://.+$",
+          "description": "HTTPS public URL for the uploaded image or video attachment."
+        },
+        "mediaThumbUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000,
+          "pattern": "^https://.+$",
+          "description": "Optional HTTPS thumbnail URL for video attachments."
         },
         "ts": {
           "type": "string",
@@ -398,7 +417,7 @@
           "description": "Room access code verified against the parent room document by Firestore security rules."
         }
       },
-      "required": ["senderName", "senderRank", "memberId", "text", "ts", "roomCode"]
+      "required": ["senderName", "senderRank", "memberId", "ts", "roomCode"]
     },
     "RoomPresence": {
       "title": "RoomPresence",

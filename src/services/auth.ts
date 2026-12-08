@@ -19,20 +19,21 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   normalizeAvatarIdentity,
-  sanitizeAvatarUrl,
   validateAvatarFile,
   type AvatarType,
   type PresetAvatarIconId,
 } from '../lib/avatars';
 import {
+  uploadAvatarToSupabase,
+  type UploadAvatarStorageDeps,
+} from '../lib/media';
+import {
   auth,
   db,
   handleFirestoreError,
   OperationType,
-  storage,
 } from '../lib/firebase';
 
 export const USERNAME_CONSTRAINTS = {
@@ -339,14 +340,7 @@ function mapUserProfileDoc(
   };
 }
 
-export interface UploadAvatarDeps {
-  uploadBytesFn?: (
-    storageRef: ReturnType<typeof ref>,
-    file: File | Blob,
-    metadata: { contentType: string; cacheControl?: string }
-  ) => Promise<unknown>;
-  getDownloadUrlFn?: (storageRef: ReturnType<typeof ref>) => Promise<string>;
-}
+export type UploadAvatarDeps = UploadAvatarStorageDeps;
 
 export async function uploadUserAvatarFile(
   uid: string,
@@ -358,53 +352,12 @@ export async function uploadUserAvatarFile(
     throw new AuthOperationError(validation.error ?? 'ملف الصورة غير صالح.');
   }
 
-  const safeExt =
-    file.type === 'image/png'
-      ? 'png'
-      : file.type === 'image/webp'
-        ? 'webp'
-        : file.type === 'image/gif'
-          ? 'gif'
-          : 'jpg';
-  const objectName = `avatar-${Date.now()}.${safeExt}`;
-  const avatarRef = ref(storage, `avatars/${uid}/${objectName}`);
-
   try {
-    if (deps?.uploadBytesFn) {
-      await deps.uploadBytesFn(avatarRef, file, {
-        contentType: file.type || 'image/jpeg',
-        cacheControl: 'public, max-age=31536000',
-      });
-    } else {
-      await uploadBytes(avatarRef, file, {
-        contentType: file.type || 'image/jpeg',
-        cacheControl: 'public, max-age=31536000',
-      });
-    }
-
-    const rawUrl = deps?.getDownloadUrlFn
-      ? await deps.getDownloadUrlFn(avatarRef)
-      : await getDownloadURL(avatarRef);
-    const safeUrl = sanitizeAvatarUrl(rawUrl);
-    if (!safeUrl) {
-      throw new AuthOperationError('تعذر التحقق من رابط الصورة المرفوعة.');
-    }
-    return safeUrl;
+    return await uploadAvatarToSupabase(uid, file, deps);
   } catch (err) {
     if (err instanceof AuthOperationError) throw err;
-    const code =
-      typeof (err as { code?: unknown })?.code === 'string'
-        ? (err as { code: string }).code
-        : '';
-    if (code === 'storage/unauthorized') {
-      throw new AuthOperationError(
-        'ليست لديك صلاحية رفع الصورة إلى Firebase Storage. تأكد من تفعيل Storage وقواعد التخزين.'
-      );
-    }
-    if (code === 'storage/bucket-not-found' || code === 'storage/unknown') {
-      throw new AuthOperationError(
-        'خدمة تخزين الصور (Firebase Storage) غير مفعلة في المشروع حالياً.'
-      );
+    if (err instanceof Error && err.message) {
+      throw new AuthOperationError(err.message);
     }
     throw new AuthOperationError(
       'تعذر رفع الصورة حالياً. يمكنك اختيار أيقونة بدلاً منها أو المحاولة مجدداً.'

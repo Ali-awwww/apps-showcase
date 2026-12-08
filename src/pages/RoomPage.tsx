@@ -8,6 +8,7 @@ import {
   Link2,
   Lock,
   MessageSquare,
+  Paperclip,
   QrCode,
   Send,
   Settings,
@@ -16,10 +17,12 @@ import {
   UserMinus,
   Users,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
+  ChangeEvent,
   FormEvent,
   KeyboardEvent,
   useEffect,
@@ -34,8 +37,16 @@ import {
   type SavedRoomIdentityResult,
 } from '../components/RoomIdentityForm';
 import { RoomMembersPanel } from '../components/RoomMembersPanel';
+import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import { hasCompletedRoomProfile, normalizeAvatarIdentity } from '../lib/avatars';
+import {
+  assertCanUploadRoomMedia,
+  SLOW_VIDEO_UPLOAD_NOTICE,
+  uploadRoomMedia,
+  validateMediaAttachmentInput,
+  type RoomMediaType,
+} from '../lib/media';
 import {
   partitionRoomMembersForPanel,
   PRESENCE_CLOCK_TICK_MS,
@@ -255,8 +266,15 @@ export function RoomPage({
   const [messagesError, setMessagesError] = useState<string | null>(null);
 
   const [messageText, setMessageText] = useState('');
+  const [pendingMedia, setPendingMedia] = useState<{
+    file: File;
+    mediaType: RoomMediaType;
+    previewUrl: string;
+  } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -1240,12 +1258,76 @@ export function RoomPage({
     setGateStep(verifiedCode ? 'join_request' : 'code');
   };
 
+  useEffect(() => {
+    return () => {
+      if (pendingMedia?.previewUrl && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(pendingMedia.previewUrl);
+      }
+    };
+  }, [pendingMedia]);
+
+  const clearPendingMedia = () => {
+    setPendingMedia((prev) => {
+      if (prev?.previewUrl && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+    setUploadProgress(null);
+  };
+
+  const handleAttachmentChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || isSending) return;
+
+    try {
+      assertCanUploadRoomMedia({
+        roomId,
+        roomCode: verifiedCode ?? undefined,
+        uid: authSession.user?.uid,
+        isSuspended: isSuspendedSession(authSession),
+        member: activeMember,
+      });
+    } catch (err) {
+      setSendError(
+        err instanceof Error
+          ? err.message
+          : 'لا يُسمح برفع الملفات إلا لأعضاء الغرفة المعتمدين.'
+      );
+      return;
+    }
+
+    const validation = validateMediaAttachmentInput(file);
+    if (!validation.valid || !validation.mediaType) {
+      setSendError(validation.error ?? 'الملف المرفق غير صالح.');
+      return;
+    }
+
+    const previewUrl =
+      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : '';
+
+    setPendingMedia((prev) => {
+      if (prev?.previewUrl && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return {
+        file,
+        mediaType: validation.mediaType!,
+        previewUrl,
+      };
+    });
+    setSendError(null);
+  };
+
   const submitMessage = async () => {
     if (!verifiedCode || !activeMember || isSending) return;
 
     const trimmedText = messageText.trim();
-    if (!trimmedText) {
-      setSendError('يرجى كتابة نص الرسالة.');
+    if (!trimmedText && !pendingMedia) {
+      setSendError('يرجى كتابة نص الرسالة أو إرفاق صورة أو فيديو.');
       return;
     }
     if (trimmedText.length > MESSAGE_CONSTRAINTS.textMaxLength) {
@@ -1267,6 +1349,29 @@ export function RoomPage({
     setSendError(null);
 
     try {
+      let uploadedMedia: {
+        mediaType: RoomMediaType;
+        mediaUrl: string;
+        mediaThumbUrl?: string;
+      } | null = null;
+
+      if (pendingMedia) {
+        setUploadProgress(0);
+        uploadedMedia = await uploadRoomMedia({
+          file: pendingMedia.file,
+          memberContext: {
+            roomId,
+            roomCode: verifiedCode,
+            uid: authSession.user?.uid,
+            isSuspended: isSuspendedSession(authSession),
+            member: activeMember,
+          },
+          onProgress: (pct) => {
+            setUploadProgress(pct);
+          },
+        });
+      }
+
       await sendRoomMessage(roomId, verifiedCode, {
         senderName: activeMember.name,
         senderRank: activeMember.rank,
@@ -1274,9 +1379,11 @@ export function RoomPage({
         senderAvatarType: senderAvatar.avatarType,
         senderAvatarIcon: senderAvatar.avatarIcon,
         senderAvatarUrl: senderAvatar.avatarUrl,
-        text: trimmedText,
+        ...(trimmedText ? { text: trimmedText } : {}),
+        ...(uploadedMedia ? uploadedMedia : {}),
       });
       setMessageText('');
+      clearPendingMedia();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (
@@ -1284,10 +1391,13 @@ export function RoomPage({
         msg.includes('permission-denied')
       ) {
         setSendError('تعذر الإرسال: انتهت صلاحية عضويتك أو تم تغيير رتبتك.');
+      } else if (msg) {
+        setSendError(msg);
       } else {
         setSendError('تعذر إرسال الرسالة حالياً. يرجى المحاولة مرة أخرى.');
       }
     } finally {
+      setUploadProgress(null);
       setIsSending(false);
     }
   };
@@ -1566,9 +1676,17 @@ export function RoomPage({
                       {formatMessageTime(msg.ts)}
                     </time>
                   </div>
-                  <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
-                    {msg.text}
-                  </p>
+                  <RoomMessageMedia
+                    mediaType={msg.mediaType}
+                    mediaUrl={msg.mediaUrl}
+                    mediaThumbUrl={msg.mediaThumbUrl}
+                    caption={msg.text}
+                  />
+                  {msg.text && (
+                    <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                      {msg.text}
+                    </p>
+                  )}
                 </li>
               );
             })}
@@ -1606,14 +1724,92 @@ export function RoomPage({
           </div>
         )}
 
+        {pendingMedia && (
+          <div className="rounded-xl bg-[#050d20]/90 border border-sky-400/30 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-sky-300">
+                {pendingMedia.mediaType === 'video'
+                  ? 'معاينة الفيديو قبل الإرسال'
+                  : 'معاينة الصورة قبل الإرسال'}
+              </span>
+              <button
+                type="button"
+                onClick={clearPendingMedia}
+                disabled={isSending}
+                aria-label="إزالة المرفق"
+                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-rose-400/40 bg-rose-950/35 hover:bg-rose-900/50 text-rose-200 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>إزالة</span>
+              </button>
+            </div>
+
+            {pendingMedia.mediaType === 'image' && pendingMedia.previewUrl ? (
+              <img
+                src={pendingMedia.previewUrl}
+                alt="معاينة الصورة المختارة"
+                className="max-h-52 w-auto max-w-full rounded-lg border border-sky-400/20 object-contain"
+              />
+            ) : pendingMedia.mediaType === 'video' && pendingMedia.previewUrl ? (
+              <video
+                src={pendingMedia.previewUrl}
+                controls
+                playsInline
+                preload="metadata"
+                className="w-full max-w-sm max-h-52 rounded-lg border border-sky-400/20 bg-black"
+              />
+            ) : null}
+
+            {pendingMedia.mediaType === 'video' && (
+              <p className="text-xs text-amber-200 bg-amber-950/40 border border-amber-400/30 rounded-lg px-2.5 py-1.5">
+                {SLOW_VIDEO_UPLOAD_NOTICE}
+              </p>
+            )}
+
+            {uploadProgress !== null && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs text-sky-200 font-mono-tabular">
+                  <span>
+                    {pendingMedia.mediaType === 'video'
+                      ? 'جاري رفع الفيديو...'
+                      : 'جاري رفع الصورة...'}
+                  </span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-valuenow={uploadProgress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="نسبة التقدّم في رفع المرفق"
+                  className="h-2 w-full rounded-full bg-[#030712] border border-sky-400/25 overflow-hidden"
+                >
+                  <div
+                    className="h-full bg-[#00b4ff] transition-[width] duration-150"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <label
             htmlFor="chat-message-text"
             className="block text-xs sm:text-sm font-semibold text-slate-200"
           >
-            الرسالة
+            {pendingMedia ? 'التعليق (اختياري)' : 'الرسالة'}
           </label>
           <div className="flex flex-col sm:flex-row gap-2.5 items-stretch">
+            <input
+              ref={mediaInputRef}
+              id="chat-media-input"
+              type="file"
+              accept="image/*,video/*"
+              onChange={handleAttachmentChange}
+              className="sr-only"
+            />
             <textarea
               id="chat-message-text"
               value={messageText}
@@ -1624,18 +1820,37 @@ export function RoomPage({
               onKeyDown={handleMessageKeyDown}
               maxLength={MESSAGE_CONSTRAINTS.textMaxLength}
               rows={2}
-              placeholder="اكتب رسالتك هنا..."
-              required
+              placeholder={
+                pendingMedia
+                  ? 'أضف تعليقاً اختيارياً على المرفق...'
+                  : 'اكتب رسالتك هنا...'
+              }
+              required={!pendingMedia}
               className="flex-1 min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
             />
-            <button
-              type="submit"
-              disabled={isSending}
-              className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
-            >
-              <Send className="w-4 h-4" aria-hidden="true" />
-              <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>
-            </button>
+            <div className="flex items-stretch gap-2 shrink-0">
+              {activeMember &&
+                activeMember.status === 'approved' &&
+                !isSuspendedSession(authSession) && (
+                  <button
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    disabled={isSending}
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors disabled:opacity-60"
+                  >
+                    <Paperclip className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                    <span>إرفاق</span>
+                  </button>
+                )}
+              <button
+                type="submit"
+                disabled={isSending}
+                className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Send className="w-4 h-4" aria-hidden="true" />
+                <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>
+              </button>
+            </div>
           </div>
         </div>
 

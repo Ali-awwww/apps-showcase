@@ -209,8 +209,8 @@ service cloud.firestore {
     }
 
     function isValidMessage(data) {
-      return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'text', 'ts', 'roomCode'])
-        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'ts', 'roomCode'])
+      return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'ts', 'roomCode'])
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40
         && isValidId(data.memberId)
@@ -218,7 +218,12 @@ service cloud.firestore {
         && (!('senderAvatarType' in data) || data.senderAvatarType in ['icon', 'image'])
         && (!('senderAvatarIcon' in data) || (data.senderAvatarIcon is string && data.senderAvatarIcon.size() >= 1 && data.senderAvatarIcon.size() <= 40))
         && (!('senderAvatarUrl' in data) || (data.senderAvatarUrl is string && data.senderAvatarUrl.size() >= 1 && data.senderAvatarUrl.size() <= 1000 && data.senderAvatarUrl.matches('^https?://.+$')))
-        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('text' in data) || (data.text is string && data.text.size() <= 2000))
+        && ('mediaType' in data) == ('mediaUrl' in data)
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video'])
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 1000 && data.mediaUrl.matches('^https://.+$')))
+        && (!('mediaThumbUrl' in data) || ('mediaType' in data && data.mediaType == 'video' && data.mediaThumbUrl is string && data.mediaThumbUrl.size() >= 10 && data.mediaThumbUrl.size() <= 1000 && data.mediaThumbUrl.matches('^https://.+$')))
+        && (('text' in data && data.text.size() >= 1) || ('mediaType' in data && 'mediaUrl' in data))
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
         && data.ts is timestamp;
     }
@@ -732,7 +737,10 @@ service cloud.firestore {
           && incoming().senderName == existing().senderName
           && incoming().senderRank == existing().senderRank
           && incoming().memberId == existing().memberId
-          && incoming().text == existing().text
+          && (!('text' in existing()) ? !('text' in incoming()) : incoming().text == existing().text)
+          && (!('mediaType' in existing()) ? !('mediaType' in incoming()) : incoming().mediaType == existing().mediaType)
+          && (!('mediaUrl' in existing()) ? !('mediaUrl' in incoming()) : incoming().mediaUrl == existing().mediaUrl)
+          && (!('mediaThumbUrl' in existing()) ? !('mediaThumbUrl' in incoming()) : incoming().mediaThumbUrl == existing().mediaThumbUrl)
           && incoming().ts == existing().ts
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;

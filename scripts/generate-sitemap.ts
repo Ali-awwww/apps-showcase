@@ -5,12 +5,12 @@
 // This script fetches the LIVE /api/latest (the same source the «ما
 // الجديد» page and the assistant read), takes each app's latest release
 // date as its <lastmod>, and the newest date across apps for the root
-// and #/new. It runs as `prebuild` (see package.json), so every build
+// and #/new. It runs as `postbuild` (see package.json), so every build
 // refreshes dist/sitemap.xml without modifying the tracked public/sitemap.xml.
 //
 // Fail-open ON PURPOSE: if the live endpoint cannot be reached (no
 // network in CI, production down), the script warns and exits 0,
-// leaving public/sitemap.xml untouched so Vite falls back to it. A
+// leaving dist/sitemap.xml as copied from public/sitemap.xml. A
 // sitemap must never fail a release build.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { getAppRouteSlug } from '../src/data/apps';

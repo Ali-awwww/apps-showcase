@@ -8,18 +8,25 @@
 // share from /app/phone-agent opened the detail page, not home; an
 // app share from /app/AW carried `…/app/AW#/app/…`). The base is
 // `origin + '/'` and the canonical hash follows.
+function getRootBase(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/`;
+  }
+  return '/';
+}
+
 export function buildAppShareUrl(repo: string): string {
-  const base = `${window.location.origin}/`;
+  const base = getRootBase();
   return `${base}#/app/${encodeURIComponent(repo)}`;
 }
 
 export function buildRoomShareUrl(roomId: string): string {
-  const base = `${window.location.origin}/`;
+  const base = getRootBase();
   return `${base}#/room/${encodeURIComponent(roomId)}`;
 }
 
 export function buildPlatformShareUrl(): string {
-  return `${window.location.origin}/`;
+  return getRootBase();
 }
 
 export function buildShareText(appName?: string): string {

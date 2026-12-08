@@ -205,20 +205,24 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
     });
     expect(validateAvatarFile(validImage).valid).toBe(true);
 
+    let uploadedBucket = '';
     let uploadedPath = '';
     let uploadedContentType = '';
     const expectedDownloadUrl =
-      'https://firebasestorage.googleapis.com/v0/b/demo-bucket/o/avatars%2Fuser_img_1%2Favatar.png?alt=media';
+      'https://demo.supabase.co/storage/v1/object/public/room-media/avatars/user_img_1/uuid-1-me.png';
 
     const returnedUrl = await uploadUserAvatarFile('user_img_1', validImage, {
-      uploadBytesFn: async (storageRef, _file, metadata) => {
-        uploadedPath = storageRef.fullPath;
-        uploadedContentType = metadata.contentType;
+      uuidGenerator: () => 'uuid-1',
+      uploadObject: async ({ bucket, path: objectPath, contentType }) => {
+        uploadedBucket = bucket;
+        uploadedPath = objectPath;
+        uploadedContentType = contentType;
+        return expectedDownloadUrl;
       },
-      getDownloadUrlFn: async () => expectedDownloadUrl,
     });
 
-    expect(uploadedPath.startsWith('avatars/user_img_1/avatar-')).toBe(true);
+    expect(uploadedBucket).toBe('room-media');
+    expect(uploadedPath).toBe('avatars/user_img_1/uuid-1-me.png');
     expect(uploadedContentType).toBe('image/png');
     expect(returnedUrl).toBe(expectedDownloadUrl);
 

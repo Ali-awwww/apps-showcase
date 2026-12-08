@@ -10,7 +10,6 @@ import {
   serverTimestamp,
   Timestamp,
   writeBatch,
-  type DocumentReference,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
@@ -20,6 +19,7 @@ import type {
 } from './auth';
 import {
   clearVisitorSessionForRoom,
+  extractMessageMediaFields,
   normalizeRoomCode,
   removeCreatorRoomSession,
   sortMessagesChronologically,
@@ -448,6 +448,7 @@ export async function fetchDeveloperRoomMessages(
           typeof data.senderRank === 'string' ? data.senderRank : null,
         memberId: typeof data.memberId === 'string' ? data.memberId : null,
         text: typeof data.text === 'string' ? data.text : '',
+        ...extractMessageMediaFields(data),
         ts: toDateOrNull(data.ts),
       };
     });
@@ -472,6 +473,18 @@ export async function developerDeleteMessage(input: {
 
     batch.delete(doc(db, 'rooms', roomId, 'messages', message.id));
 
+    const mediaSummary =
+      message.mediaType === 'video'
+        ? '[مقطع فيديو]'
+        : message.mediaType === 'image'
+          ? '[صورة]'
+          : '';
+    const detailBody = message.text
+      ? message.mediaType
+        ? `${mediaSummary} ${message.text}`
+        : message.text
+      : mediaSummary;
+
     const logRef = doc(collection(db, 'developerLogs'));
     batch.set(logRef, {
       developerUid: developer.uid,
@@ -483,7 +496,7 @@ export async function developerDeleteMessage(input: {
         `${message.senderName || 'مرسل'} في ${roomName}`,
         160
       ),
-      details: truncateText(`نص الرسالة المحذوفة: ${message.text}`, 400),
+      details: truncateText(`نص الرسالة المحذوفة: ${detailBody}`, 400),
       ts,
     });
 
@@ -493,89 +506,442 @@ export async function developerDeleteMessage(input: {
   }
 }
 
-export async function developerDeleteRoom(input: {
-  room: DeveloperRoomSummary;
-  accounts: DeveloperUserSummary[];
-  developer: UserProfileRecord;
-}): Promise<void> {
+export type DeveloperRoomSubcollection =
+  | 'messages'
+  | 'members'
+  | 'joinRequests'
+  | 'decisions'
+  | 'memberHistory'
+  | 'creatorProofs'
+  | 'presence';
+
+export type DeveloperBatchOp =
+  | {
+      kind: 'set';
+      collectionPath: string;
+      docId: string;
+      data: Record<string, unknown>;
+    }
+  | {
+      kind: 'update';
+      collectionPath: string;
+      docId: string;
+      data: Record<string, unknown>;
+    }
+  | {
+      kind: 'delete';
+      collectionPath: string;
+      docId: string;
+    };
+
+export interface DeveloperPartialFailure {
+  scope: string;
+  message: string;
+  remainingCount?: number;
+}
+
+export interface DeveloperDeleteRoomResult {
+  status: 'completed' | 'partial_failure';
+  roomId: string;
+  auditLogId: string;
+  partialAuditLogId: string | null;
+  deletedCounts: Record<string, number>;
+  expectedCounts: Record<string, number | null>;
+  remainingCounts: Record<string, number>;
+  totalDeleted: number;
+  failures: DeveloperPartialFailure[];
+}
+
+export interface DeveloperDeleteRoomDeps {
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: DeveloperBatchOp[]) => Promise<void>;
+  countSubcollection?: (
+    roomId: string,
+    subcollection: DeveloperRoomSubcollection
+  ) => Promise<number>;
+  listSubcollectionPage?: (
+    roomId: string,
+    subcollection: DeveloperRoomSubcollection,
+    pageSize: number
+  ) => Promise<string[]>;
+  userRoomExists?: (uid: string, roomId: string) => Promise<boolean>;
+  clearLocalRoomCaches?: (roomId: string) => void;
+}
+
+export interface DeveloperUpdateRoomSettingsResult {
+  status: 'completed' | 'partial_failure';
+  roomId: string;
+  auditLogId: string | null;
+  partialAuditLogId: string | null;
+  syncedUserRoomCount: number;
+  failures: DeveloperPartialFailure[];
+}
+
+export interface DeveloperUpdateRoomSettingsDeps {
+  runUpdateRoomSettings?: typeof updateRoomSettings;
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: DeveloperBatchOp[]) => Promise<void>;
+  userRoomExists?: (uid: string, roomId: string) => Promise<boolean>;
+}
+
+const DEVELOPER_DELETE_SUBCOLLECTIONS: readonly DeveloperRoomSubcollection[] = [
+  'messages',
+  'members',
+  'joinRequests',
+  'decisions',
+  'memberHistory',
+  'creatorProofs',
+  'presence',
+];
+
+const DEVELOPER_DELETE_PAGE_SIZE = 400;
+const DEVELOPER_SYNC_FIRST_CHUNK_SIZE = 399;
+const DEVELOPER_SYNC_CHUNK_SIZE = 400;
+
+function resolveDeveloperBatchData(
+  data: Record<string, unknown>
+): Record<string, unknown> {
+  const resolved: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) {
+    resolved[key] = value === '__SERVER_TIMESTAMP__' ? serverTimestamp() : value;
+  }
+  return resolved;
+}
+
+function makeDefaultDeveloperBatcher(): {
+  allocateDocId: (collectionPath: string) => string;
+  commitBatchOps: (ops: DeveloperBatchOp[]) => Promise<void>;
+} {
+  return {
+    allocateDocId: (collectionPath) => doc(collection(db, collectionPath)).id,
+    commitBatchOps: async (ops) => {
+      if (ops.length === 0) return;
+      const batch = writeBatch(db);
+      for (const op of ops) {
+        const ref = doc(db, op.collectionPath, op.docId);
+        if (op.kind === 'set') {
+          batch.set(ref, resolveDeveloperBatchData(op.data));
+        } else if (op.kind === 'update') {
+          batch.update(ref, resolveDeveloperBatchData(op.data));
+        } else {
+          batch.delete(ref);
+        }
+      }
+      await batch.commit();
+    },
+  };
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return String(err ?? 'خطأ غير معروف');
+}
+
+export async function developerDeleteRoom(
+  input: {
+    room: DeveloperRoomSummary;
+    accounts: DeveloperUserSummary[];
+    developer: UserProfileRecord;
+  },
+  deps?: DeveloperDeleteRoomDeps
+): Promise<DeveloperDeleteRoomResult> {
   const { room, accounts, developer } = input;
   const path = `rooms/${room.roomId}`;
 
-  try {
-    const subcollections = [
-      'messages',
-      'members',
-      'joinRequests',
-      'decisions',
-      'memberHistory',
-      'creatorProofs',
-    ] as const;
+  const defaultBatcher = makeDefaultDeveloperBatcher();
+  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
 
-    const subSnaps = await Promise.all(
-      subcollections.map((sub) =>
-        getDocs(query(collection(db, 'rooms', room.roomId, sub), limit(1000)))
-      )
-    );
-
-    const refsToDelete: DocumentReference[] = subSnaps.flatMap((snap) =>
-      snap.docs.map((d) => d.ref)
-    );
-
-    const candidateUids = new Set<string>();
-    if (room.creatorUid) {
-      candidateUids.add(room.creatorUid);
-    }
-    for (const acc of accounts) {
-      if (acc.rooms.some((r) => r.roomId === room.roomId)) {
-        candidateUids.add(acc.uid);
-      }
-    }
-
-    for (const uid of candidateUids) {
-      const userRoomRef = doc(db, 'users', uid, 'rooms', room.roomId);
-      const userRoomSnap = await getDoc(userRoomRef);
-      if (userRoomSnap.exists()) {
-        refsToDelete.push(userRoomRef);
-      }
-    }
-
-    // Delete subcollection & user directory references in safe chunks.
-    for (let i = 0; i < refsToDelete.length; i += 400) {
-      const chunkBatch = writeBatch(db);
-      const chunk = refsToDelete.slice(i, i + 400);
-      for (const ref of chunk) {
-        chunkBatch.delete(ref);
-      }
-      await chunkBatch.commit();
-    }
-
-    // Delete parent room, search listing, and write audit log atomically.
-    const finalBatch = writeBatch(db);
-    finalBatch.delete(doc(db, 'rooms', room.roomId));
-    finalBatch.delete(doc(db, 'roomSearch', room.roomId));
-
-    const logRef = doc(collection(db, 'developerLogs'));
-    finalBatch.set(logRef, {
-      developerUid: developer.uid,
-      developerUsername: developer.username,
-      action: 'delete_room',
-      targetType: 'room',
-      targetId: room.roomId,
-      targetLabel: truncateText(room.name, 160),
-      details: truncateText(
-        `حذف الغرفة (${room.roomId}) — المنشئ: ${room.creatorName} · الأعضاء: ${room.memberCount} · الرسائل: ${room.messageCount}`,
-        400
-      ),
-      ts: serverTimestamp(),
+  const countSubcollection =
+    deps?.countSubcollection ??
+    (async (roomId: string, sub: DeveloperRoomSubcollection) => {
+      const snap = await getCountFromServer(
+        collection(db, 'rooms', roomId, sub)
+      );
+      return snap.data().count;
     });
 
-    await finalBatch.commit();
+  const listSubcollectionPage =
+    deps?.listSubcollectionPage ??
+    (async (
+      roomId: string,
+      sub: DeveloperRoomSubcollection,
+      pageSize: number
+    ) => {
+      const snap = await getDocs(
+        query(collection(db, 'rooms', roomId, sub), limit(pageSize))
+      );
+      return snap.docs.map((d) => d.id);
+    });
 
-    removeCreatorRoomSession(room.roomId);
-    clearVisitorSessionForRoom(room.roomId);
+  const userRoomExists =
+    deps?.userRoomExists ??
+    (async (uid: string, roomId: string) => {
+      const snap = await getDoc(doc(db, 'users', uid, 'rooms', roomId));
+      return snap.exists();
+    });
+
+  const clearLocalCaches =
+    deps?.clearLocalRoomCaches ??
+    ((roomId: string) => {
+      removeCreatorRoomSession(roomId);
+      clearVisitorSessionForRoom(roomId);
+    });
+
+  // 1. Atomic first mutation: delete room + search listing AND write the audit log together.
+  //    If this fails, nothing in Firestore has been modified yet.
+  const auditLogId = allocateDocId('developerLogs');
+  try {
+    await commitBatchOps([
+      {
+        kind: 'delete',
+        collectionPath: 'rooms',
+        docId: room.roomId,
+      },
+      {
+        kind: 'delete',
+        collectionPath: 'roomSearch',
+        docId: room.roomId,
+      },
+      {
+        kind: 'set',
+        collectionPath: 'developerLogs',
+        docId: auditLogId,
+        data: {
+          developerUid: developer.uid,
+          developerUsername: developer.username,
+          action: 'delete_room',
+          targetType: 'room',
+          targetId: room.roomId,
+          targetLabel: truncateText(room.name, 160),
+          details: truncateText(
+            `حذف الغرفة (${room.roomId}) — المنشئ: ${room.creatorName} · الأعضاء: ${room.memberCount} · الرسائل: ${room.messageCount}`,
+            400
+          ),
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      },
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  clearLocalCaches(room.roomId);
+
+  const deletedCounts: Record<string, number> = {};
+  const expectedCounts: Record<string, number | null> = {};
+  const remainingCounts: Record<string, number> = {};
+  const failures: DeveloperPartialFailure[] = [];
+
+  // 2. Paginate subcollection deletions until each subcollection is completely empty,
+  //    then verify remaining counts.
+  for (const sub of DEVELOPER_DELETE_SUBCOLLECTIONS) {
+    deletedCounts[sub] = 0;
+    expectedCounts[sub] = null;
+    remainingCounts[sub] = 0;
+
+    try {
+      expectedCounts[sub] = await countSubcollection(room.roomId, sub);
+    } catch (error) {
+      failures.push({
+        scope: sub,
+        message: `تعذر قراءة عدد عناصر ${sub}: ${extractErrorMessage(error)}`,
+      });
+    }
+
+    let subFailed = false;
+    const seenSignatures = new Set<string>();
+
+    while (true) {
+      let pageIds: string[];
+      try {
+        pageIds = await listSubcollectionPage(
+          room.roomId,
+          sub,
+          DEVELOPER_DELETE_PAGE_SIZE
+        );
+      } catch (error) {
+        subFailed = true;
+        failures.push({
+          scope: sub,
+          message: `تعذر جلب صفحة الحذف من ${sub}: ${extractErrorMessage(error)}`,
+        });
+        break;
+      }
+
+      if (pageIds.length === 0) {
+        break;
+      }
+
+      const signature = pageIds.join(',');
+      if (seenSignatures.has(signature)) {
+        subFailed = true;
+        failures.push({
+          scope: sub,
+          message: `توقف حذف ${sub} بسبب تكرار نفس الصفحة دون نقصان.`,
+        });
+        break;
+      }
+      seenSignatures.add(signature);
+
+      try {
+        await commitBatchOps(
+          pageIds.map((docId) => ({
+            kind: 'delete' as const,
+            collectionPath: `rooms/${room.roomId}/${sub}`,
+            docId,
+          }))
+        );
+        deletedCounts[sub] += pageIds.length;
+      } catch (error) {
+        subFailed = true;
+        failures.push({
+          scope: sub,
+          message: `فشل حذف دفعة من ${sub}: ${extractErrorMessage(error)}`,
+        });
+        break;
+      }
+    }
+
+    try {
+      const remaining = await countSubcollection(room.roomId, sub);
+      remainingCounts[sub] = remaining;
+      if (remaining > 0) {
+        const existingFailure = failures.find((f) => f.scope === sub);
+        if (existingFailure) {
+          existingFailure.remainingCount = remaining;
+        } else {
+          failures.push({
+            scope: sub,
+            message: `تبقى ${remaining} عنصر في ${sub} بعد انتهاء الحذف.`,
+            remainingCount: remaining,
+          });
+        }
+      }
+    } catch (error) {
+      if (!subFailed) {
+        failures.push({
+          scope: sub,
+          message: `تعذر التحقق من فراغ ${sub}: ${extractErrorMessage(error)}`,
+        });
+      }
+    }
+  }
+
+  // 3. Clean up user directory references without throwing on partial failure.
+  deletedCounts.userRooms = 0;
+  remainingCounts.userRooms = 0;
+
+  const candidateUids = new Set<string>();
+  if (room.creatorUid) {
+    candidateUids.add(room.creatorUid);
+  }
+  for (const acc of accounts) {
+    if (acc.rooms.some((r) => r.roomId === room.roomId)) {
+      candidateUids.add(acc.uid);
+    }
+  }
+
+  const userRoomUidsToDelete: string[] = [];
+  for (const uid of candidateUids) {
+    try {
+      if (await userRoomExists(uid, room.roomId)) {
+        userRoomUidsToDelete.push(uid);
+      }
+    } catch (error) {
+      remainingCounts.userRooms += 1;
+      failures.push({
+        scope: 'userRooms',
+        message: `تعذر التحقق من سجل الغرفة للحساب (${uid}): ${extractErrorMessage(error)}`,
+        remainingCount: 1,
+      });
+    }
+  }
+
+  expectedCounts.userRooms = userRoomUidsToDelete.length;
+
+  for (
+    let i = 0;
+    i < userRoomUidsToDelete.length;
+    i += DEVELOPER_DELETE_PAGE_SIZE
+  ) {
+    const chunk = userRoomUidsToDelete.slice(i, i + DEVELOPER_DELETE_PAGE_SIZE);
+    try {
+      await commitBatchOps(
+        chunk.map((uid) => ({
+          kind: 'delete' as const,
+          collectionPath: `users/${uid}/rooms`,
+          docId: room.roomId,
+        }))
+      );
+      deletedCounts.userRooms += chunk.length;
+    } catch (error) {
+      remainingCounts.userRooms += chunk.length;
+      failures.push({
+        scope: 'userRooms',
+        message: `فشل حذف روابط الغرفة من حسابات المستخدمين: ${extractErrorMessage(error)}`,
+        remainingCount: chunk.length,
+      });
+    }
+  }
+
+  const totalDeleted = Object.values(deletedCounts).reduce(
+    (sum, n) => sum + n,
+    0
+  );
+
+  // 4. Record any partial failure explicitly in developerLogs and return structured status
+  //    instead of throwing after the parent room was already deleted.
+  let partialAuditLogId: string | null = null;
+  if (failures.length > 0) {
+    const failureSummary = failures
+      .map((f) =>
+        f.remainingCount !== undefined
+          ? `${f.scope} (متبقي ${f.remainingCount})`
+          : f.scope
+      )
+      .join('، ');
+    try {
+      const nextLogId = allocateDocId('developerLogs');
+      await commitBatchOps([
+        {
+          kind: 'set',
+          collectionPath: 'developerLogs',
+          docId: nextLogId,
+          data: {
+            developerUid: developer.uid,
+            developerUsername: developer.username,
+            action: 'delete_room',
+            targetType: 'room',
+            targetId: room.roomId,
+            targetLabel: truncateText(room.name, 160),
+            details: truncateText(
+              `فشل جزئي أثناء تنظيف بقايا الغرفة (${room.roomId}) في: ${failureSummary}`,
+              400
+            ),
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ]);
+      partialAuditLogId = nextLogId;
+    } catch {
+      // Best-effort follow-up log; initial auditLogId was already persisted in Batch 0.
+    }
+  }
+
+  return {
+    status: failures.length > 0 ? 'partial_failure' : 'completed',
+    roomId: room.roomId,
+    auditLogId,
+    partialAuditLogId,
+    deletedCounts,
+    expectedCounts,
+    remainingCounts,
+    totalDeleted,
+    failures,
+  };
 }
 
 export async function developerSetAccountStatus(input: {
@@ -622,16 +988,19 @@ export async function developerSetAccountStatus(input: {
   }
 }
 
-export async function developerUpdateRoomSettings(input: {
-  room: DeveloperRoomSummary;
-  name: string;
-  description: string;
-  code: string;
-  ranks: string[];
-  allowedMembers: Array<{ id?: string; name: string; rank: string }>;
-  accounts: DeveloperUserSummary[];
-  developer: UserProfileRecord;
-}): Promise<void> {
+export async function developerUpdateRoomSettings(
+  input: {
+    room: DeveloperRoomSummary;
+    name: string;
+    description: string;
+    code: string;
+    ranks: string[];
+    allowedMembers: Array<{ id?: string; name: string; rank: string }>;
+    accounts: DeveloperUserSummary[];
+    developer: UserProfileRecord;
+  },
+  deps?: DeveloperUpdateRoomSettingsDeps
+): Promise<DeveloperUpdateRoomSettingsResult> {
   const {
     room,
     name,
@@ -645,8 +1014,10 @@ export async function developerUpdateRoomSettings(input: {
 
   const normalizedCode = normalizeRoomCode(code);
   const normalizedOldCode = normalizeRoomCode(room.code);
+  const trimmedName = name.trim();
 
-  await updateRoomSettings({
+  const runUpdate = deps?.runUpdateRoomSettings ?? updateRoomSettings;
+  await runUpdate({
     roomId: room.roomId,
     oldCode: normalizedOldCode,
     creatorToken: room.creatorToken,
@@ -659,66 +1030,151 @@ export async function developerUpdateRoomSettings(input: {
     skipCallerRoomSync: true,
   });
 
-  // Sync updated roomName & roomCode for other user accounts that reference this room.
-  try {
-    const memberUserRoomRefs: DocumentReference[] = [];
-    for (const acc of accounts) {
-      if (acc.uid === room.creatorUid) continue;
-      if (!acc.rooms.some((r) => r.roomId === room.roomId)) continue;
-      const ref = doc(db, 'users', acc.uid, 'rooms', room.roomId);
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
-        memberUserRoomRefs.push(ref);
-      }
-    }
+  const defaultBatcher = makeDefaultDeveloperBatcher();
+  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+  const userRoomExists =
+    deps?.userRoomExists ??
+    (async (uid: string, roomId: string) => {
+      const snap = await getDoc(doc(db, 'users', uid, 'rooms', roomId));
+      return snap.exists();
+    });
 
-    for (let i = 0; i < memberUserRoomRefs.length; i += 400) {
-      const syncBatch = writeBatch(db);
-      const chunk = memberUserRoomRefs.slice(i, i + 400);
-      for (const ref of chunk) {
-        syncBatch.update(ref, {
-          roomName: name.trim(),
-          roomCode: normalizedCode,
-          updatedAt: serverTimestamp(),
-        });
+  const changes: string[] = [];
+  if (trimmedName !== room.name) {
+    changes.push(`الاسم: ${room.name} ← ${trimmedName}`);
+  }
+  if (normalizedCode !== normalizedOldCode) {
+    changes.push('تغيير رمز الدخول');
+  }
+  if (description.trim() !== (room.description ?? '')) {
+    changes.push('تحديث الوصف');
+  }
+  changes.push(`الرتب: ${ranks.length}`);
+
+  const baseDetails = `تعديل إعدادات الغرفة (${changes.join(' · ')})`;
+
+  const failures: DeveloperPartialFailure[] = [];
+  const syncTargets: string[] = [];
+
+  for (const acc of accounts) {
+    if (acc.uid === room.creatorUid) continue;
+    if (!acc.rooms.some((r) => r.roomId === room.roomId)) continue;
+    try {
+      if (await userRoomExists(acc.uid, room.roomId)) {
+        syncTargets.push(acc.uid);
       }
-      await syncBatch.commit();
+    } catch (error) {
+      failures.push({
+        scope: 'userRooms',
+        message: `تعذر قراءة سجل الغرفة للحساب (${acc.uid}): ${extractErrorMessage(error)}`,
+        remainingCount: 1,
+      });
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/*/rooms/${room.roomId}`);
   }
 
-  const logPath = 'developerLogs';
-  try {
-    const logRef = doc(collection(db, 'developerLogs'));
-    const changes: string[] = [];
-    if (name.trim() !== room.name) {
-      changes.push(`الاسم: ${room.name} ← ${name.trim()}`);
-    }
-    if (normalizedCode !== normalizedOldCode) {
-      changes.push('تغيير رمز الدخول');
-    }
-    if (description.trim() !== (room.description ?? '')) {
-      changes.push('تحديث الوصف');
-    }
-    changes.push(`الرتب: ${ranks.length}`);
+  const syncOps: DeveloperBatchOp[] = syncTargets.map((uid) => ({
+    kind: 'update',
+    collectionPath: `users/${uid}/rooms`,
+    docId: room.roomId,
+    data: {
+      roomName: trimmedName,
+      roomCode: normalizedCode,
+      updatedAt: '__SERVER_TIMESTAMP__',
+    },
+  }));
 
-    const batch = writeBatch(db);
-    batch.set(logRef, {
+  let auditLogId: string | null = allocateDocId('developerLogs');
+  let partialAuditLogId: string | null = null;
+  let syncedUserRoomCount = 0;
+
+  const firstChunk = syncOps.slice(0, DEVELOPER_SYNC_FIRST_CHUNK_SIZE);
+  const remainingOps = syncOps.slice(DEVELOPER_SYNC_FIRST_CHUNK_SIZE);
+
+  const buildLogOp = (id: string, detailsText: string): DeveloperBatchOp => ({
+    kind: 'set',
+    collectionPath: 'developerLogs',
+    docId: id,
+    data: {
       developerUid: developer.uid,
       developerUsername: developer.username,
       action: 'update_room_settings',
       targetType: 'room',
       targetId: room.roomId,
-      targetLabel: truncateText(name.trim(), 160),
-      details: truncateText(
-        `تعديل إعدادات الغرفة (${changes.join(' · ')})`,
-        400
-      ),
-      ts: serverTimestamp(),
-    });
-    await batch.commit();
+      targetLabel: truncateText(trimmedName, 160),
+      details: truncateText(detailsText, 400),
+      ts: '__SERVER_TIMESTAMP__',
+    },
+  });
+
+  // Write the audit log IN THE SAME BATCH as the first sync chunk (not after sync).
+  let auditLogPersisted = false;
+  try {
+    await commitBatchOps([buildLogOp(auditLogId, baseDetails), ...firstChunk]);
+    auditLogPersisted = true;
+    syncedUserRoomCount += firstChunk.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, logPath);
+    failures.push({
+      scope: 'userRooms',
+      message: `فشل مزامنة أول دفعة من سجلات الأعضاء: ${extractErrorMessage(error)}`,
+      remainingCount: firstChunk.length,
+    });
+    // Room settings were already committed by updateRoomSettings; persist the audit log independently.
+    try {
+      const standaloneDetails = `${baseDetails} — فشل جزئي في مزامنة حسابات الأعضاء`;
+      await commitBatchOps([buildLogOp(auditLogId, standaloneDetails)]);
+      auditLogPersisted = true;
+    } catch {
+      auditLogId = null;
+    }
   }
+
+  for (let i = 0; i < remainingOps.length; i += DEVELOPER_SYNC_CHUNK_SIZE) {
+    const chunk = remainingOps.slice(i, i + DEVELOPER_SYNC_CHUNK_SIZE);
+    try {
+      await commitBatchOps(chunk);
+      syncedUserRoomCount += chunk.length;
+    } catch (error) {
+      failures.push({
+        scope: 'userRooms',
+        message: `فشل مزامنة دفعة من سجلات الأعضاء: ${extractErrorMessage(error)}`,
+        remainingCount: chunk.length,
+      });
+    }
+  }
+
+  if (failures.length > 0 && auditLogPersisted && firstChunk.length > 0) {
+    // If the initial batch succeeded and a later chunk (or pre-sync lookup) failed,
+    // record the partial failure explicitly in developerLogs.
+    const failedTotal = failures.reduce(
+      (sum, f) => sum + (f.remainingCount ?? 1),
+      0
+    );
+    const hasLookupOrLaterFailure =
+      failures.length > 1 ||
+      (failures.length === 1 && syncedUserRoomCount > 0);
+    if (hasLookupOrLaterFailure) {
+      try {
+        const nextLogId = allocateDocId('developerLogs');
+        await commitBatchOps([
+          buildLogOp(
+            nextLogId,
+            `فشل جزئي في مزامنة سجلات الأعضاء بعد تعديل الغرفة (${room.roomId}) — العناصر المتأثرة: ${failedTotal}`
+          ),
+        ]);
+        partialAuditLogId = nextLogId;
+      } catch {
+        // Best-effort follow-up log.
+      }
+    }
+  }
+
+  return {
+    status: failures.length > 0 ? 'partial_failure' : 'completed',
+    roomId: room.roomId,
+    auditLogId,
+    partialAuditLogId,
+    syncedUserRoomCount,
+    failures,
+  };
 }

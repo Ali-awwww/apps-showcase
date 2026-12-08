@@ -23,6 +23,10 @@ import {
   type AvatarType,
   type PresetAvatarIconId,
 } from '../lib/avatars';
+import {
+  sanitizeHttpsMediaUrl,
+  type RoomMediaType,
+} from '../lib/media';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { RoomPresenceRecord } from '../lib/presence';
 import { upsertUserRoomEntry, type UserRoomRecord } from './auth';
@@ -91,7 +95,7 @@ export const MESSAGE_CONSTRAINTS = {
   senderNameMinLength: 1,
   senderNameMaxLength: 60,
   senderRankMaxLength: 40,
-  textMinLength: 1,
+  textMinLength: 0,
   textMaxLength: 2000,
   codeMinLength: 1,
   codeMaxLength: 64,
@@ -191,6 +195,9 @@ export interface RoomMessageRecord {
   senderAvatarIcon?: PresetAvatarIconId;
   senderAvatarUrl?: string;
   text: string;
+  mediaType?: RoomMediaType;
+  mediaUrl?: string;
+  mediaThumbUrl?: string;
   ts: Date | null;
 }
 
@@ -201,7 +208,10 @@ export interface SendMessageInput {
   senderAvatarType?: AvatarType;
   senderAvatarIcon?: string;
   senderAvatarUrl?: string;
-  text: string;
+  text?: string;
+  mediaType?: RoomMediaType;
+  mediaUrl?: string;
+  mediaThumbUrl?: string;
 }
 
 export interface CreatorRoomSession {
@@ -753,6 +763,28 @@ function extractSenderAvatarFields(data: Record<string, unknown>): {
     senderAvatarType: normalized.avatarType,
     senderAvatarIcon: normalized.avatarIcon,
     ...(normalized.avatarUrl ? { senderAvatarUrl: normalized.avatarUrl } : {}),
+  };
+}
+
+export function extractMessageMediaFields(data: Record<string, unknown>): {
+  mediaType?: RoomMediaType;
+  mediaUrl?: string;
+  mediaThumbUrl?: string;
+} {
+  const rawType = data.mediaType;
+  if (rawType !== 'image' && rawType !== 'video') {
+    return {};
+  }
+  const safeMediaUrl = sanitizeHttpsMediaUrl(data.mediaUrl);
+  if (!safeMediaUrl) {
+    return {};
+  }
+  const safeThumbUrl =
+    rawType === 'video' ? sanitizeHttpsMediaUrl(data.mediaThumbUrl) : undefined;
+  return {
+    mediaType: rawType,
+    mediaUrl: safeMediaUrl,
+    ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
   };
 }
 
@@ -3558,6 +3590,7 @@ export async function fetchRoomMessages(
                 typeof data.memberId === 'string' ? data.memberId : null,
               ...extractSenderAvatarFields(data),
               text: typeof data.text === 'string' ? data.text : '',
+              ...extractMessageMediaFields(data),
               ts: toDateOrNull(data.ts),
             };
           });
@@ -3598,6 +3631,7 @@ export function subscribeRoomMessages(
           memberId: typeof data.memberId === 'string' ? data.memberId : null,
           ...extractSenderAvatarFields(data),
           text: typeof data.text === 'string' ? data.text : '',
+          ...extractMessageMediaFields(data),
           ts: toDateOrNull(data.ts),
         };
       });
@@ -3617,17 +3651,26 @@ export function subscribeRoomMessages(
   );
 }
 
+export interface SendRoomMessageDeps {
+  getSenderUid?: () => string;
+  writeMessageDoc?: (
+    roomId: string,
+    payload: Record<string, unknown>
+  ) => Promise<string>;
+}
+
 export async function sendRoomMessage(
   roomId: string,
   roomCode: string,
-  input: SendMessageInput
+  input: SendMessageInput,
+  deps?: SendRoomMessageDeps
 ): Promise<{ messageId: string }> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
   const senderName = input.senderName.trim();
   const senderRank = input.senderRank.trim();
   const memberId = input.memberId.trim();
-  const text = input.text.trim();
+  const text = (input.text ?? '').trim();
 
   if (
     code.length < MESSAGE_CONSTRAINTS.codeMinLength ||
@@ -3649,13 +3692,50 @@ export async function sendRoomMessage(
   if (!memberId || !ROOM_CONSTRAINTS.idPattern.test(memberId)) {
     throw new Error('معرّف العضوية غير صالح.');
   }
-  if (
-    text.length < MESSAGE_CONSTRAINTS.textMinLength ||
-    text.length > MESSAGE_CONSTRAINTS.textMaxLength
-  ) {
+  if (text.length > MESSAGE_CONSTRAINTS.textMaxLength) {
     throw new Error(
-      `يجب أن يكون نص الرسالة بين ${MESSAGE_CONSTRAINTS.textMinLength} و${MESSAGE_CONSTRAINTS.textMaxLength} حرفاً.`
+      `الرسالة يجب ألا تتجاوز ${MESSAGE_CONSTRAINTS.textMaxLength} حرفاً.`
     );
+  }
+
+  const hasAnyMediaInput =
+    input.mediaType !== undefined ||
+    input.mediaUrl !== undefined ||
+    input.mediaThumbUrl !== undefined;
+
+  let mediaFields: {
+    mediaType: RoomMediaType;
+    mediaUrl: string;
+    mediaThumbUrl?: string;
+  } | null = null;
+
+  if (hasAnyMediaInput) {
+    if (input.mediaType !== 'image' && input.mediaType !== 'video') {
+      throw new Error('نوع الوسائط غير مدعوم (image أو video فقط).');
+    }
+    const safeUrl = sanitizeHttpsMediaUrl(input.mediaUrl);
+    if (!safeUrl) {
+      throw new Error('رابط الوسائط غير صالح (يجب أن يبدأ بـ https://).');
+    }
+    let safeThumbUrl: string | undefined;
+    if (input.mediaThumbUrl !== undefined) {
+      if (input.mediaType !== 'video') {
+        throw new Error('صورة المعاينة متاحة لرسائل الفيديو فقط.');
+      }
+      safeThumbUrl = sanitizeHttpsMediaUrl(input.mediaThumbUrl);
+      if (!safeThumbUrl) {
+        throw new Error('رابط صورة المعاينة غير صالح (يجب أن يبدأ بـ https://).');
+      }
+    }
+    mediaFields = {
+      mediaType: input.mediaType,
+      mediaUrl: safeUrl,
+      ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
+    };
+  }
+
+  if (!text && !mediaFields) {
+    throw new Error('يرجى كتابة نص الرسالة أو إرفاق صورة أو فيديو.');
   }
 
   const hasSenderAvatar =
@@ -3670,29 +3750,40 @@ export async function sendRoomMessage(
       })
     : null;
 
-  const senderUid = requireAuthenticatedUid();
+  const senderUid = deps?.getSenderUid
+    ? deps.getSenderUid()
+    : requireAuthenticatedUid();
+
+  const payload: Record<string, unknown> = {
+    senderName,
+    senderRank,
+    memberId,
+    senderUid,
+    ...(senderAvatar
+      ? {
+          senderAvatarType: senderAvatar.avatarType,
+          senderAvatarIcon: senderAvatar.avatarIcon,
+          ...(senderAvatar.avatarUrl
+            ? { senderAvatarUrl: senderAvatar.avatarUrl }
+            : {}),
+        }
+      : {}),
+    ...(text ? { text } : {}),
+    ...(mediaFields ? mediaFields : {}),
+    roomCode: code,
+    ts: deps?.writeMessageDoc ? new Date() : serverTimestamp(),
+  };
+
+  if (deps?.writeMessageDoc) {
+    const messageId = await deps.writeMessageDoc(validRoomId, payload);
+    return { messageId };
+  }
+
   const msgRef = doc(collection(db, 'rooms', validRoomId, 'messages'));
   const path = `rooms/${validRoomId}/messages/${msgRef.id}`;
 
   try {
-    await setDoc(msgRef, {
-      senderName,
-      senderRank,
-      memberId,
-      senderUid,
-      ...(senderAvatar
-        ? {
-            senderAvatarType: senderAvatar.avatarType,
-            senderAvatarIcon: senderAvatar.avatarIcon,
-            ...(senderAvatar.avatarUrl
-              ? { senderAvatarUrl: senderAvatar.avatarUrl }
-              : {}),
-          }
-        : {}),
-      text,
-      roomCode: code,
-      ts: serverTimestamp(),
-    });
+    await setDoc(msgRef, payload);
     return { messageId: msgRef.id };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

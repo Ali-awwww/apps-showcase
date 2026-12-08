@@ -25,6 +25,7 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import {
   isDeveloperSession,
   type AuthSessionState,
@@ -260,7 +261,7 @@ export function DeveloperPage({
     setBusyKey(`room:${room.roomId}`);
     setActionNotice(null);
     try {
-      await developerDeleteRoom({
+      const result = await developerDeleteRoom({
         room,
         accounts: data.accounts,
         developer: developerProfile,
@@ -272,10 +273,24 @@ export function DeveloperPage({
       if (editingRoom?.roomId === room.roomId) {
         setEditingRoom(null);
       }
-      setActionNotice({
-        kind: 'success',
-        text: `تم حذف غرفة «${room.name}» بالكامل وتسجيل الإجراء في سجل المطور.`,
-      });
+      if (result.status === 'partial_failure') {
+        const failureSummary = result.failures
+          .map((f) =>
+            f.remainingCount !== undefined
+              ? `${f.scope} (متبقي ${f.remainingCount})`
+              : f.scope
+          )
+          .join('، ');
+        setActionNotice({
+          kind: 'error',
+          text: `تم حذف غرفة «${room.name}» وتسجيل الإجراء في السجل، لكن تعذر تنظيف بعض البقايا جزئياً (${failureSummary}).`,
+        });
+      } else {
+        setActionNotice({
+          kind: 'success',
+          text: `تم حذف غرفة «${room.name}» بالكامل وتسجيل الإجراء في سجل المطور.`,
+        });
+      }
       await loadDashboard();
     } catch (err) {
       setActionNotice({
@@ -448,7 +463,7 @@ export function DeveloperPage({
     setActionNotice(null);
 
     try {
-      await developerUpdateRoomSettings({
+      const result = await developerUpdateRoomSettings({
         room: editingRoom,
         name: trimmedName,
         description: trimmedDesc,
@@ -459,10 +474,24 @@ export function DeveloperPage({
         developer: developerProfile,
       });
       setEditingRoom(null);
-      setActionNotice({
-        kind: 'success',
-        text: `تم حفظ تعديلات إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل.`,
-      });
+      if (result.status === 'partial_failure') {
+        const failureSummary = result.failures
+          .map((f) =>
+            f.remainingCount !== undefined
+              ? `${f.scope} (متبقي ${f.remainingCount})`
+              : f.scope
+          )
+          .join('، ');
+        setActionNotice({
+          kind: 'error',
+          text: `تم حفظ إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل، لكن تعذرت مزامنة بعض سجلات الأعضاء (${failureSummary}).`,
+        });
+      } else {
+        setActionNotice({
+          kind: 'success',
+          text: `تم حفظ تعديلات إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل.`,
+        });
+      }
       await loadDashboard();
     } catch (err) {
       setEditError(extractReadableError(err, 'تعذر حفظ تعديلات الغرفة.'));
@@ -1205,9 +1234,17 @@ export function DeveloperPage({
                           )}
                         </div>
 
-                        <p className="text-sm text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.text}
-                        </p>
+                        <RoomMessageMedia
+                          mediaType={msg.mediaType}
+                          mediaUrl={msg.mediaUrl}
+                          mediaThumbUrl={msg.mediaThumbUrl}
+                          caption={msg.text}
+                        />
+                        {msg.text && (
+                          <p className="text-sm text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
+                            {msg.text}
+                          </p>
+                        )}
                       </li>
                     );
                   })}

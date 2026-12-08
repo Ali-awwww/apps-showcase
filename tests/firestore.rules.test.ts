@@ -1282,4 +1282,741 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
   });
 });
 
+describe('Developer claim lifecycle, isDeveloper escalation & username reservation race (Prompt 21)', () => {
+  const evaluator = new FirestoreRulesEvaluator(rulesPath);
+  const NOW = 1700000000000;
+  const TS_NOW = simTimestamp(NOW);
+  const TS_OLD = simTimestamp(NOW - 60000);
+
+  const DEV_UID = 'uid_dev_pinned';
+  const USER_A = 'uid_race_alpha';
+  const USER_B = 'uid_race_beta';
+  const USER_C = 'uid_race_gamma';
+
+  function buildDeveloperDb(): Map<string, Record<string, unknown>> {
+    const db = new Map<string, Record<string, unknown>>();
+    db.set('platformConfig/developer', {
+      uid: DEV_UID,
+      username: 'ali_dev',
+      createdAt: TS_OLD,
+    });
+    db.set(`users/${DEV_UID}`, {
+      uid: DEV_UID,
+      username: 'ali_dev',
+      usernameLower: 'ali_dev',
+      displayName: 'علي المطور',
+      isDeveloper: true,
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    db.set(`users/${USER_A}`, {
+      uid: USER_A,
+      username: 'alpha_user',
+      usernameLower: 'alpha_user',
+      displayName: 'ألفا',
+      isDeveloper: false,
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    db.set(`users/${USER_B}`, {
+      uid: USER_B,
+      username: 'beta_user',
+      usernameLower: 'beta_user',
+      displayName: 'بيتا',
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    return db;
+  }
+
+  test('enforces developer claim lifecycle: absent claim blocks client bootstrap & privileges, pinned claim blocks second user and split-brain spoofing', () => {
+    const emptyDb = new Map<string, Record<string, unknown>>();
+
+    // 1. When platformConfig/developer is absent, no client can bootstrap-claim it (out-of-band console pin only)
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        'platformConfig/developer',
+        { uid: USER_A, username: 'alpha_user', createdAt: TS_NOW },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        'platformConfig/developer',
+        { uid: DEV_UID, username: 'ali_dev', createdAt: TS_NOW },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 2. Signed-in user may read platformConfig/developer doc existence, while list & other configIds & anon reads are denied
+    expect(
+      evaluator.canGet(emptyDb, 'platformConfig/developer', { uid: USER_A }, NOW)
+    ).toBe(true);
+    expect(
+      evaluator.canGet(emptyDb, 'platformConfig/developer', null, NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canGet(emptyDb, 'platformConfig/other', { uid: USER_A }, NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canList(emptyDb, 'platformConfig', {}, { uid: USER_A }, NOW)
+    ).toBe(false);
+
+    // 3. Without platformConfig/developer, even a forged users/{uid}.isDeveloper === true grants zero developer permissions
+    const missingClaimDb = new Map<string, Record<string, unknown>>([
+      [
+        `users/${USER_A}`,
+        {
+          uid: USER_A,
+          username: 'alpha_user',
+          usernameLower: 'alpha_user',
+          displayName: 'ألفا',
+          isDeveloper: true,
+          status: 'active',
+          createdAt: TS_OLD,
+          updatedAt: TS_OLD,
+        },
+      ],
+    ]);
+    expect(
+      evaluator.canList(missingClaimDb, 'users', {}, { uid: USER_A }, NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        missingClaimDb,
+        'developerLogs/log_forged_1',
+        {
+          developerUid: USER_A,
+          developerUsername: 'alpha_user',
+          action: 'suspend_user',
+          targetType: 'user',
+          targetId: USER_B,
+          targetLabel: 'beta_user',
+          ts: TS_NOW,
+        },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 4. Once platformConfig/developer is pinned to DEV_UID, a second user cannot create/update/delete it
+    const devDb = buildDeveloperDb();
+    expect(
+      evaluator.canCreate(
+        devDb,
+        'platformConfig/developer',
+        { uid: USER_B, username: 'beta_user', createdAt: TS_NOW },
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        'platformConfig/developer',
+        { uid: USER_B, username: 'beta_user', createdAt: TS_NOW },
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canDelete(devDb, 'platformConfig/developer', { uid: USER_B }, [], NOW)
+    ).toBe(false);
+    // Even the pinned developer cannot mutate or delete platformConfig/developer via client SDK
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        'platformConfig/developer',
+        { uid: USER_B, username: 'beta_user', createdAt: TS_NOW },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canDelete(devDb, 'platformConfig/developer', { uid: DEV_UID }, [], NOW)
+    ).toBe(false);
+
+    // 5. Split-brain check: both platformConfig/developer.uid AND users/{uid}.isDeveloper == true are required
+    const splitClaimOnly = new Map(devDb);
+    splitClaimOnly.set(`users/${USER_A}`, {
+      uid: USER_A,
+      username: 'alpha_user',
+      usernameLower: 'alpha_user',
+      displayName: 'ألفا',
+      isDeveloper: true, // Forged flag while platformConfig/developer still points to DEV_UID
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    expect(
+      evaluator.canList(splitClaimOnly, 'users', {}, { uid: USER_A }, NOW)
+    ).toBe(false);
+
+    const claimWithoutUserFlag = new Map(devDb);
+    claimWithoutUserFlag.set('platformConfig/developer', {
+      uid: USER_B,
+      username: 'beta_user',
+      createdAt: TS_OLD,
+    });
+    expect(
+      evaluator.canList(claimWithoutUserFlag, 'users', {}, { uid: USER_B }, NOW)
+    ).toBe(false);
+
+    // 6. Legitimate pinned developer passes isDeveloper() across reads and log writes
+    expect(evaluator.canList(devDb, 'users', {}, { uid: DEV_UID }, NOW)).toBe(
+      true
+    );
+    expect(
+      evaluator.canGet(devDb, `users/${USER_A}`, { uid: DEV_UID }, NOW)
+    ).toBe(true);
+  });
+
+  test('blocks isDeveloper privilege escalation on users/{uid} create and update while permitting valid profile updates', () => {
+    const devDb = buildDeveloperDb();
+
+    // 1. Create with isDeveloper: true is rejected; isDeveloper: false or omitted succeeds
+    const baseNewProfile = {
+      uid: USER_C,
+      username: 'gamma_user',
+      usernameLower: 'gamma_user',
+      displayName: 'جاما',
+      status: 'active',
+      createdAt: TS_NOW,
+      updatedAt: TS_NOW,
+    };
+    expect(
+      evaluator.canCreate(
+        devDb,
+        `users/${USER_C}`,
+        { ...baseNewProfile, isDeveloper: true },
+        { uid: USER_C },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        devDb,
+        `users/${USER_C}`,
+        { ...baseNewProfile, isDeveloper: false, status: 'suspended' },
+        { uid: USER_C },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        devDb,
+        `users/${USER_C}`,
+        { ...baseNewProfile, isDeveloper: false },
+        { uid: USER_C },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canCreate(
+        devDb,
+        `users/${USER_C}`,
+        baseNewProfile,
+        { uid: USER_C },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 2. Self-update trying to flip isDeveloper: false -> true (USER_A) or inject isDeveloper: true when omitted (USER_B) is rejected
+    const userADoc = devDb.get(`users/${USER_A}`)!;
+    const userBDoc = devDb.get(`users/${USER_B}`)!;
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_A}`,
+        { ...userADoc, isDeveloper: true, updatedAt: TS_NOW },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_B}`,
+        { ...userBDoc, isDeveloper: true, updatedAt: TS_NOW },
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    // Owner cannot drop existing isDeveloper key either
+    const { isDeveloper: _omitDev, ...userAWithoutDev } = userADoc;
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_A}`,
+        { ...userAWithoutDev, updatedAt: TS_NOW },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 3. Regular active user updating displayName/avatar without elevating isDeveloper succeeds
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_A}`,
+        {
+          ...userADoc,
+          displayName: 'ألفا المحدث',
+          avatarType: 'icon',
+          avatarIcon: 'rocket',
+          updatedAt: TS_NOW,
+        },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_B}`,
+        { ...userBDoc, displayName: 'بيتا المحدث', updatedAt: TS_NOW },
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 4. Developer moderating another user cannot elevate target user's isDeveloper: true, but can suspend/reactivate cleanly
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_A}`,
+        { ...userADoc, status: 'suspended', isDeveloper: true, updatedAt: TS_NOW },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        devDb,
+        `users/${USER_A}`,
+        { ...userADoc, status: 'suspended', updatedAt: TS_NOW },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 5. Suspended user cannot update own profile, and nobody can delete users/{uid}
+    const suspendedDb = new Map(devDb);
+    suspendedDb.set(`users/${USER_A}`, { ...userADoc, status: 'suspended' });
+    expect(
+      evaluator.canUpdate(
+        suspendedDb,
+        `users/${USER_A}`,
+        { ...userADoc, status: 'suspended', displayName: 'محاولة', updatedAt: TS_NOW },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canDelete(devDb, `users/${USER_A}`, { uid: USER_A }, [], NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canDelete(devDb, `users/${USER_A}`, { uid: DEV_UID }, [], NOW)
+    ).toBe(false);
+  });
+
+  test('enforces username reservation race (!exists) and immutability on usernames/{usernameHash}', () => {
+    const emptyDb = new Map<string, Record<string, unknown>>();
+    const hashId = 'a'.repeat(64);
+    const claimAlpha = {
+      uid: USER_A,
+      username: 'shared_handle',
+      createdAt: TS_NOW,
+    };
+    const claimBeta = {
+      uid: USER_B,
+      username: 'shared_handle',
+      createdAt: TS_NOW,
+    };
+    const profileAlpha = {
+      uid: USER_A,
+      username: 'shared_handle',
+      usernameLower: 'shared_handle',
+      displayName: 'ألفا',
+      isDeveloper: false,
+      status: 'active',
+      createdAt: TS_NOW,
+      updatedAt: TS_NOW,
+    };
+
+    // 1. Unauthenticated creation and spoofed uid / wrong timestamp / invalid hash id are all denied
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `usernames/${hashId}`,
+        claimAlpha,
+        null,
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `usernames/${hashId}`,
+        claimAlpha,
+        { uid: USER_B }, // uid mismatch with request.auth.uid
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `usernames/${hashId}`,
+        { ...claimAlpha, createdAt: TS_OLD },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        'usernames/invalid.hash!id',
+        claimAlpha,
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 2. First registrant wins when !exists(usernames/{hashId}) in an atomic registration batch
+    const atomicBatch: BatchWriteSpec[] = [
+      { op: 'create', path: `usernames/${hashId}`, data: claimAlpha },
+      { op: 'create', path: `users/${USER_A}`, data: profileAlpha },
+    ];
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `usernames/${hashId}`,
+        claimAlpha,
+        { uid: USER_A },
+        atomicBatch,
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `users/${USER_A}`,
+        profileAlpha,
+        { uid: USER_A },
+        atomicBatch,
+        NOW
+      )
+    ).toBe(true);
+
+    // 3. Race loser: once USER_A commits usernames/{hashId}, USER_B (and even USER_A) cannot create or overwrite it
+    const claimedDb = new Map<string, Record<string, unknown>>([
+      [`usernames/${hashId}`, claimAlpha],
+      [`users/${USER_A}`, profileAlpha],
+    ]);
+    expect(
+      evaluator.canCreate(
+        claimedDb,
+        `usernames/${hashId}`,
+        claimBeta,
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        claimedDb,
+        `usernames/${hashId}`,
+        claimAlpha,
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    // A concurrent setDoc on an existing doc hits allow update (which must remain false)
+    expect(
+      evaluator.canUpdate(
+        claimedDb,
+        `usernames/${hashId}`,
+        claimBeta,
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        claimedDb,
+        `usernames/${hashId}`,
+        claimAlpha,
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 4. Nobody (owner or developer) can delete or list usernames, while signed-in get is permitted
+    expect(
+      evaluator.canDelete(claimedDb, `usernames/${hashId}`, { uid: USER_A }, [], NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canDelete(claimedDb, `usernames/${hashId}`, { uid: DEV_UID }, [], NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canList(claimedDb, 'usernames', {}, { uid: DEV_UID }, NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canGet(claimedDb, `usernames/${hashId}`, { uid: USER_B }, NOW)
+    ).toBe(true);
+    expect(
+      evaluator.canGet(claimedDb, `usernames/${hashId}`, null, NOW)
+    ).toBe(false);
+  });
+
+  test('validates room message mediaType, https mediaUrl/mediaThumbUrl, optional caption, and non-member rejection (Prompt 22)', () => {
+    const db = new Map<string, Record<string, unknown>>([
+      [
+        'rooms/room_media_rules',
+        {
+          name: 'غرفة الوسائط',
+          code: 'MEDIA1',
+          creatorToken: 'CREATOR_TOKEN_1234567890ABCD',
+          creatorUid: DEV_UID,
+          ranks: ['قائد', 'عضو'],
+          createdAt: TS_OLD,
+        },
+      ],
+      [
+        `users/${USER_A}`,
+        {
+          uid: USER_A,
+          username: 'alpha_user',
+          usernameLower: 'alpha_user',
+          displayName: 'ألفا',
+          isDeveloper: false,
+          status: 'active',
+          createdAt: TS_OLD,
+          updatedAt: TS_OLD,
+        },
+      ],
+      [
+        'rooms/room_media_rules/members/mem_alpha',
+        {
+          name: 'ألفا',
+          rank: 'عضو',
+          status: 'approved',
+          roomCode: 'MEDIA1',
+          preAllowed: false,
+          isCreator: false,
+          userId: USER_A,
+          proofId: 'proof_1',
+          createdAt: TS_OLD,
+          updatedAt: TS_OLD,
+        },
+      ],
+    ]);
+
+    const imgUrl =
+      'https://proj.supabase.co/storage/v1/object/public/room-media/room_media_rules/uuid-pic.jpg';
+    const vidUrl =
+      'https://proj.supabase.co/storage/v1/object/public/room-media/room_media_rules/uuid-vid.mp4';
+    const thumbUrl =
+      'https://proj.supabase.co/storage/v1/object/public/room-media/room_media_rules/uuid-thumb.jpg';
+
+    // 1. Approved member can send image without text, image with caption, and video with mediaThumbUrl
+    const imgNoText = {
+      senderName: 'ألفا',
+      senderRank: 'عضو',
+      memberId: 'mem_alpha',
+      senderUid: USER_A,
+      mediaType: 'image',
+      mediaUrl: imgUrl,
+      roomCode: 'MEDIA1',
+      ts: TS_NOW,
+    };
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_img_1',
+        imgNoText,
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_vid_1',
+        {
+          senderName: 'ألفا',
+          senderRank: 'عضو',
+          memberId: 'mem_alpha',
+          senderUid: USER_A,
+          text: 'فيديو توضيحي',
+          mediaType: 'video',
+          mediaUrl: vidUrl,
+          mediaThumbUrl: thumbUrl,
+          roomCode: 'MEDIA1',
+          ts: TS_NOW,
+        },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 2. Non-member cannot send media message
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_non_member',
+        {
+          senderName: 'بيتا',
+          senderRank: 'عضو',
+          memberId: 'mem_fake',
+          senderUid: USER_B,
+          mediaType: 'image',
+          mediaUrl: imgUrl,
+          roomCode: 'MEDIA1',
+          ts: TS_NOW,
+        },
+        { uid: USER_B },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 3. Rejects non-https mediaUrl, invalid mediaType, mediaThumbUrl on image, orphan mediaUrl, empty message, or shadow field
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_http',
+        { ...imgNoText, mediaUrl: 'http://proj.supabase.co/pic.jpg' },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_bad_type',
+        { ...imgNoText, mediaType: 'audio' },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_img_thumb',
+        { ...imgNoText, mediaThumbUrl: thumbUrl },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_bad_thumb_http',
+        {
+          ...imgNoText,
+          mediaType: 'video',
+          mediaUrl: vidUrl,
+          mediaThumbUrl: 'http://proj.supabase.co/thumb.jpg',
+        },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_empty',
+        {
+          senderName: 'ألفا',
+          senderRank: 'عضو',
+          memberId: 'mem_alpha',
+          senderUid: USER_A,
+          roomCode: 'MEDIA1',
+          ts: TS_NOW,
+        },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        'rooms/room_media_rules/messages/m_shadow',
+        { ...imgNoText, fileSize: 1234 },
+        { uid: USER_A },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 4. Room code sync update works for media-only message while preserving media fields immutably
+    db.set('rooms/room_media_rules/messages/m_img_1', imgNoText);
+    db.set('rooms/room_media_rules', {
+      ...db.get('rooms/room_media_rules')!,
+      code: 'MEDIA2',
+    });
+    expect(
+      evaluator.canUpdate(
+        db,
+        'rooms/room_media_rules/messages/m_img_1',
+        { ...imgNoText, roomCode: 'MEDIA2' },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canUpdate(
+        db,
+        'rooms/room_media_rules/messages/m_img_1',
+        { ...imgNoText, roomCode: 'MEDIA2', mediaUrl: vidUrl },
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+  });
+});
 

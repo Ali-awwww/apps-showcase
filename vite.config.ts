@@ -6,37 +6,12 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   const isGitHubActions = process.env.GITHUB_ACTIONS === 'true';
-  let prebuiltSitemap: Buffer | null = null;
 
   return {
     base: isGitHubActions ? '/apps-showcase/' : '/',
     plugins: [
       react(),
       tailwindcss(),
-      {
-        name: 'preserve-prebuilt-sitemap',
-        apply: 'build',
-        buildStart(): void {
-          const distSitemap = path.resolve(
-            import.meta.dirname,
-            'dist',
-            'sitemap.xml'
-          );
-          if (fs.existsSync(distSitemap)) {
-            const stat = fs.statSync(distSitemap);
-            if (Date.now() - stat.mtimeMs < 60_000) {
-              prebuiltSitemap = fs.readFileSync(distSitemap);
-            }
-          }
-        },
-        closeBundle(error?: Error): void {
-          if (error || !prebuiltSitemap) return;
-          const distDir = path.resolve(import.meta.dirname, 'dist');
-          if (fs.existsSync(distDir)) {
-            fs.writeFileSync(path.join(distDir, 'sitemap.xml'), prebuiltSitemap);
-          }
-        },
-      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

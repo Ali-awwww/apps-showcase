@@ -6,11 +6,16 @@ import {
   isSuspendedSession,
   type AuthSessionState,
 } from '../src/services/auth';
+import type { UserProfileRecord } from '../src/services/auth';
 import {
   computeDeveloperStats,
+  developerDeleteRoom,
+  developerUpdateRoomSettings,
   filterDeveloperAccounts,
   filterDeveloperRooms,
   formatDeveloperActionLabel,
+  type DeveloperBatchOp,
+  type DeveloperRoomSubcollection,
   type DeveloperRoomSummary,
   type DeveloperUserSummary,
 } from '../src/services/developer';
@@ -233,5 +238,342 @@ describe('Developer Control Room, exclusive access, stats, filtering, and suspen
     expect(devPageSource).toContain('إيقاف الحساب');
     expect(devPageSource).toContain('إعادة تفعيل الحساب');
     expect(devPageSource).toContain('if (!isAuthorizedDeveloper || !authSession.profile)');
+    expect(devPageSource).toContain("result.status === 'partial_failure'");
+  });
+});
+
+describe('Developer Room Deletion & Settings Audit Ordering (Prompt 20)', () => {
+  function makeDevProfile(): UserProfileRecord {
+    return {
+      uid: 'dev-uid-1',
+      username: 'abumoadh',
+      usernameLower: 'abumoadh',
+      displayName: 'أبو معاذ',
+      isDeveloper: true,
+      status: 'active',
+      createdAt: new Date(1000),
+      updatedAt: new Date(1000),
+    };
+  }
+
+  function makeRoomSummary(
+    overrides?: Partial<DeveloperRoomSummary>
+  ): DeveloperRoomSummary {
+    return {
+      roomId: 'room-1',
+      name: 'غرفة التجربة',
+      description: 'وصف',
+      code: 'ROOM1234',
+      creatorToken: 'creator-token-1234567890',
+      creatorUid: 'creator-1',
+      creatorName: 'أحمد',
+      creatorUsername: 'ahmed',
+      ranks: ['قائد', 'عضو'],
+      memberCount: 2,
+      totalMemberRecords: 2,
+      messageCount: 1250,
+      createdAt: new Date(1000),
+      allowedMembers: [],
+      ...overrides,
+    };
+  }
+
+  function makeAccounts(
+    uids: string[],
+    roomId: string
+  ): DeveloperUserSummary[] {
+    return uids.map((uid) => ({
+      uid,
+      username: uid,
+      usernameLower: uid,
+      displayName: uid,
+      isDeveloper: false,
+      status: 'active',
+      createdAt: new Date(1000),
+      rooms: [{ roomId, roomName: 'غرفة التجربة', role: 'member' }],
+    }));
+  }
+
+  test('developerDeleteRoom writes audit log + deletes room in Batch 0, paginates >1000 messages cleanly, and leaves zero leftovers', async () => {
+    const roomId = 'room-big';
+    const subcollections: Record<DeveloperRoomSubcollection, Map<string, boolean>> = {
+      messages: new Map(),
+      members: new Map(),
+      joinRequests: new Map(),
+      decisions: new Map(),
+      memberHistory: new Map(),
+      creatorProofs: new Map(),
+      presence: new Map(),
+    };
+    for (let i = 0; i < 1250; i++) {
+      subcollections.messages.set(`msg-${i}`, true);
+    }
+    for (let i = 0; i < 12; i++) {
+      subcollections.members.set(`mem-${i}`, true);
+    }
+    subcollections.joinRequests.set('req-1', true);
+    subcollections.decisions.set('dec-1', true);
+    subcollections.memberHistory.set('hist-1', true);
+    subcollections.creatorProofs.set('proof-1', true);
+    subcollections.presence.set('mem-0', true);
+
+    const topLevelDocs = new Map<string, Record<string, unknown>>([
+      [`rooms/${roomId}`, { name: 'غرفة كبيرة' }],
+      [`roomSearch/${roomId}`, { name: 'غرفة كبيرة' }],
+      [`users/creator-1/rooms/${roomId}`, { roomId }],
+      [`users/member-2/rooms/${roomId}`, { roomId }],
+    ]);
+    const developerLogs = new Map<string, Record<string, unknown>>();
+    const committedBatches: DeveloperBatchOp[][] = [];
+    let seq = 0;
+
+    const result = await developerDeleteRoom(
+      {
+        room: makeRoomSummary({ roomId, name: 'غرفة كبيرة', messageCount: 1250 }),
+        accounts: makeAccounts(['creator-1', 'member-2'], roomId),
+        developer: makeDevProfile(),
+      },
+      {
+        allocateDocId: (col) => `${col}-id-${++seq}`,
+        countSubcollection: async (_rId, sub) => subcollections[sub].size,
+        listSubcollectionPage: async (_rId, sub, pageSize) =>
+          Array.from(subcollections[sub].keys()).slice(0, pageSize),
+        userRoomExists: async (uid, rId) =>
+          topLevelDocs.has(`users/${uid}/rooms/${rId}`),
+        clearLocalRoomCaches: () => {},
+        commitBatchOps: async (ops) => {
+          committedBatches.push(ops);
+          for (const op of ops) {
+            if (op.kind === 'set' && op.collectionPath === 'developerLogs') {
+              developerLogs.set(op.docId, op.data);
+            } else if (op.kind === 'delete') {
+              const prefix = `rooms/${roomId}/`;
+              if (op.collectionPath.startsWith(prefix)) {
+                const sub = op.collectionPath.slice(
+                  prefix.length
+                ) as DeveloperRoomSubcollection;
+                subcollections[sub].delete(op.docId);
+              } else {
+                topLevelDocs.delete(`${op.collectionPath}/${op.docId}`);
+              }
+            }
+          }
+        },
+      }
+    );
+
+    expect(result.status).toBe('completed');
+    expect(result.failures).toEqual([]);
+    expect(result.deletedCounts.messages).toBe(1250);
+    expect(result.remainingCounts.messages).toBe(0);
+    expect(result.deletedCounts.presence).toBe(1);
+    expect(result.deletedCounts.userRooms).toBe(2);
+    expect(result.totalDeleted).toBe(1250 + 12 + 1 + 1 + 1 + 1 + 1 + 2);
+
+    // Batch 0 must atomically delete rooms + roomSearch AND create developerLogs.
+    expect(committedBatches[0]).toHaveLength(3);
+    expect(committedBatches[0].map((o) => `${o.kind}:${o.collectionPath}`)).toEqual([
+      'delete:rooms',
+      'delete:roomSearch',
+      'set:developerLogs',
+    ]);
+
+    // Nothing remains in any subcollection or top-level doc.
+    for (const sub of Object.keys(subcollections) as DeveloperRoomSubcollection[]) {
+      expect(subcollections[sub].size).toBe(0);
+    }
+    expect(topLevelDocs.size).toBe(0);
+    expect(developerLogs.size).toBe(1);
+    expect(developerLogs.get(result.auditLogId)?.action).toBe('delete_room');
+  });
+
+  test('developerDeleteRoom logs and surfaces mid-way partial failure instead of throwing after damage', async () => {
+    const roomId = 'room-partial';
+    const subcollections: Record<DeveloperRoomSubcollection, Map<string, boolean>> = {
+      messages: new Map(),
+      members: new Map([['mem-1', true]]),
+      joinRequests: new Map(),
+      decisions: new Map(),
+      memberHistory: new Map(),
+      creatorProofs: new Map(),
+      presence: new Map([['mem-1', true]]),
+    };
+    for (let i = 0; i < 900; i++) {
+      subcollections.messages.set(`msg-${i}`, true);
+    }
+
+    const topLevelDocs = new Map<string, Record<string, unknown>>([
+      [`rooms/${roomId}`, { name: 'غرفة متعطلة' }],
+      [`roomSearch/${roomId}`, { name: 'غرفة متعطلة' }],
+      [`users/creator-1/rooms/${roomId}`, { roomId }],
+    ]);
+    const developerLogs = new Map<string, Record<string, unknown>>();
+    let seq = 0;
+    let messageBatchCount = 0;
+
+    const result = await developerDeleteRoom(
+      {
+        room: makeRoomSummary({ roomId, name: 'غرفة متعطلة', messageCount: 900 }),
+        accounts: makeAccounts(['creator-1'], roomId),
+        developer: makeDevProfile(),
+      },
+      {
+        allocateDocId: (col) => `${col}-id-${++seq}`,
+        countSubcollection: async (_rId, sub) => subcollections[sub].size,
+        listSubcollectionPage: async (_rId, sub, pageSize) =>
+          Array.from(subcollections[sub].keys()).slice(0, pageSize),
+        userRoomExists: async (uid, rId) =>
+          topLevelDocs.has(`users/${uid}/rooms/${rId}`),
+        clearLocalRoomCaches: () => {},
+        commitBatchOps: async (ops) => {
+          const isMessagesDelete = ops.some(
+            (o) =>
+              o.kind === 'delete' &&
+              o.collectionPath === `rooms/${roomId}/messages`
+          );
+          if (isMessagesDelete) {
+            messageBatchCount += 1;
+            if (messageBatchCount === 2) {
+              throw new Error('simulated network timeout on batch 2');
+            }
+          }
+          for (const op of ops) {
+            if (op.kind === 'set' && op.collectionPath === 'developerLogs') {
+              developerLogs.set(op.docId, op.data);
+            } else if (op.kind === 'delete') {
+              const prefix = `rooms/${roomId}/`;
+              if (op.collectionPath.startsWith(prefix)) {
+                const sub = op.collectionPath.slice(
+                  prefix.length
+                ) as DeveloperRoomSubcollection;
+                subcollections[sub].delete(op.docId);
+              } else {
+                topLevelDocs.delete(`${op.collectionPath}/${op.docId}`);
+              }
+            }
+          }
+        },
+      }
+    );
+
+    expect(result.status).toBe('partial_failure');
+    expect(result.deletedCounts.messages).toBe(400);
+    expect(result.remainingCounts.messages).toBe(500);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0].scope).toBe('messages');
+    expect(result.failures[0].remainingCount).toBe(500);
+
+    // Other subcollections and userRooms were still cleaned up.
+    expect(subcollections.members.size).toBe(0);
+    expect(subcollections.presence.size).toBe(0);
+    expect(topLevelDocs.size).toBe(0);
+
+    // Both the initial delete log and the partial failure log are recorded.
+    expect(developerLogs.has(result.auditLogId)).toBe(true);
+    expect(result.partialAuditLogId).toBeTruthy();
+    expect(developerLogs.has(result.partialAuditLogId!)).toBe(true);
+    expect(String(developerLogs.get(result.partialAuditLogId!)?.details)).toContain(
+      'فشل جزئي'
+    );
+  });
+
+  test('developerUpdateRoomSettings writes audit log in the same batch as the first sync chunk and surfaces partial sync failure', async () => {
+    const roomId = 'room-sync';
+    const uids = Array.from({ length: 405 }, (_, i) => `user-${i}`);
+    const batches: DeveloperBatchOp[][] = [];
+    const developerLogs = new Map<string, Record<string, unknown>>();
+    let seq = 0;
+
+    // 1. Happy path across 405 synced accounts: Batch 0 has 1 log + 399 updates, Batch 1 has 6 updates.
+    const okResult = await developerUpdateRoomSettings(
+      {
+        room: makeRoomSummary({ roomId }),
+        name: 'اسم محدث',
+        description: 'وصف',
+        code: 'NEW9999',
+        ranks: ['قائد', 'عضو'],
+        allowedMembers: [],
+        accounts: makeAccounts(uids, roomId),
+        developer: makeDevProfile(),
+      },
+      {
+        runUpdateRoomSettings: async (arg) => ({
+          roomId: arg.roomId,
+          name: arg.name,
+          description: arg.description ?? null,
+          code: arg.code,
+          ranks: arg.ranks,
+          creatorMemberId: 'm1',
+          creatorName: 'أحمد',
+        }),
+        allocateDocId: (col) => `${col}-id-${++seq}`,
+        userRoomExists: async () => true,
+        commitBatchOps: async (ops) => {
+          batches.push(ops);
+          for (const op of ops) {
+            if (op.kind === 'set' && op.collectionPath === 'developerLogs') {
+              developerLogs.set(op.docId, op.data);
+            }
+          }
+        },
+      }
+    );
+
+    expect(okResult.status).toBe('completed');
+    expect(okResult.syncedUserRoomCount).toBe(405);
+    expect(batches).toHaveLength(2);
+    expect(batches[0]).toHaveLength(400);
+    expect(batches[0][0].kind).toBe('set');
+    expect(batches[0][0].collectionPath).toBe('developerLogs');
+    expect(batches[0].slice(1).every((op) => op.kind === 'update')).toBe(true);
+    expect(batches[1]).toHaveLength(6);
+
+    // 2. Mid-way failure on batch 2: log from batch 0 stays persisted + partial failure logged & surfaced.
+    const failLogs = new Map<string, Record<string, unknown>>();
+    let callCount = 0;
+    const partialResult = await developerUpdateRoomSettings(
+      {
+        room: makeRoomSummary({ roomId }),
+        name: 'اسم محدث 2',
+        description: 'وصف',
+        code: 'NEW8888',
+        ranks: ['قائد', 'عضو'],
+        allowedMembers: [],
+        accounts: makeAccounts(uids, roomId),
+        developer: makeDevProfile(),
+      },
+      {
+        runUpdateRoomSettings: async (arg) => ({
+          roomId: arg.roomId,
+          name: arg.name,
+          description: arg.description ?? null,
+          code: arg.code,
+          ranks: arg.ranks,
+          creatorMemberId: 'm1',
+          creatorName: 'أحمد',
+        }),
+        allocateDocId: (col) => `${col}-id-${++seq}`,
+        userRoomExists: async () => true,
+        commitBatchOps: async (ops) => {
+          callCount += 1;
+          if (callCount === 2) {
+            throw new Error('simulated sync failure on chunk 2');
+          }
+          for (const op of ops) {
+            if (op.kind === 'set' && op.collectionPath === 'developerLogs') {
+              failLogs.set(op.docId, op.data);
+            }
+          }
+        },
+      }
+    );
+
+    expect(partialResult.status).toBe('partial_failure');
+    expect(partialResult.syncedUserRoomCount).toBe(399);
+    expect(partialResult.failures).toHaveLength(1);
+    expect(partialResult.failures[0].remainingCount).toBe(6);
+    expect(partialResult.auditLogId).toBeTruthy();
+    expect(partialResult.partialAuditLogId).toBeTruthy();
+    expect(failLogs.size).toBe(2);
   });
 });
