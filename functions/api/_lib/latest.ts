@@ -42,9 +42,10 @@ export const APPS: Array<{
   // Cycle 40, backlog 564 — no webUrl (no web version), no androidScheme
   // (the manifest at tag v1.0.0 declares no custom URL scheme).
   { repo: 'family-games', name: 'تحدي العائلة', category: 'ألعاب' },
-  // Cycle 41 — no webUrl (no web version), no androidScheme (the manifest
-  // declares a custom scheme only for the OAuth redirect, host auth-callback).
-  { repo: 'al-rafeeq', name: 'الرفيق', category: 'أدوات' },
+  // Restored 2026-12-09 by Ali's order (reverses the cycle-15
+  // retirement). Latest release v1.4.17 (2026-12-04). The manifest
+  // declares the sadiqalmuslim deep-link scheme.
+  { repo: 'sadiq-al-muslim', name: 'صديق المسلم', category: 'أدوات', androidScheme: 'sadiqalmuslim' },
 ];
 
 // The seven repos, as a set — the single source of truth for which repos
