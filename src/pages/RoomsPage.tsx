@@ -13,6 +13,8 @@ import {
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isAuthenticatedSession,
+  isOrphanSession,
   isSuspendedSession,
   type AuthSessionState,
   type UserRoomRecord,
@@ -50,6 +52,8 @@ export function RoomsPage({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
+  const isAuthed = isAuthenticatedSession(authSession);
+  const isOrphan = isOrphanSession(authSession);
   const isSuspended = isSuspendedSession(authSession);
 
   const loadRooms = useCallback(async () => {
@@ -107,7 +111,7 @@ export function RoomsPage({
 
         {authSession.authReady && (
           <div className="mb-5 pb-4 border-b border-sky-400/15 flex flex-wrap items-center justify-between gap-3">
-            {authSession.user ? (
+            {isAuthed ? (
               <>
                 <div className="flex flex-wrap items-center gap-2 text-sm text-slate-200">
                   <User className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
@@ -142,6 +146,19 @@ export function RoomsPage({
                     <span>تسجيل الخروج</span>
                   </button>
                 </div>
+              </>
+            ) : isOrphan ? (
+              <>
+                <p className="text-xs sm:text-sm text-amber-200 font-semibold">
+                  بيانات هذا الحساب غير مكتملة؛ يرجى إصلاح الحساب أو حذفه وإعادة التسجيل.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenAccount}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-amber-400/70 bg-amber-950/55 hover:border-amber-300 text-amber-100 hover:text-white text-xs sm:text-sm font-display font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <span>إدارة الحساب غير المكتمل</span>
+                </button>
               </>
             ) : (
               <>
@@ -240,7 +257,7 @@ export function RoomsPage({
         </form>
       </section>
 
-      {authSession.user && userRooms.length > 0 && (
+      {isAuthed && userRooms.length > 0 && (
         <section
           aria-label="غرفي المحفوظة"
           className="cyber-card rounded-2xl p-5 sm:p-6 space-y-4"

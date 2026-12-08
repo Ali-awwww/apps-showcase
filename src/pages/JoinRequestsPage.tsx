@@ -5,7 +5,6 @@ import {
   History,
   Plus,
   PlusCircle,
-  Shield,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -14,8 +13,10 @@ import {
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { MemberAvatar } from '../components/MemberAvatar';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isAuthenticatedSession,
   isSuspendedSession,
   type AuthSessionState,
   type UserRoomRecord,
@@ -303,7 +304,7 @@ export function JoinRequestsPage({
     );
   }
 
-  if (!authSession.user) {
+  if (!isAuthenticatedSession(authSession)) {
     return (
       <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
         <div>
@@ -318,6 +319,7 @@ export function JoinRequestsPage({
         </div>
 
         <AuthGatePanel
+          authSession={authSession}
           title="تسجيل الدخول لإدارة طلبات الدخول"
           subtitle="سجّل دخولك لعرض الغرف التي أنشأتها والموافقة على طلبات الانضمام وإدارة الأعضاء."
         />
@@ -470,7 +472,14 @@ export function JoinRequestsPage({
                       className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
                     >
                       <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <MemberAvatar
+                            name={item.request.name}
+                            avatarType={item.request.avatarType}
+                            avatarIcon={item.request.avatarIcon}
+                            avatarUrl={item.request.avatarUrl}
+                            size="sm"
+                          />
                           <span className="font-display font-bold text-base text-white">
                             {item.request.name}
                           </span>
@@ -597,10 +606,13 @@ export function JoinRequestsPage({
                       key={member.id}
                       className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                     >
-                      <div className="flex flex-wrap items-center gap-2 text-sm">
-                        <Shield
-                          className="w-4 h-4 text-[#00b4ff] shrink-0"
-                          aria-hidden="true"
+                      <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                        <MemberAvatar
+                          name={member.name}
+                          avatarType={member.avatarType}
+                          avatarIcon={member.avatarIcon}
+                          avatarUrl={member.avatarUrl}
+                          size="sm"
                         />
                         <span className="font-display font-bold text-white text-base">
                           {member.name}
@@ -698,6 +710,13 @@ export function JoinRequestsPage({
                         className="text-xs sm:text-sm px-3.5 py-2.5 rounded-xl bg-[#050d20]/70 border border-sky-400/15 flex flex-wrap items-center justify-between gap-2"
                       >
                         <div className="flex flex-wrap items-center gap-2">
+                          <MemberAvatar
+                            name={item.request.name}
+                            avatarType={item.request.avatarType}
+                            avatarIcon={item.request.avatarIcon}
+                            avatarUrl={item.request.avatarUrl}
+                            size="xs"
+                          />
                           <span className="font-semibold text-slate-100">
                             {item.request.name}
                           </span>

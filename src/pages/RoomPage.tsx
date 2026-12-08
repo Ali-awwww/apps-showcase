@@ -11,7 +11,6 @@ import {
   QrCode,
   Send,
   Settings,
-  Shield,
   ShieldCheck,
   UserCheck,
   UserMinus,
@@ -29,21 +28,37 @@ import {
   useState,
 } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { MemberAvatar } from '../components/MemberAvatar';
+import {
+  RoomIdentityForm,
+  type SavedRoomIdentityResult,
+} from '../components/RoomIdentityForm';
+import { RoomMembersPanel } from '../components/RoomMembersPanel';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import { hasCompletedRoomProfile, normalizeAvatarIdentity } from '../lib/avatars';
+import {
+  partitionRoomMembersForPanel,
+  PRESENCE_CLOCK_TICK_MS,
+  PRESENCE_HEARTBEAT_MS,
+  type RoomPresenceRecord,
+} from '../lib/presence';
 import { buildRoomShareUrl, copyText } from '../lib/share';
 import {
+  isAuthenticatedSession,
   isSuspendedSession,
   upsertUserRoomEntry,
   type AuthSessionState,
   type UserRoomRecord,
 } from '../services/auth';
 import {
+  claimPreAllowedMember,
   clearVisitorSessionForRoom,
   DEFAULT_ROOM_RANKS,
-  fetchRoomMessages,
+  findPreAllowedApprovedMember,
   getCreatorSessionForRoom,
   getRoomMemberById,
   getVisitorSessionForRoom,
+  markRoomPresenceOffline,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
   removeMember,
@@ -56,8 +71,11 @@ import {
   subscribeRoomMember,
   subscribeRoomMembers,
   subscribeRoomMessages,
+  subscribeRoomPresence,
   subscribeRoomPublicInfo,
   updateMemberRank,
+  updateOwnRoomMemberProfile,
+  upsertRoomPresence,
   verifyRoomCodeAndFetchMembers,
   type CreatorRoomSession,
   type RoomMemberRecord,
@@ -150,6 +168,15 @@ export function RoomPage({
         roomCode: normalizeRoomCode(initialRoom.code),
         preAllowed: true,
         isCreator: true,
+        ...(initialRoom.creatorAvatarType
+          ? { avatarType: initialRoom.creatorAvatarType }
+          : {}),
+        ...(initialRoom.creatorAvatarIcon
+          ? { avatarIcon: initialRoom.creatorAvatarIcon }
+          : {}),
+        ...(initialRoom.creatorAvatarUrl
+          ? { avatarUrl: initialRoom.creatorAvatarUrl }
+          : {}),
         createdAt: null,
         updatedAt: null,
       };
@@ -241,6 +268,12 @@ export function RoomPage({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
 
+  const [membersPanelOpen, setMembersPanelOpen] = useState(false);
+  const [presences, setPresences] = useState<RoomPresenceRecord[]>([]);
+  const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
+  const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
+  const lastSyncedProfileSigRef = useRef<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef<number>(0);
 
@@ -266,10 +299,18 @@ export function RoomPage({
     }
   }, [authSession.profile?.displayName, visitorNameEdited]);
 
+  // Reset per-user onboarding completion cache when authenticated account switches.
+  useEffect(() => {
+    setOnboardingDoneLocally(false);
+    lastSyncedProfileSigRef.current = null;
+  }, [authSession.user?.uid]);
+
   // Reset room gate state if the user signs out.
   useEffect(() => {
     if (authSession.authReady && !authSession.user) {
       hydratedSyncedRoomRef.current = null;
+      setPresences([]);
+      setMembersPanelOpen(false);
       if (!hasInitialMatch) {
         setVerifiedCode(null);
         setActiveMember(null);
@@ -279,6 +320,17 @@ export function RoomPage({
       }
     }
   }, [authSession.authReady, authSession.user, hasInitialMatch]);
+
+  const needsOnboarding = Boolean(
+    authSession.authReady &&
+      authSession.user &&
+      !isSuspendedSession(authSession) &&
+      gateStep !== 'code' &&
+      gateStep !== 'rejected' &&
+      gateStep !== 'removed' &&
+      !onboardingDoneLocally &&
+      !hasCompletedRoomProfile(authSession.profile)
+  );
 
   // Hydrate room state across sessions/devices from synced Firestore userRooms.
   useEffect(() => {
@@ -545,6 +597,7 @@ export function RoomPage({
   useEffect(() => {
     if (
       gateStep !== 'unlocked' ||
+      needsOnboarding ||
       !verifiedCode ||
       !authSession.user ||
       isSuspendedSession(authSession)
@@ -664,6 +717,7 @@ export function RoomPage({
     authSession.user,
     roomId,
     gateStep,
+    needsOnboarding,
     verifiedCode,
     activeMember?.id,
     activeMember?.isCreator,
@@ -671,6 +725,179 @@ export function RoomPage({
     isCreatorActive,
     roomInfo?.name,
     syncedUserRoom?.roomName,
+  ]);
+
+  // Keep member doc synced when user edits displayName or avatar in AccountPage.
+  useEffect(() => {
+    if (
+      gateStep !== 'unlocked' ||
+      needsOnboarding ||
+      !verifiedCode ||
+      !authSession.user ||
+      !authSession.profile ||
+      isSuspendedSession(authSession) ||
+      !activeMember?.id ||
+      activeMember.status !== 'approved' ||
+      !hasCompletedRoomProfile(authSession.profile)
+    ) {
+      return;
+    }
+
+    const desiredName =
+      authSession.profile.displayName.trim() || activeMember.name;
+    const desiredAvatar = normalizeAvatarIdentity({
+      avatarType: authSession.profile.avatarType,
+      avatarIcon: authSession.profile.avatarIcon,
+      avatarUrl: authSession.profile.avatarUrl,
+    });
+    const currentAvatar = normalizeAvatarIdentity({
+      avatarType: activeMember.avatarType,
+      avatarIcon: activeMember.avatarIcon,
+      avatarUrl: activeMember.avatarUrl,
+    });
+
+    const needsSync =
+      desiredName !== activeMember.name ||
+      desiredAvatar.avatarType !== currentAvatar.avatarType ||
+      desiredAvatar.avatarIcon !== currentAvatar.avatarIcon ||
+      desiredAvatar.avatarUrl !== currentAvatar.avatarUrl;
+
+    if (!needsSync) return;
+
+    const sig = `${roomId}:${activeMember.id}:${desiredName}:${desiredAvatar.avatarType}:${desiredAvatar.avatarIcon}:${desiredAvatar.avatarUrl ?? ''}`;
+    if (lastSyncedProfileSigRef.current === sig) return;
+    lastSyncedProfileSigRef.current = sig;
+
+    void updateOwnRoomMemberProfile(roomId, activeMember.id, verifiedCode, {
+      name: desiredName,
+      avatarType: desiredAvatar.avatarType,
+      avatarIcon: desiredAvatar.avatarIcon,
+      avatarUrl: desiredAvatar.avatarUrl,
+    })
+      .then(() => {
+        setActiveMember((prev) =>
+          prev && prev.id === activeMember.id
+            ? {
+                ...prev,
+                name: desiredName,
+                avatarType: desiredAvatar.avatarType,
+                avatarIcon: desiredAvatar.avatarIcon,
+                avatarUrl: desiredAvatar.avatarUrl,
+              }
+            : prev
+        );
+      })
+      .catch(() => {
+        // Non-fatal; allow user to continue normally.
+      });
+  }, [
+    gateStep,
+    needsOnboarding,
+    verifiedCode,
+    authSession.user,
+    authSession.profile,
+    activeMember?.id,
+    activeMember?.status,
+    activeMember?.name,
+    activeMember?.avatarType,
+    activeMember?.avatarIcon,
+    activeMember?.avatarUrl,
+    roomId,
+  ]);
+
+  // Room-scoped presence subscription & 1-minute heartbeat (zero tracking outside RoomPage).
+  useEffect(() => {
+    if (
+      gateStep !== 'unlocked' ||
+      needsOnboarding ||
+      !verifiedCode ||
+      !authSession.user ||
+      isSuspendedSession(authSession) ||
+      !activeMember?.id ||
+      activeMember.status !== 'approved'
+    ) {
+      return;
+    }
+
+    const effectiveAvatar = normalizeAvatarIdentity({
+      avatarType:
+        activeMember.avatarType ?? authSession.profile?.avatarType,
+      avatarIcon:
+        activeMember.avatarIcon ?? authSession.profile?.avatarIcon,
+      avatarUrl: activeMember.avatarUrl ?? authSession.profile?.avatarUrl,
+    });
+
+    const presencePayload = {
+      memberId: activeMember.id,
+      name: activeMember.name,
+      rank: activeMember.rank,
+      isCreator: activeMember.isCreator,
+      avatarType: effectiveAvatar.avatarType,
+      avatarIcon: effectiveAvatar.avatarIcon,
+      avatarUrl: effectiveAvatar.avatarUrl,
+    };
+
+    const unsubPresence = subscribeRoomPresence(
+      roomId,
+      verifiedCode,
+      (list) => {
+        setPresences(list);
+        setPresenceNowMs(Date.now());
+      }
+    );
+
+    const sendHeartbeat = () => {
+      void upsertRoomPresence(roomId, verifiedCode, {
+        ...presencePayload,
+        isOnline: true,
+      }).catch(() => {
+        // Ignore transient offline heartbeat errors.
+      });
+    };
+
+    sendHeartbeat();
+    const heartbeatTimer = window.setInterval(sendHeartbeat, PRESENCE_HEARTBEAT_MS);
+    const expiryClockTimer = window.setInterval(() => {
+      setPresenceNowMs(Date.now());
+    }, PRESENCE_CLOCK_TICK_MS);
+
+    const markOfflineNow = () => {
+      void markRoomPresenceOffline(roomId, verifiedCode, presencePayload).catch(
+        () => {
+          // Ignore best-effort leave error.
+        }
+      );
+    };
+
+    window.addEventListener('pagehide', markOfflineNow);
+    window.addEventListener('beforeunload', markOfflineNow);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.clearInterval(expiryClockTimer);
+      window.removeEventListener('pagehide', markOfflineNow);
+      window.removeEventListener('beforeunload', markOfflineNow);
+      unsubPresence();
+      markOfflineNow();
+    };
+  }, [
+    gateStep,
+    needsOnboarding,
+    verifiedCode,
+    roomId,
+    authSession.user,
+    authSession.profile?.status,
+    authSession.profile?.avatarType,
+    authSession.profile?.avatarIcon,
+    authSession.profile?.avatarUrl,
+    activeMember?.id,
+    activeMember?.name,
+    activeMember?.rank,
+    activeMember?.status,
+    activeMember?.isCreator,
+    activeMember?.avatarType,
+    activeMember?.avatarIcon,
+    activeMember?.avatarUrl,
   ]);
 
   useEffect(() => {
@@ -694,6 +921,16 @@ export function RoomPage({
     return map;
   }, [members]);
 
+  const presenceByMemberId = useMemo(() => {
+    const map = new Map<string, RoomPresenceRecord>();
+    for (const p of presences) {
+      if (p.memberId) {
+        map.set(p.memberId, p);
+      }
+    }
+    return map;
+  }, [presences]);
+
   const activeApprovedMembers = useMemo(() => {
     const approved = members.filter((m) => m.status === 'approved');
     if (approved.length > 0) {
@@ -704,6 +941,17 @@ export function RoomPage({
     }
     return approved;
   }, [members, isCreatorActive, activeMember]);
+
+  const partitionedMembers = useMemo(() => {
+    const baseMembers =
+      members.length > 0 ? members : activeMember ? [activeMember] : [];
+    return partitionRoomMembersForPanel(baseMembers, presences, presenceNowMs);
+  }, [members, activeMember, presences, presenceNowMs]);
+
+  const onlineMemberIdSet = useMemo(
+    () => new Set(partitionedMembers.online.map((item) => item.memberId)),
+    [partitionedMembers.online]
+  );
 
   const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
@@ -719,27 +967,10 @@ export function RoomPage({
     setVerifyError(null);
 
     try {
-      const hasRanks = Boolean(roomInfo && roomInfo.ranks.length > 0);
-      let roomMembers: RoomMemberRecord[] = [];
-      if (hasRanks) {
-        try {
-          roomMembers = await verifyRoomCodeAndFetchMembers(roomId, candidate);
-        } catch (verifyErr) {
-          const verifyMsg =
-            verifyErr instanceof Error ? verifyErr.message : '';
-          if (
-            verifyMsg !== 'الرمز غير صحيح' &&
-            !verifyMsg.includes('Missing or insufficient permissions') &&
-            !verifyMsg.includes('permission-denied')
-          ) {
-            throw verifyErr;
-          }
-          // Non-creator visitors cannot read other users' member docs; verify code against messages.
-          await fetchRoomMessages(roomId, candidate);
-        }
-      } else {
-        await fetchRoomMessages(roomId, candidate);
-      }
+      const roomMembers = await verifyRoomCodeAndFetchMembers(
+        roomId,
+        candidate
+      );
 
       setVerifiedCode(candidate);
       setCodeInput('');
@@ -794,6 +1025,77 @@ export function RoomPage({
           setPendingRequestId(savedVisitor.requestId);
           setGateStep('pending_approval');
           return;
+        }
+      }
+
+      if (authSession.user) {
+        const uid = authSession.user.uid;
+        const ownMember = roomMembers.find(
+          (m) => !m.isCreator && m.userId === uid
+        );
+        if (ownMember) {
+          if (ownMember.status === 'removed') {
+            setGateStep('removed');
+            return;
+          }
+          saveVisitorSessionForRoom({
+            roomId,
+            code: candidate,
+            memberId: ownMember.id,
+            memberName: ownMember.name,
+            rank: ownMember.rank,
+            status: 'approved',
+          });
+          void upsertUserRoomEntry(uid, {
+            roomId,
+            roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+            role: 'member',
+            roomCode: candidate,
+            memberId: ownMember.id,
+            memberName: ownMember.name,
+            rank: ownMember.rank,
+          });
+          setActiveMember(ownMember);
+          setGateStep('unlocked');
+          return;
+        }
+
+        const profileName = authSession.profile?.displayName?.trim() || '';
+        const preMatch = profileName
+          ? findPreAllowedApprovedMember(roomMembers, profileName)
+          : null;
+        if (preMatch && (!preMatch.userId || preMatch.userId === uid)) {
+          try {
+            if (!preMatch.userId) {
+              await claimPreAllowedMember(roomId, preMatch.id, candidate);
+            }
+            const resolvedMember: RoomMemberRecord = {
+              ...preMatch,
+              userId: uid,
+            };
+            saveVisitorSessionForRoom({
+              roomId,
+              code: candidate,
+              memberId: resolvedMember.id,
+              memberName: resolvedMember.name,
+              rank: resolvedMember.rank,
+              status: 'approved',
+            });
+            void upsertUserRoomEntry(uid, {
+              roomId,
+              roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+              role: 'member',
+              roomCode: candidate,
+              memberId: resolvedMember.id,
+              memberName: resolvedMember.name,
+              rank: resolvedMember.rank,
+            });
+            setActiveMember(resolvedMember);
+            setGateStep('unlocked');
+            return;
+          } catch {
+            // Fall through to join_request form if claiming fails.
+          }
         }
       }
 
@@ -861,7 +1163,14 @@ export function RoomPage({
         verifiedCode,
         trimmedName,
         chosenRank,
-        roomInfo?.name
+        roomInfo?.name,
+        authSession.profile
+          ? {
+              avatarType: authSession.profile.avatarType,
+              avatarIcon: authSession.profile.avatarIcon,
+              avatarUrl: authSession.profile.avatarUrl,
+            }
+          : undefined
       );
       if (result.kind === 'pre_approved') {
         saveVisitorSessionForRoom({
@@ -893,6 +1202,37 @@ export function RoomPage({
     }
   };
 
+  const handleOnboardingSaved = async (saved: SavedRoomIdentityResult) => {
+    setOnboardingDoneLocally(true);
+    setVisitorName(saved.displayName);
+    setVisitorNameEdited(true);
+
+    if (activeMember?.id && verifiedCode) {
+      lastSyncedProfileSigRef.current = `${roomId}:${activeMember.id}:${saved.displayName}:${saved.avatarType}:${saved.avatarIcon}:${saved.avatarUrl ?? ''}`;
+      setActiveMember((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: saved.displayName,
+              avatarType: saved.avatarType,
+              avatarIcon: saved.avatarIcon,
+              avatarUrl: saved.avatarUrl,
+            }
+          : prev
+      );
+      try {
+        await updateOwnRoomMemberProfile(roomId, activeMember.id, verifiedCode, {
+          name: saved.displayName,
+          avatarType: saved.avatarType,
+          avatarIcon: saved.avatarIcon,
+          avatarUrl: saved.avatarUrl,
+        });
+      } catch {
+        // Non-fatal fallback; local member state already updated.
+      }
+    }
+  };
+
   const handleResetVisitorRequest = () => {
     clearVisitorSessionForRoom(roomId);
     setPendingRequestId(null);
@@ -915,6 +1255,14 @@ export function RoomPage({
       return;
     }
 
+    const senderAvatar = normalizeAvatarIdentity({
+      avatarType:
+        activeMember.avatarType ?? authSession.profile?.avatarType,
+      avatarIcon:
+        activeMember.avatarIcon ?? authSession.profile?.avatarIcon,
+      avatarUrl: activeMember.avatarUrl ?? authSession.profile?.avatarUrl,
+    });
+
     setIsSending(true);
     setSendError(null);
 
@@ -923,6 +1271,9 @@ export function RoomPage({
         senderName: activeMember.name,
         senderRank: activeMember.rank,
         memberId: activeMember.id,
+        senderAvatarType: senderAvatar.avatarType,
+        senderAvatarIcon: senderAvatar.avatarIcon,
+        senderAvatarUrl: senderAvatar.avatarUrl,
         text: trimmedText,
       });
       setMessageText('');
@@ -1165,14 +1516,38 @@ export function RoomPage({
               const liveMember = msg.memberId
                 ? membersById.get(msg.memberId)
                 : undefined;
-              const displayRank = liveMember?.rank ?? msg.senderRank;
+              const livePresence = msg.memberId
+                ? presenceByMemberId.get(msg.memberId)
+                : undefined;
+              const displayRank =
+                liveMember?.rank ?? livePresence?.rank ?? msg.senderRank;
+              const senderAvatarType =
+                liveMember?.avatarType ??
+                livePresence?.avatarType ??
+                msg.senderAvatarType;
+              const senderAvatarIcon =
+                liveMember?.avatarIcon ??
+                livePresence?.avatarIcon ??
+                msg.senderAvatarIcon;
+              const senderAvatarUrl =
+                liveMember?.avatarUrl ??
+                livePresence?.avatarUrl ??
+                msg.senderAvatarUrl;
+
               return (
                 <li
                   key={msg.id}
                   className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-1.5"
                 >
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-baseline gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <MemberAvatar
+                        name={msg.senderName}
+                        avatarType={senderAvatarType}
+                        avatarIcon={senderAvatarIcon}
+                        avatarUrl={senderAvatarUrl}
+                        size="sm"
+                      />
                       <span className="font-display font-bold text-sm text-sky-300">
                         {msg.senderName}
                       </span>
@@ -1210,6 +1585,19 @@ export function RoomPage({
         {activeMember && (
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
             <span>المرسل:</span>
+            <MemberAvatar
+              name={activeMember.name}
+              avatarType={
+                activeMember.avatarType ?? authSession.profile?.avatarType
+              }
+              avatarIcon={
+                activeMember.avatarIcon ?? authSession.profile?.avatarIcon
+              }
+              avatarUrl={
+                activeMember.avatarUrl ?? authSession.profile?.avatarUrl
+              }
+              size="xs"
+            />
             <strong className="text-white">{activeMember.name}</strong>
             <span className="text-slate-500" aria-hidden="true">·</span>
             <span className="text-amber-300 font-semibold">
@@ -1308,8 +1696,15 @@ export function RoomPage({
                 key={member.id}
                 className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
               >
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <Shield className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                  <MemberAvatar
+                    name={member.name}
+                    avatarType={member.avatarType}
+                    avatarIcon={member.avatarIcon}
+                    avatarUrl={member.avatarUrl}
+                    size="sm"
+                    online={onlineMemberIdSet.has(member.id)}
+                  />
                   <span className="font-display font-bold text-white">
                     {member.name}
                   </span>
@@ -1585,9 +1980,33 @@ export function RoomPage({
                 </>
               )}
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-              {roomInfo?.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                {roomInfo?.name}
+              </h1>
+              {gateStep === 'unlocked' &&
+                !needsOnboarding &&
+                isAuthenticatedSession(authSession) &&
+                !isSuspendedSession(authSession) && (
+                  <button
+                    type="button"
+                    onClick={() => setMembersPanelOpen((prev) => !prev)}
+                    aria-expanded={membersPanelOpen}
+                    aria-controls="room-members-panel"
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0"
+                  >
+                    <Users className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                    <span>الأعضاء</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-emerald-300">
+                      <span
+                        className="w-2 h-2 rounded-full bg-emerald-400 inline-block"
+                        aria-hidden="true"
+                      />
+                      {partitionedMembers.online.length}
+                    </span>
+                  </button>
+                )}
+            </div>
             {roomInfo?.description && (
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
                 {roomInfo.description}
@@ -1595,14 +2014,27 @@ export function RoomPage({
             )}
           </div>
         </div>
+
+        {membersPanelOpen &&
+          gateStep === 'unlocked' &&
+          !needsOnboarding &&
+          isAuthenticatedSession(authSession) &&
+          !isSuspendedSession(authSession) && (
+            <RoomMembersPanel
+              online={partitionedMembers.online}
+              others={partitionedMembers.others}
+              onClose={() => setMembersPanelOpen(false)}
+            />
+          )}
       </section>
 
       {!authSession.authReady ? (
         <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">
           جاري التحقق من الحساب...
         </section>
-      ) : !authSession.user ? (
+      ) : !isAuthenticatedSession(authSession) ? (
         <AuthGatePanel
+          authSession={authSession}
           title="تسجيل الدخول للانضمام إلى الغرفة"
           subtitle="يلزم تسجيل الدخول بحسابك قبل إدخال رمز الغرفة أو المشاركة في الدردشة."
         />
@@ -1663,7 +2095,37 @@ export function RoomPage({
         </section>
       )}
 
-      {gateStep === 'join_request' && (
+      {needsOnboarding && authSession.user && (
+        <section
+          aria-label="إعداد الاسم والصورة في الغرفة"
+          className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5"
+        >
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">
+              اختر اسمك وصورتك قبل المتابعة
+            </h2>
+            <p className="text-sm text-slate-300">
+              خطوة واحدة لمرة واحدة فقط: اختر الاسم الذي يظهر بجانب رسائلك في الغرف، وارفع صورة من جهازك أو اختر أيقونة جاهزة (أو تخطَّ لاستخدام الإعداد الافتراضي).
+            </p>
+          </div>
+
+          <RoomIdentityForm
+            uid={authSession.user.uid}
+            mode="onboarding"
+            initialDisplayName={
+              authSession.profile?.displayName ||
+              authSession.user.displayName ||
+              ''
+            }
+            initialAvatarType={authSession.profile?.avatarType}
+            initialAvatarIcon={authSession.profile?.avatarIcon}
+            initialAvatarUrl={authSession.profile?.avatarUrl}
+            onSaved={handleOnboardingSaved}
+          />
+        </section>
+      )}
+
+      {!needsOnboarding && gateStep === 'join_request' && (
         <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
             <h2 className="font-display text-xl font-bold text-white">
@@ -1762,7 +2224,7 @@ export function RoomPage({
         </section>
       )}
 
-      {gateStep === 'pending_approval' && (
+      {!needsOnboarding && gateStep === 'pending_approval' && (
         <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
           <Clock
             className="w-10 h-10 text-[#00b4ff] mx-auto"
@@ -1867,7 +2329,8 @@ export function RoomPage({
         </section>
       )}
 
-      {gateStep === 'unlocked' &&
+      {!needsOnboarding &&
+        gateStep === 'unlocked' &&
         (hasInitialMatch ? (
           <>
             {shareSection}

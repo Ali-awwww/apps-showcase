@@ -9,6 +9,7 @@ import { useMemo } from 'react';
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
 import { ReleaseNotes } from '../components/ReleaseNotes';
 import { APPS_CATALOG, getAppRouteSlug } from '../data/apps';
+import { isDeveloperSession, type AuthSessionState } from '../services/auth';
 import { AppDefinition, ParsedRelease, ReleasesMap } from '../types/app';
 
 interface WhatsNewPageProps {
@@ -17,6 +18,7 @@ interface WhatsNewPageProps {
   isAnyLoading: boolean;
   hasAnyError: boolean;
   errorBannerMessage: string | null;
+  authSession?: AuthSessionState;
   onRetry: () => void;
   onOpenDetails: (repo: string) => void;
   onBackHome: () => void;
@@ -33,10 +35,12 @@ export function WhatsNewPage({
   isAnyLoading,
   hasAnyError,
   errorBannerMessage,
+  authSession,
   onRetry,
   onOpenDetails,
   onBackHome,
 }: WhatsNewPageProps) {
+  const isDeveloper = isDeveloperSession(authSession);
   const releasedApps = useMemo<ReleasedAppEntry[]>(() => {
     const entries: ReleasedAppEntry[] = [];
 
@@ -103,7 +107,7 @@ export function WhatsNewPage({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-slate-400">
                       <span className="text-slate-300">{app.category}</span>
                       <span aria-hidden="true">·</span>
-                      {release.htmlUrl ? (
+                      {isDeveloper && release.htmlUrl ? (
                         <a
                           href={release.htmlUrl}
                           target="_blank"

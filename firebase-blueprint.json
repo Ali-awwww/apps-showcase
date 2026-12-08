@@ -156,6 +156,20 @@
           "minLength": 1,
           "maxLength": 128
         },
+        "avatarType": {
+          "type": "string",
+          "enum": ["icon", "image"]
+        },
+        "avatarIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -243,6 +257,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "avatarType": {
+          "type": "string",
+          "enum": ["icon", "image"]
+        },
+        "avatarIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         },
         "proofId": {
           "type": "string",
@@ -335,6 +363,23 @@
           "maxLength": 128,
           "description": "Firebase Auth UID of the message sender."
         },
+        "senderAvatarType": {
+          "type": "string",
+          "enum": ["icon", "image"],
+          "description": "Type of sender avatar (preset icon or uploaded image)."
+        },
+        "senderAvatarIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Preset icon identifier for the message sender."
+        },
+        "senderAvatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Download URL for the sender's uploaded avatar image."
+        },
         "text": {
           "type": "string",
           "minLength": 1,
@@ -355,9 +400,66 @@
       },
       "required": ["senderName", "senderRank", "memberId", "text", "ts", "roomCode"]
     },
+    "RoomPresence": {
+      "title": "RoomPresence",
+      "description": "Real-time presence heartbeat record for a member inside an open room page.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "isCreator": {
+          "type": "boolean"
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "avatarType": {
+          "type": "string",
+          "enum": ["icon", "image"]
+        },
+        "avatarIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "uid", "name", "rank", "isCreator", "isOnline", "roomCode", "lastSeen"]
+    },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user profile storing unique username, display name, developer role flag, and account status (never password).",
+      "description": "Authenticated user profile storing unique username, display name, developer role flag, avatar configuration, and account status (never password).",
       "type": "object",
       "properties": {
         "uid": {
@@ -388,6 +490,27 @@
           "type": "string",
           "enum": ["active", "suspended"],
           "description": "Account status controlled exclusively by the developer."
+        },
+        "avatarType": {
+          "type": "string",
+          "enum": ["icon", "image"],
+          "description": "Preferred room avatar type."
+        },
+        "avatarIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Chosen preset avatar icon identifier."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Uploaded Firebase Storage avatar image URL."
+        },
+        "roomProfileCompleted": {
+          "type": "boolean",
+          "description": "Whether the one-time room name and avatar step has been completed or skipped."
         },
         "createdAt": {
           "type": "string",
@@ -638,6 +761,12 @@
         "$ref": "#/entities/RoomMessage"
       },
       "description": "Messages subcollection; readable with roomCode (or by developer), writable by approved active members, deletable only by developer."
+    },
+    "/rooms/{roomId}/presence/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/RoomPresence"
+      },
+      "description": "Room-scoped presence heartbeat subcollection updated every minute while a member has the room open."
     }
   }
 }

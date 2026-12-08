@@ -12,6 +12,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isAuthenticatedSession,
   isSuspendedSession,
   type AuthSessionState,
 } from '../services/auth';
@@ -25,6 +26,8 @@ import {
   type AllowedMemberDraft,
 } from '../services/rooms';
 
+import type { AvatarType, PresetAvatarIconId } from '../lib/avatars';
+
 export interface CreatedRoomPayload {
   roomId: string;
   name: string;
@@ -33,6 +36,9 @@ export interface CreatedRoomPayload {
   creatorToken: string;
   creatorMemberId: string;
   creatorName: string;
+  creatorAvatarType?: AvatarType;
+  creatorAvatarIcon?: PresetAvatarIconId;
+  creatorAvatarUrl?: string;
   ranks: string[];
 }
 
@@ -197,6 +203,9 @@ export function CreateRoomPage({
         description: trimmedDesc || undefined,
         code: normalizedCode,
         creatorName: trimmedCreator,
+        creatorAvatarType: authSession.profile?.avatarType,
+        creatorAvatarIcon: authSession.profile?.avatarIcon,
+        creatorAvatarUrl: authSession.profile?.avatarUrl,
         ranks,
         allowedMembers,
       });
@@ -208,6 +217,9 @@ export function CreateRoomPage({
         creatorToken: created.creatorToken,
         creatorMemberId: created.creatorMemberId,
         creatorName: created.creatorName,
+        creatorAvatarType: authSession.profile?.avatarType,
+        creatorAvatarIcon: authSession.profile?.avatarIcon,
+        creatorAvatarUrl: authSession.profile?.avatarUrl,
         ranks: created.ranks,
       });
     } catch (err) {
@@ -237,7 +249,7 @@ export function CreateRoomPage({
     );
   }
 
-  if (!authSession.user) {
+  if (!isAuthenticatedSession(authSession)) {
     return (
       <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
         <div>
@@ -252,6 +264,7 @@ export function CreateRoomPage({
         </div>
 
         <AuthGatePanel
+          authSession={authSession}
           title="تسجيل الدخول لإنشاء غرفة"
           subtitle="يلزم تسجيل الدخول بحسابك لإنشاء غرفة جديدة وحفظ إدارتها معك عبر جميع أجهزتك."
         />

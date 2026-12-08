@@ -15,6 +15,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isAuthenticatedSession,
   isSuspendedSession,
   type AuthSessionState,
   type UserRoomRecord,
@@ -167,7 +168,7 @@ export function RoomSettingsPage({
     );
   }
 
-  if (!authSession.user) {
+  if (!isAuthenticatedSession(authSession)) {
     return (
       <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
         <div>
@@ -182,6 +183,7 @@ export function RoomSettingsPage({
         </div>
 
         <AuthGatePanel
+          authSession={authSession}
           title="تسجيل الدخول لتعديل إعدادات الغرفة"
           subtitle="صفحة تعديل إعدادات الغرفة مخصصة لحساب منشئ الغرفة فقط."
         />

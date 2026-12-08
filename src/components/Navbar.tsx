@@ -1,6 +1,18 @@
-import { ExternalLink, Lock, LogIn, Terminal, User } from 'lucide-react';
+import {
+  AlertTriangle,
+  ExternalLink,
+  Lock,
+  LogIn,
+  Terminal,
+  User,
+} from 'lucide-react';
 import { GITHUB_PROFILE_URL } from '../data/apps';
-import { isDeveloperSession, type AuthSessionState } from '../services/auth';
+import {
+  isAuthenticatedSession,
+  isDeveloperSession,
+  isOrphanSession,
+  type AuthSessionState,
+} from '../services/auth';
 
 interface NavbarProps {
   currentPath: string;
@@ -24,6 +36,8 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
   const isAccount = currentPath === '/account';
   const isDeveloperRoute = currentPath === '/developer';
   const isDeveloper = isDeveloperSession(authSession);
+  const isAuthed = isAuthenticatedSession(authSession);
+  const isOrphan = isOrphanSession(authSession);
 
   return (
     <header className="sticky top-0 z-40 min-h-14 bg-[#030712]/90 backdrop-blur-md border-b border-sky-400/20">
@@ -122,17 +136,27 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
               type="button"
               onClick={() => onNavigate('/account')}
               className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                isAccount
-                  ? 'border-[#00b4ff] text-white bg-[#0a1c3f]'
-                  : 'text-sky-200 bg-[#081530] border-sky-400/35 hover:border-[#00b4ff] hover:text-white'
+                isOrphan
+                  ? 'border-amber-400/70 text-amber-100 bg-amber-950/50 hover:border-amber-300 hover:text-white'
+                  : isAccount
+                    ? 'border-[#00b4ff] text-white bg-[#0a1c3f]'
+                    : 'text-sky-200 bg-[#081530] border-sky-400/35 hover:border-[#00b4ff] hover:text-white'
               }`}
             >
-              {authSession.user ? (
+              {isAuthed ? (
                 <>
                   <User className="w-3.5 h-3.5 text-[#00b4ff]" aria-hidden="true" />
                   <span className="max-w-[110px] truncate">
-                    {authSession.profile?.displayName || 'حسابي'}
+                    {authSession?.profile?.displayName || 'حسابي'}
                   </span>
+                </>
+              ) : isOrphan ? (
+                <>
+                  <AlertTriangle
+                    className="w-3.5 h-3.5 text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <span>حساب غير مكتمل</span>
                 </>
               ) : (
                 <>

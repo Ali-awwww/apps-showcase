@@ -8,6 +8,8 @@ import {
   validateUsernameInput,
 } from '../src/services/auth';
 import {
+  approveJoinRequest,
+  claimPreAllowedMember,
   DEFAULT_ROOM_RANKS,
   filterRoomsByName,
   findPreAllowedApprovedMember,
@@ -15,9 +17,11 @@ import {
   mergeCreatorSessions,
   normalizeRanksList,
   sortMessagesChronologically,
+  submitJoinRequest,
   type RoomMemberRecord,
   type RoomMessageRecord,
   type RoomSearchResult,
+  type RoomSettingsBatchOp,
 } from '../src/services/rooms';
 
 function setLocation(hash: string, pathname: string, origin = 'https://apps.example.com'): void {
@@ -252,8 +256,13 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(roomSource).toContain('تقديم طلب دخول');
     expect(roomSource).toContain('رُفض طلبك');
     expect(roomSource).toContain('displayRank');
-    expect(roomSource).toContain('verifyRoomCodeAndFetchMembers(roomId, candidate)');
-    expect(roomSource).toContain('fetchRoomMessages(roomId, candidate)');
+    expect(roomSource).toContain('verifyRoomCodeAndFetchMembers(');
+    expect(roomSource).not.toContain('fetchRoomMessages(roomId, candidate)');
+    const roomsServiceSource = readFileSync(
+      new URL('../src/services/rooms.ts', import.meta.url),
+      'utf8'
+    );
+    expect(roomsServiceSource).toContain('verifyMessagesGate');
     expect(roomSource).toContain('subscribeRoomMessages(');
     expect(roomSource).toContain('subscribeRoomPublicInfo(');
     expect(roomSource).toContain('sendRoomMessage(');
@@ -363,6 +372,191 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(merged[0].roomId).toBe('r1');
     expect(merged[0].code).toBe('XYZ123');
   });
+
+  test('Prompt 16: pre-allowed member enters immediately by claiming userId + updatedAt without creating any join request', async () => {
+    let capturedClaimPatch: { path: string; patch: Record<string, unknown> } | null = null;
+    await claimPreAllowedMember('room_99', 'mem_pre_1', 'live99', {
+      getUid: () => 'uid_khalid',
+      updateMemberDoc: async (path, patch) => {
+        capturedClaimPatch = { path, patch };
+      },
+    });
+    expect(capturedClaimPatch).not.toBeNull();
+    expect(capturedClaimPatch!.path).toBe('rooms/room_99/members/mem_pre_1');
+    expect(Object.keys(capturedClaimPatch!.patch).sort()).toEqual([
+      'updatedAt',
+      'userId',
+    ]);
+    expect(capturedClaimPatch!.patch.userId).toBe('uid_khalid');
+
+    let joinRequestCreated = false;
+    let claimedTarget: { roomId: string; memberId: string; code: string } | null =
+      null;
+    let syncedUserRoom: Record<string, unknown> | null = null;
+
+    const joinRes = await submitJoinRequest(
+      'room_99',
+      'LIVE99',
+      ' خالد ',
+      'عضو',
+      'غرفة الاختبار',
+      undefined,
+      {
+        getUid: () => 'uid_khalid',
+        fetchMembers: async () => [
+          {
+            id: 'mem_pre_1',
+            name: 'خالد',
+            rank: 'مشرف',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: true,
+            isCreator: false,
+            createdAt: null,
+            updatedAt: null,
+          },
+        ],
+        claimPreAllowed: async (roomId, memberId, code) => {
+          claimedTarget = { roomId, memberId, code };
+        },
+        createJoinRequestDoc: async () => {
+          joinRequestCreated = true;
+          return 'req_unexpected';
+        },
+        syncUserRoom: async (_uid, entry) => {
+          syncedUserRoom = entry as unknown as Record<string, unknown>;
+        },
+      }
+    );
+
+    expect(joinRequestCreated).toBe(false);
+    expect(claimedTarget).toEqual({
+      roomId: 'room_99',
+      memberId: 'mem_pre_1',
+      code: 'LIVE99',
+    });
+    expect(joinRes.kind).toBe('pre_approved');
+    if (joinRes.kind === 'pre_approved') {
+      expect(joinRes.member.id).toBe('mem_pre_1');
+      expect(joinRes.member.rank).toBe('مشرف');
+      expect(joinRes.member.userId).toBe('uid_khalid');
+    }
+    expect(syncedUserRoom).toEqual({
+      roomId: 'room_99',
+      roomName: 'غرفة الاختبار',
+      role: 'member',
+      roomCode: 'LIVE99',
+      memberId: 'mem_pre_1',
+      memberName: 'خالد',
+      rank: 'مشرف',
+    });
+
+    const roomSource = readFileSync(
+      new URL('../src/pages/RoomPage.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(roomSource).toContain('claimPreAllowedMember(');
+  });
+
+  test('Prompt 16: approveJoinRequest reuses matching pre-allowed or existing member record instead of creating duplicates', async () => {
+    let seq = 0;
+    const opsA: RoomSettingsBatchOp[] = [];
+    const resA = await approveJoinRequest(
+      'room_99',
+      'LIVE99',
+      'CREATOR_TOKEN_1234567890ABCD',
+      {
+        id: 'req_1',
+        name: 'خالد',
+        requestedRank: 'عضو',
+        uid: 'uid_khalid',
+        createdAt: new Date(1000),
+      },
+      'مشرف',
+      {
+        listMembers: async () => [
+          {
+            id: 'mem_pre_1',
+            name: 'خالد',
+            rank: 'مشرف',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: true,
+            isCreator: false,
+            createdAt: null,
+            updatedAt: null,
+          },
+        ],
+        allocateDocId: () => `doc_${++seq}`,
+        commitBatchOps: async (ops) => {
+          opsA.push(...ops);
+        },
+      }
+    );
+
+    expect(resA.memberId).toBe('mem_pre_1');
+    const createdMemberOpsA = opsA.filter(
+      (op) => op.collectionPath === 'rooms/room_99/members' && op.kind === 'set'
+    );
+    const updatedMemberOpsA = opsA.filter(
+      (op) => op.collectionPath === 'rooms/room_99/members' && op.kind === 'update'
+    );
+    expect(createdMemberOpsA).toHaveLength(0);
+    expect(updatedMemberOpsA).toHaveLength(1);
+    expect(updatedMemberOpsA[0].docId).toBe('mem_pre_1');
+    expect(updatedMemberOpsA[0].data.userId).toBe('uid_khalid');
+    const decisionOpA = opsA.find(
+      (op) => op.collectionPath === 'rooms/room_99/decisions'
+    );
+    expect(decisionOpA?.data.memberId).toBe('mem_pre_1');
+
+    // Also reuses an existing member record matched by userId without creating a duplicate
+    const opsB: RoomSettingsBatchOp[] = [];
+    const resB = await approveJoinRequest(
+      'room_99',
+      'LIVE99',
+      'CREATOR_TOKEN_1234567890ABCD',
+      {
+        id: 'req_2',
+        name: 'خالد',
+        requestedRank: 'عضو',
+        uid: 'uid_khalid',
+        createdAt: new Date(2000),
+      },
+      'مشرف',
+      {
+        listMembers: async () => [
+          {
+            id: 'mem_existing_uid',
+            name: 'خالد',
+            rank: 'عضو',
+            status: 'removed',
+            roomCode: 'LIVE99',
+            preAllowed: false,
+            isCreator: false,
+            userId: 'uid_khalid',
+            createdAt: null,
+            updatedAt: null,
+          },
+        ],
+        allocateDocId: () => `doc_${++seq}`,
+        commitBatchOps: async (ops) => {
+          opsB.push(...ops);
+        },
+      }
+    );
+
+    expect(resB.memberId).toBe('mem_existing_uid');
+    expect(
+      opsB.filter(
+        (op) => op.collectionPath === 'rooms/room_99/members' && op.kind === 'set'
+      )
+    ).toHaveLength(0);
+    expect(
+      opsB.find((op) => op.collectionPath === 'rooms/room_99/members')?.docId
+    ).toBe('mem_existing_uid');
+  });
 });
+
 
 

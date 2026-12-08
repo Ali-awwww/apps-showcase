@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   onSnapshot,
@@ -16,8 +17,23 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import {
+  normalizeAvatarIdentity,
+  sanitizeAvatarUrl,
+  validateAvatarFile,
+  type AvatarType,
+  type PresetAvatarIconId,
+} from '../lib/avatars';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from '../lib/firebase';
 
 export const USERNAME_CONSTRAINTS = {
   minLength: 2,
@@ -51,6 +67,10 @@ export interface UserProfileRecord {
   displayName: string;
   isDeveloper: boolean;
   status: UserAccountStatus;
+  avatarType?: AvatarType;
+  avatarIcon?: PresetAvatarIconId;
+  avatarUrl?: string;
+  roomProfileCompleted?: boolean;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -72,6 +92,29 @@ export interface AuthSessionState {
   authReady: boolean;
   user: User | null;
   profile: UserProfileRecord | null;
+  isOrphanAccount?: boolean;
+  profileError?: string | null;
+}
+
+export function isAuthenticatedSession(
+  session?: AuthSessionState | null
+): boolean {
+  return Boolean(
+    session?.authReady &&
+      session.user &&
+      session.profile &&
+      !session.isOrphanAccount
+  );
+}
+
+export function isOrphanSession(
+  session?: AuthSessionState | null
+): boolean {
+  return Boolean(
+    session?.authReady &&
+      session.user &&
+      (session.isOrphanAccount === true || !session.profile)
+  );
 }
 
 export function isDeveloperSession(
@@ -80,6 +123,7 @@ export function isDeveloperSession(
   return Boolean(
     session?.authReady &&
       session.user &&
+      !session.isOrphanAccount &&
       session.profile?.isDeveloper === true &&
       session.profile?.status !== 'suspended'
   );
@@ -166,11 +210,17 @@ export function hashToInternalEmail(usernameHashId: string): string {
 
 export class AuthOperationError extends Error {
   readonly isProviderDisabled: boolean;
+  readonly isIncompleteAccount: boolean;
 
-  constructor(message: string, isProviderDisabled = false) {
+  constructor(
+    message: string,
+    isProviderDisabled = false,
+    isIncompleteAccount = false
+  ) {
     super(message);
     this.name = 'AuthOperationError';
     this.isProviderDisabled = isProviderDisabled;
+    this.isIncompleteAccount = isIncompleteAccount;
   }
 }
 
@@ -254,6 +304,18 @@ function mapUserProfileDoc(
   uid: string,
   data: Record<string, unknown>
 ): UserProfileRecord {
+  const hasAvatarFields =
+    data.avatarType !== undefined ||
+    data.avatarIcon !== undefined ||
+    data.avatarUrl !== undefined;
+  const normalizedAvatar = hasAvatarFields
+    ? normalizeAvatarIdentity({
+        avatarType: data.avatarType,
+        avatarIcon: data.avatarIcon,
+        avatarUrl: data.avatarUrl,
+      })
+    : null;
+
   return {
     uid: typeof data.uid === 'string' ? data.uid : uid,
     username: typeof data.username === 'string' ? data.username : '',
@@ -262,8 +324,185 @@ function mapUserProfileDoc(
     displayName: typeof data.displayName === 'string' ? data.displayName : '',
     isDeveloper: data.isDeveloper === true,
     status: data.status === 'suspended' ? 'suspended' : 'active',
+    ...(normalizedAvatar
+      ? {
+          avatarType: normalizedAvatar.avatarType,
+          avatarIcon: normalizedAvatar.avatarIcon,
+          ...(normalizedAvatar.avatarUrl
+            ? { avatarUrl: normalizedAvatar.avatarUrl }
+            : {}),
+        }
+      : {}),
+    roomProfileCompleted: data.roomProfileCompleted === true,
     createdAt: toDateOrNull(data.createdAt),
     updatedAt: toDateOrNull(data.updatedAt),
+  };
+}
+
+export interface UploadAvatarDeps {
+  uploadBytesFn?: (
+    storageRef: ReturnType<typeof ref>,
+    file: File | Blob,
+    metadata: { contentType: string; cacheControl?: string }
+  ) => Promise<unknown>;
+  getDownloadUrlFn?: (storageRef: ReturnType<typeof ref>) => Promise<string>;
+}
+
+export async function uploadUserAvatarFile(
+  uid: string,
+  file: File,
+  deps?: UploadAvatarDeps
+): Promise<string> {
+  const validation = validateAvatarFile(file);
+  if (!validation.valid) {
+    throw new AuthOperationError(validation.error ?? 'ملف الصورة غير صالح.');
+  }
+
+  const safeExt =
+    file.type === 'image/png'
+      ? 'png'
+      : file.type === 'image/webp'
+        ? 'webp'
+        : file.type === 'image/gif'
+          ? 'gif'
+          : 'jpg';
+  const objectName = `avatar-${Date.now()}.${safeExt}`;
+  const avatarRef = ref(storage, `avatars/${uid}/${objectName}`);
+
+  try {
+    if (deps?.uploadBytesFn) {
+      await deps.uploadBytesFn(avatarRef, file, {
+        contentType: file.type || 'image/jpeg',
+        cacheControl: 'public, max-age=31536000',
+      });
+    } else {
+      await uploadBytes(avatarRef, file, {
+        contentType: file.type || 'image/jpeg',
+        cacheControl: 'public, max-age=31536000',
+      });
+    }
+
+    const rawUrl = deps?.getDownloadUrlFn
+      ? await deps.getDownloadUrlFn(avatarRef)
+      : await getDownloadURL(avatarRef);
+    const safeUrl = sanitizeAvatarUrl(rawUrl);
+    if (!safeUrl) {
+      throw new AuthOperationError('تعذر التحقق من رابط الصورة المرفوعة.');
+    }
+    return safeUrl;
+  } catch (err) {
+    if (err instanceof AuthOperationError) throw err;
+    const code =
+      typeof (err as { code?: unknown })?.code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    if (code === 'storage/unauthorized') {
+      throw new AuthOperationError(
+        'ليست لديك صلاحية رفع الصورة إلى Firebase Storage. تأكد من تفعيل Storage وقواعد التخزين.'
+      );
+    }
+    if (code === 'storage/bucket-not-found' || code === 'storage/unknown') {
+      throw new AuthOperationError(
+        'خدمة تخزين الصور (Firebase Storage) غير مفعلة في المشروع حالياً.'
+      );
+    }
+    throw new AuthOperationError(
+      'تعذر رفع الصورة حالياً. يمكنك اختيار أيقونة بدلاً منها أو المحاولة مجدداً.'
+    );
+  }
+}
+
+export interface SaveRoomIdentityInput {
+  displayName: string;
+  avatarType: AvatarType;
+  avatarIcon?: PresetAvatarIconId;
+  avatarUrl?: string;
+}
+
+export interface SaveRoomIdentityDeps {
+  updateUserDoc?: (
+    uid: string,
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+  updateAuthProfile?: (displayName: string) => Promise<void>;
+}
+
+export async function saveUserRoomIdentity(
+  uid: string,
+  input: SaveRoomIdentityInput,
+  deps?: SaveRoomIdentityDeps
+): Promise<{
+  displayName: string;
+  avatarType: AvatarType;
+  avatarIcon: PresetAvatarIconId;
+  avatarUrl?: string;
+  roomProfileCompleted: true;
+}> {
+  const displayName = input.displayName.trim();
+  if (
+    displayName.length < DISPLAY_NAME_CONSTRAINTS.minLength ||
+    displayName.length > DISPLAY_NAME_CONSTRAINTS.maxLength
+  ) {
+    throw new AuthOperationError(
+      `الاسم يجب أن يكون بين ${DISPLAY_NAME_CONSTRAINTS.minLength} و${DISPLAY_NAME_CONSTRAINTS.maxLength} حرفاً.`
+    );
+  }
+
+  const normalized = normalizeAvatarIdentity({
+    avatarType: input.avatarType,
+    avatarIcon: input.avatarIcon,
+    avatarUrl: input.avatarUrl,
+  });
+
+  if (normalized.avatarType === 'image' && !normalized.avatarUrl) {
+    throw new AuthOperationError('يرجى رفع صورة صالحة أو اختيار أيقونة.');
+  }
+
+  const patch: Record<string, unknown> = {
+    displayName,
+    avatarType: normalized.avatarType,
+    avatarIcon: normalized.avatarIcon,
+    roomProfileCompleted: true,
+    updatedAt: deps?.updateUserDoc ? new Date() : serverTimestamp(),
+  };
+
+  if (normalized.avatarType === 'image' && normalized.avatarUrl) {
+    patch.avatarUrl = normalized.avatarUrl;
+  } else if (!deps?.updateUserDoc) {
+    patch.avatarUrl = deleteField();
+  }
+
+  const path = `users/${uid}`;
+  try {
+    if (deps?.updateUserDoc) {
+      await deps.updateUserDoc(uid, patch);
+    } else {
+      await updateDoc(doc(db, 'users', uid), patch);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  if (deps?.updateAuthProfile) {
+    try {
+      await deps.updateAuthProfile(displayName);
+    } catch {
+      // Non-fatal
+    }
+  } else if (auth.currentUser?.uid === uid) {
+    try {
+      await updateProfile(auth.currentUser, { displayName });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    displayName,
+    avatarType: normalized.avatarType,
+    avatarIcon: normalized.avatarIcon,
+    ...(normalized.avatarUrl ? { avatarUrl: normalized.avatarUrl } : {}),
+    roomProfileCompleted: true,
   };
 }
 
@@ -282,16 +521,10 @@ export async function fetchUserProfile(
 
 export interface RegisterAccountTxContext {
   usernameExists: (hashId: string) => Promise<boolean>;
-  developerClaimExists: () => Promise<boolean>;
   setUsernameClaim: (
     hashId: string,
     data: { uid: string; username: string; createdAt: unknown }
   ) => void;
-  setDeveloperClaim: (data: {
-    uid: string;
-    username: string;
-    createdAt: unknown;
-  }) => void;
   setUserProfile: (
     uid: string,
     data: {
@@ -299,7 +532,7 @@ export interface RegisterAccountTxContext {
       username: string;
       usernameLower: string;
       displayName: string;
-      isDeveloper: boolean;
+      isDeveloper: false;
       status: UserAccountStatus;
       createdAt: unknown;
       updatedAt: unknown;
@@ -408,15 +641,8 @@ export async function registerAccount(
               const snap = await tx.get(doc(db, 'usernames', id));
               return snap.exists();
             },
-            developerClaimExists: async () => {
-              const snap = await tx.get(doc(db, 'platformConfig', 'developer'));
-              return snap.exists();
-            },
             setUsernameClaim: (id, data) => {
               tx.set(doc(db, 'usernames', id), data);
-            },
-            setDeveloperClaim: (data) => {
-              tx.set(doc(db, 'platformConfig', 'developer'), data);
             },
             setUserProfile: (uid, data) => {
               tx.set(doc(db, 'users', uid), data);
@@ -432,7 +658,7 @@ export async function registerAccount(
       clearRoomLocalStorageCaches();
     }
 
-    const finalIsDeveloper = await executeTransaction(async (ctx) => {
+    await executeTransaction(async (ctx) => {
       // Always perform all reads inside the transaction before any writes.
       const usernameTaken = await ctx.usernameExists(hashId);
       if (usernameTaken) {
@@ -441,8 +667,6 @@ export async function registerAccount(
         );
       }
 
-      const hasDeveloperClaim = await ctx.developerClaimExists();
-      const claimDeveloper = !hasDeveloperClaim;
       const ts = deps?.runRegistrationTransaction ? new Date() : serverTimestamp();
 
       ctx.setUsernameClaim(hashId, {
@@ -451,26 +675,16 @@ export async function registerAccount(
         createdAt: ts,
       });
 
-      if (claimDeveloper) {
-        ctx.setDeveloperClaim({
-          uid: createdUid,
-          username: validated.username,
-          createdAt: ts,
-        });
-      }
-
       ctx.setUserProfile(createdUid, {
         uid: createdUid,
         username: validated.username,
         usernameLower: validated.usernameLower,
         displayName,
-        isDeveloper: claimDeveloper,
+        isDeveloper: false,
         status: 'active',
         createdAt: ts,
         updatedAt: ts,
       });
-
-      return claimDeveloper;
     });
 
     return {
@@ -478,7 +692,7 @@ export async function registerAccount(
       username: validated.username,
       usernameLower: validated.usernameLower,
       displayName,
-      isDeveloper: finalIsDeveloper,
+      isDeveloper: false,
       status: 'active',
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -499,12 +713,40 @@ export async function registerAccount(
   }
 }
 
+export interface RepairOrphanTxContext {
+  getUsernameClaim: (
+    hashId: string
+  ) => Promise<{ uid: string; username?: string } | null>;
+  getUserProfile: (uid: string) => Promise<UserProfileRecord | null>;
+  setUsernameClaim: (
+    hashId: string,
+    data: { uid: string; username: string; createdAt: unknown }
+  ) => void;
+  setUserProfile: (
+    uid: string,
+    data: {
+      uid: string;
+      username: string;
+      usernameLower: string;
+      displayName: string;
+      isDeveloper: false;
+      status: UserAccountStatus;
+      createdAt: unknown;
+      updatedAt: unknown;
+    }
+  ) => void;
+}
+
 export interface LoginAccountDeps {
   signInAuthUser?: (
     internalEmail: string,
     password: string
-  ) => Promise<{ uid: string }>;
+  ) => Promise<{ uid: string; displayName?: string | null }>;
   fetchProfile?: (uid: string) => Promise<UserProfileRecord | null>;
+  runRepairTransaction?: <T>(
+    executor: (ctx: RepairOrphanTxContext) => Promise<T>
+  ) => Promise<T>;
+  updateAuthProfile?: (displayName: string) => Promise<void>;
   signOutUser?: () => Promise<void>;
   clearLocalCaches?: () => void;
 }
@@ -528,10 +770,12 @@ export async function loginWithUsername(
   const internalEmail = hashToInternalEmail(hashId);
 
   let signedInUid: string;
+  let authDisplayName: string | null | undefined = null;
   try {
     if (deps?.signInAuthUser) {
       const res = await deps.signInAuthUser(internalEmail, input.password);
       signedInUid = res.uid;
+      authDisplayName = res.displayName;
     } else {
       const cred = await signInWithEmailAndPassword(
         auth,
@@ -539,6 +783,7 @@ export async function loginWithUsername(
         input.password
       );
       signedInUid = cred.user.uid;
+      authDisplayName = cred.user.displayName;
     }
   } catch (err) {
     const mapped = mapFirebaseAuthError(err);
@@ -554,11 +799,12 @@ export async function loginWithUsername(
 
   clearCaches();
 
-  const existingProfile = deps?.fetchProfile
-    ? await deps.fetchProfile(signedInUid)
-    : await fetchUserProfile(signedInUid);
-
-  if (!existingProfile) {
+  let existingProfile: UserProfileRecord | null = null;
+  try {
+    existingProfile = deps?.fetchProfile
+      ? await deps.fetchProfile(signedInUid)
+      : await fetchUserProfile(signedInUid);
+  } catch {
     try {
       await performSignOut();
     } catch {
@@ -566,11 +812,71 @@ export async function loginWithUsername(
     }
     clearCaches();
     throw new AuthOperationError(
-      'بيانات هذا الحساب غير مكتملة أو لم يتم حجز المعرف الخاص به. يرجى إنشاء حساب جديد.'
+      'بيانات هذا الحساب غير مكتملة أو تعذّر الوصول إلى قاعدة البيانات. تأكد من نشر قواعد Firestore أو احذف الحساب غير المكتمل وأعد التسجيل.',
+      false,
+      true
     );
   }
 
-  if (existingProfile.status === 'suspended') {
+  if (existingProfile) {
+    if (existingProfile.status === 'suspended') {
+      try {
+        await performSignOut();
+      } catch {
+        // Ignore signOut fallback errors.
+      }
+      clearCaches();
+      throw new AuthOperationError(
+        'تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.'
+      );
+    }
+    return existingProfile;
+  }
+
+  // Orphan Auth account (users/{uid} missing, typically created when Firestore
+  // rules blocked profile creation): atomically recreate username claim + profile
+  // instead of kicking the user out.
+  const canRunRealTransaction =
+    !deps?.signInAuthUser && !deps?.fetchProfile;
+
+  const executeRepairTransaction: (<T>(
+    fn: (ctx: RepairOrphanTxContext) => Promise<T>
+  ) => Promise<T>) | null = deps?.runRepairTransaction
+    ? deps.runRepairTransaction
+    : canRunRealTransaction
+      ? async (fn) =>
+          runTransaction(db, async (tx) => {
+            const ctx: RepairOrphanTxContext = {
+              getUsernameClaim: async (id) => {
+                const snap = await tx.get(doc(db, 'usernames', id));
+                if (!snap.exists()) return null;
+                const d = snap.data() as Record<string, unknown>;
+                return {
+                  uid: typeof d.uid === 'string' ? d.uid : '',
+                  username:
+                    typeof d.username === 'string' ? d.username : undefined,
+                };
+              },
+              getUserProfile: async (uid) => {
+                const snap = await tx.get(doc(db, 'users', uid));
+                if (!snap.exists()) return null;
+                return mapUserProfileDoc(
+                  uid,
+                  snap.data() as Record<string, unknown>
+                );
+              },
+              setUsernameClaim: (id, data) => {
+                tx.set(doc(db, 'usernames', id), data);
+              },
+              setUserProfile: (uid, data) => {
+                tx.set(doc(db, 'users', uid), data);
+              },
+            };
+            return fn(ctx);
+          })
+      : null;
+
+  if (!executeRepairTransaction) {
     try {
       await performSignOut();
     } catch {
@@ -578,11 +884,228 @@ export async function loginWithUsername(
     }
     clearCaches();
     throw new AuthOperationError(
-      'تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.'
+      'بيانات هذا الحساب غير مكتملة أو لم يتم حجز المعرف الخاص به. يمكنك حذف الحساب غير المكتمل وإعادة التسجيل.',
+      false,
+      true
     );
   }
 
-  return existingProfile;
+  try {
+    const repairedProfile = await executeRepairTransaction(async (ctx) => {
+      const usernameClaim = await ctx.getUsernameClaim(hashId);
+      if (usernameClaim && usernameClaim.uid !== signedInUid) {
+        throw new AuthOperationError(
+          'بيانات هذا الحساب غير مكتملة لأن المعرف محجوز لحساب آخر.',
+          false,
+          true
+        );
+      }
+
+      const existingInTx = await ctx.getUserProfile(signedInUid);
+      if (existingInTx) {
+        return existingInTx;
+      }
+
+      const ts = deps?.runRepairTransaction ? new Date() : serverTimestamp();
+      const resolvedDisplayName =
+        (authDisplayName ?? '')
+          .trim()
+          .slice(0, DISPLAY_NAME_CONSTRAINTS.maxLength) || validated.username;
+
+      if (!usernameClaim) {
+        ctx.setUsernameClaim(hashId, {
+          uid: signedInUid,
+          username: validated.username,
+          createdAt: ts,
+        });
+      }
+
+      ctx.setUserProfile(signedInUid, {
+        uid: signedInUid,
+        username: validated.username,
+        usernameLower: validated.usernameLower,
+        displayName: resolvedDisplayName,
+        isDeveloper: false,
+        status: 'active',
+        createdAt: ts,
+        updatedAt: ts,
+      });
+
+      return {
+        uid: signedInUid,
+        username: validated.username,
+        usernameLower: validated.usernameLower,
+        displayName: resolvedDisplayName,
+        isDeveloper: false,
+        status: 'active' as const,
+        roomProfileCompleted: false,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+    });
+
+    if (repairedProfile.status === 'suspended') {
+      try {
+        await performSignOut();
+      } catch {
+        // Ignore signOut fallback errors.
+      }
+      clearCaches();
+      throw new AuthOperationError(
+        'تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.'
+      );
+    }
+
+    if (deps?.updateAuthProfile) {
+      try {
+        await deps.updateAuthProfile(repairedProfile.displayName);
+      } catch {
+        // Non-fatal
+      }
+    } else if (
+      auth.currentUser?.uid === signedInUid &&
+      !auth.currentUser.displayName?.trim()
+    ) {
+      try {
+        await updateProfile(auth.currentUser, {
+          displayName: repairedProfile.displayName,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return repairedProfile;
+  } catch (err) {
+    try {
+      await performSignOut();
+    } catch {
+      // Ignore signOut fallback errors.
+    }
+    clearCaches();
+    if (err instanceof AuthOperationError) {
+      throw err;
+    }
+    throw new AuthOperationError(
+      'بيانات هذا الحساب غير مكتملة أو لم يتم حجز المعرف الخاص به. تأكد من نشر قواعد Firestore أو احذف الحساب غير المكتمل وأعد التسجيل.',
+      false,
+      true
+    );
+  }
+}
+
+export interface DeleteIncompleteAccountInput {
+  username?: string;
+  password?: string;
+}
+
+export interface DeleteIncompleteAccountDeps {
+  getCurrentUser?: () => { uid: string; delete: () => Promise<void> } | null;
+  signInAuthUser?: (
+    internalEmail: string,
+    password: string
+  ) => Promise<{ uid: string; delete: () => Promise<void> }>;
+  fetchProfile?: (uid: string) => Promise<UserProfileRecord | null>;
+  signOutUser?: () => Promise<void>;
+  clearLocalCaches?: () => void;
+}
+
+export async function deleteIncompleteAccount(
+  input?: DeleteIncompleteAccountInput,
+  deps?: DeleteIncompleteAccountDeps
+): Promise<void> {
+  const clearCaches = deps?.clearLocalCaches ?? clearRoomLocalStorageCaches;
+  const performSignOut =
+    deps?.signOutUser ??
+    (async () => {
+      await signOut(auth);
+    });
+
+  let targetUser: { uid: string; delete: () => Promise<void> } | null =
+    deps?.getCurrentUser ? deps.getCurrentUser() : auth.currentUser;
+
+  const signInForDelete = async (): Promise<{
+    uid: string;
+    delete: () => Promise<void>;
+  }> => {
+    const rawUsername = input?.username?.trim() ?? '';
+    const rawPassword = input?.password ?? '';
+    if (!rawUsername || !rawPassword) {
+      throw new AuthOperationError(
+        'أدخل المعرف وكلمة السر في النموذج أدناه ثم اضغط «احذف حسابي غير المكتمل وأعد التسجيل».'
+      );
+    }
+    const validated = validateUsernameInput(rawUsername);
+    if (!validated.valid) {
+      throw new AuthOperationError(validated.error ?? 'المعرف غير صالح.');
+    }
+    const hashId = await usernameToHashId(validated.usernameLower);
+    const internalEmail = hashToInternalEmail(hashId);
+    try {
+      if (deps?.signInAuthUser) {
+        return await deps.signInAuthUser(internalEmail, rawPassword);
+      }
+      const cred = await signInWithEmailAndPassword(
+        auth,
+        internalEmail,
+        rawPassword
+      );
+      return cred.user;
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+    }
+  };
+
+  if (!targetUser) {
+    targetUser = await signInForDelete();
+  }
+
+  let existingProfile: UserProfileRecord | null = null;
+  try {
+    existingProfile = deps?.fetchProfile
+      ? await deps.fetchProfile(targetUser.uid)
+      : await fetchUserProfile(targetUser.uid);
+  } catch {
+    existingProfile = null;
+  }
+
+  if (existingProfile) {
+    throw new AuthOperationError(
+      'بيانات هذا الحساب مكتملة بالفعل ولا يُعدّ حساباً غير مكتمل.'
+    );
+  }
+
+  try {
+    await targetUser.delete();
+  } catch (err) {
+    const code =
+      typeof (err as { code?: unknown })?.code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    if (
+      code === 'auth/requires-recent-login' &&
+      input?.username?.trim() &&
+      input?.password
+    ) {
+      const refreshedUser = await signInForDelete();
+      await refreshedUser.delete();
+    } else if (code === 'auth/requires-recent-login') {
+      throw new AuthOperationError(
+        'لأسباب أمنية، أدخل المعرف وكلمة السر ثم أعد الضغط على «احذف حسابي غير المكتمل وأعد التسجيل».'
+      );
+    } else {
+      const mapped = mapFirebaseAuthError(err);
+      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+    }
+  }
+
+  try {
+    await performSignOut();
+  } catch {
+    // User is already deleted; ignore signOut error.
+  }
+  clearCaches();
 }
 
 export async function logoutAccount(): Promise<void> {
@@ -602,7 +1125,13 @@ export function subscribeAuthSession(
     }
 
     if (!user) {
-      callback({ authReady: true, user: null, profile: null });
+      callback({
+        authReady: true,
+        user: null,
+        profile: null,
+        isOrphanAccount: false,
+        profileError: null,
+      });
       return;
     }
 
@@ -611,19 +1140,15 @@ export function subscribeAuthSession(
       ref,
       (snap) => {
         if (!snap.exists()) {
+          // Do NOT fabricate a fake profile when users/{uid} is absent; expose
+          // the orphan state explicitly so the user never appears logged in.
           callback({
             authReady: true,
             user,
-            profile: {
-              uid: user.uid,
-              username: user.displayName || 'مستخدم',
-              usernameLower: (user.displayName || 'user').toLowerCase(),
-              displayName: user.displayName || 'مستخدم',
-              isDeveloper: false,
-              status: 'active',
-              createdAt: null,
-              updatedAt: null,
-            },
+            profile: null,
+            isOrphanAccount: true,
+            profileError:
+              'بيانات هذا الحساب غير مكتملة (ملف المستخدم غير موجود في قاعدة البيانات).',
           });
           return;
         }
@@ -638,22 +1163,18 @@ export function subscribeAuthSession(
                 ? data.displayName
                 : user.displayName || '',
           },
+          isOrphanAccount: false,
+          profileError: null,
         });
       },
       () => {
         callback({
           authReady: true,
           user,
-          profile: {
-            uid: user.uid,
-            username: user.displayName || '',
-            usernameLower: '',
-            displayName: user.displayName || 'مستخدم',
-            isDeveloper: false,
-            status: 'active',
-            createdAt: null,
-            updatedAt: null,
-          },
+          profile: null,
+          isOrphanAccount: true,
+          profileError:
+            'بيانات هذا الحساب غير مكتملة أو تعذّر قراءة ملف الحساب من Firestore.',
         });
       }
     );

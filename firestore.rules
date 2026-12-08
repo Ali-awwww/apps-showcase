@@ -63,23 +63,19 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'isDeveloper', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'isDeveloper', 'status', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
         && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 32
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && (!('isDeveloper' in data) || data.isDeveloper is bool)
         && (!('status' in data) || data.status in ['active', 'suspended'])
+        && (!('avatarType' in data) || data.avatarType in ['icon', 'image'])
+        && (!('avatarIcon' in data) || (data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 40))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 1000 && data.avatarUrl.matches('^https?://.+$')))
+        && (!('roomProfileCompleted' in data) || data.roomProfileCompleted is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
-    }
-
-    function isValidDeveloperClaim(data) {
-      return data.keys().hasAll(['uid', 'username', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
-        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
-        && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
-        && data.createdAt is timestamp;
     }
 
     function isValidDeveloperLog(data) {
@@ -156,11 +152,14 @@ service cloud.firestore {
 
     function isValidJoinRequest(data) {
       return data.keys().hasAll(['name', 'requestedRank', 'roomCode', 'createdAt'])
-        && data.keys().hasOnly(['name', 'requestedRank', 'roomCode', 'uid', 'createdAt'])
+        && data.keys().hasOnly(['name', 'requestedRank', 'roomCode', 'uid', 'avatarType', 'avatarIcon', 'avatarUrl', 'createdAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.requestedRank is string && data.requestedRank.size() >= 1 && data.requestedRank.size() <= 40
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
         && (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128))
+        && (!('avatarType' in data) || data.avatarType in ['icon', 'image'])
+        && (!('avatarIcon' in data) || (data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 40))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 1000 && data.avatarUrl.matches('^https?://.+$')))
         && data.createdAt is timestamp;
     }
 
@@ -180,7 +179,7 @@ service cloud.firestore {
 
     function isValidMember(data) {
       return data.keys().hasAll(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'proofId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'userId', 'proofId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'userId', 'avatarType', 'avatarIcon', 'avatarUrl', 'proofId', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40
         && data.status in ['approved', 'removed']
@@ -188,6 +187,9 @@ service cloud.firestore {
         && data.preAllowed is bool
         && data.isCreator is bool
         && (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128))
+        && (!('avatarType' in data) || data.avatarType in ['icon', 'image'])
+        && (!('avatarIcon' in data) || (data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 40))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 1000 && data.avatarUrl.matches('^https?://.+$')))
         && isValidId(data.proofId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -208,27 +210,40 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'text', 'ts', 'roomCode'])
-        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'text', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'ts', 'roomCode'])
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40
         && isValidId(data.memberId)
         && (!('senderUid' in data) || (data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128))
+        && (!('senderAvatarType' in data) || data.senderAvatarType in ['icon', 'image'])
+        && (!('senderAvatarIcon' in data) || (data.senderAvatarIcon is string && data.senderAvatarIcon.size() >= 1 && data.senderAvatarIcon.size() <= 40))
+        && (!('senderAvatarUrl' in data) || (data.senderAvatarUrl is string && data.senderAvatarUrl.size() >= 1 && data.senderAvatarUrl.size() <= 1000 && data.senderAvatarUrl.matches('^https?://.+$')))
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
         && data.ts is timestamp;
     }
 
-    // Singleton immutable developer claim (first registered account on the platform).
+    function isValidPresence(data) {
+      return data.keys().hasAll(['memberId', 'uid', 'name', 'rank', 'isCreator', 'isOnline', 'roomCode', 'lastSeen'])
+        && data.keys().hasOnly(['memberId', 'uid', 'name', 'rank', 'isCreator', 'isOnline', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomCode', 'lastSeen'])
+        && isValidId(data.memberId)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40
+        && data.isCreator is bool
+        && data.isOnline is bool
+        && (!('avatarType' in data) || data.avatarType in ['icon', 'image'])
+        && (!('avatarIcon' in data) || (data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 40))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 1000 && data.avatarUrl.matches('^https?://.+$')))
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && data.lastSeen is timestamp;
+    }
+
+    // Singleton immutable developer claim (pinned out-of-band in Firebase Console; never client-writable).
     match /platformConfig/{configId} {
       allow get: if configId == 'developer' && isSignedIn();
       allow list: if false;
-      allow create: if configId == 'developer'
-        && isSignedIn()
-        && !exists(/databases/$(database)/documents/platformConfig/developer)
-        && isValidDeveloperClaim(incoming())
-        && incoming().uid == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     // Immutable developer audit logs (readable and appendable strictly by developer).
@@ -243,7 +258,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Authenticated user profiles (never store passwords).
+    // Authenticated user profiles (never store passwords; users can never assign isDeveloper: true).
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isDeveloper());
       allow list: if isDeveloper();
@@ -254,25 +269,19 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (!('status' in incoming()) || incoming().status == 'active')
-        && (
-          !('isDeveloper' in incoming())
-          || incoming().isDeveloper == false
-          || (
-            incoming().isDeveloper == true
-            && existsAfter(/databases/$(database)/documents/platformConfig/developer)
-            && getAfter(/databases/$(database)/documents/platformConfig/developer).data.uid == userId
-          )
-        );
+        && (!('isDeveloper' in incoming()) || incoming().isDeveloper == false);
       allow update: if isValidId(userId)
         && isValidUserProfile(incoming())
         && (
           (
             isOwner(userId)
             && isNotSuspended()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'updatedAt'])
             && incoming().uid == existing().uid
             && incoming().username == existing().username
             && incoming().usernameLower == existing().usernameLower
+            && (!('isDeveloper' in existing()) ? !('isDeveloper' in incoming()) : incoming().isDeveloper == existing().isDeveloper)
+            && (!('status' in existing()) ? !('status' in incoming()) : incoming().status == existing().status)
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
           )
@@ -280,6 +289,7 @@ service cloud.firestore {
             isDeveloper()
             && request.auth.uid != userId
             && (!('isDeveloper' in existing()) || existing().isDeveloper == false)
+            && (!('isDeveloper' in existing()) ? !('isDeveloper' in incoming()) : incoming().isDeveloper == existing().isDeveloper)
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             && 'status' in incoming()
             && incoming().status in ['active', 'suspended']
@@ -500,7 +510,7 @@ service cloud.firestore {
         allow delete: if isValidId(roomId) && isValidId(requestId) && isDeveloper();
       }
 
-      // Persistent room members and ranks: readable strictly by creator, developer, or the member themselves (userId).
+      // Persistent room members and ranks: readable strictly by creator, developer, the member themselves (userId), or by live roomCode for unclaimed/active pre-allowed discovery.
       match /members/{memberId} {
         allow get: if isValidId(roomId)
           && isValidId(memberId)
@@ -511,8 +521,17 @@ service cloud.firestore {
               isSignedIn()
               && isNotSuspended()
               && resource != null
-              && 'userId' in existing()
-              && existing().userId == request.auth.uid
+              && (
+                ('userId' in existing() && existing().userId == request.auth.uid)
+                || (
+                  !('userId' in existing())
+                  && existing().preAllowed == true
+                  && existing().status == 'approved'
+                  && existing().isCreator == false
+                  && exists(/databases/$(database)/documents/rooms/$(roomId))
+                  && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+                )
+              )
             )
           );
         allow list: if isDeveloper()
@@ -520,8 +539,16 @@ service cloud.firestore {
           || (
             isSignedIn()
             && isNotSuspended()
-            && 'userId' in existing()
-            && existing().userId == request.auth.uid
+            && (
+              ('userId' in existing() && existing().userId == request.auth.uid)
+              || (
+                existing().preAllowed == true
+                && existing().status == 'approved'
+                && existing().isCreator == false
+                && exists(/databases/$(database)/documents/rooms/$(roomId))
+                && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              )
+            )
           );
         allow create: if isSignedIn()
           && isNotSuspended()
@@ -556,27 +583,69 @@ service cloud.firestore {
           && isNotSuspended()
           && isValidId(roomId)
           && isValidId(memberId)
-          && (isDeveloper() || isRoomCreator(roomId))
           && isValidMember(incoming())
           && (
-            (existing().isCreator == false
-              && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'status', 'preAllowed', 'roomCode', 'userId', 'proofId', 'updatedAt']))
-            || (existing().isCreator == true
-              && incoming().status == 'approved'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'roomCode', 'proofId', 'updatedAt']))
-          )
-          && incoming().name == existing().name
-          && incoming().createdAt == existing().createdAt
-          && incoming().isCreator == existing().isCreator
-          && (!('userId' in existing()) || incoming().userId == existing().userId)
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
-          && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
-          && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
-          && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
-          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
-          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == memberId;
+            (
+              (isDeveloper() || isRoomCreator(roomId))
+              && (
+                (existing().isCreator == false
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'status', 'preAllowed', 'roomCode', 'userId', 'avatarType', 'avatarIcon', 'avatarUrl', 'proofId', 'updatedAt']))
+                || (existing().isCreator == true
+                  && incoming().status == 'approved'
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'roomCode', 'proofId', 'updatedAt']))
+              )
+              && incoming().name == existing().name
+              && incoming().createdAt == existing().createdAt
+              && incoming().isCreator == existing().isCreator
+              && (!('userId' in existing()) || incoming().userId == existing().userId)
+              && incoming().updatedAt == request.time
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == memberId
+            )
+            || (
+              !('userId' in existing())
+              && existing().status == 'approved'
+              && existing().preAllowed == true
+              && existing().isCreator == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+              && 'userId' in incoming()
+              && incoming().userId == request.auth.uid
+              && incoming().name == existing().name
+              && incoming().rank == existing().rank
+              && incoming().status == existing().status
+              && incoming().preAllowed == existing().preAllowed
+              && incoming().isCreator == existing().isCreator
+              && incoming().roomCode == existing().roomCode
+              && incoming().proofId == existing().proofId
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+            )
+            || (
+              existing().status == 'approved'
+              && 'userId' in existing()
+              && existing().userId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarType', 'avatarIcon', 'avatarUrl', 'updatedAt'])
+              && 'userId' in incoming()
+              && incoming().userId == existing().userId
+              && incoming().rank == existing().rank
+              && incoming().status == existing().status
+              && incoming().preAllowed == existing().preAllowed
+              && incoming().isCreator == existing().isCreator
+              && incoming().roomCode == existing().roomCode
+              && incoming().proofId == existing().proofId
+              && incoming().createdAt == existing().createdAt
+              && incoming().updatedAt == request.time
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+            )
+          );
         allow delete: if isValidId(roomId) && isValidId(memberId) && isDeveloper();
       }
 
@@ -669,6 +738,85 @@ service cloud.firestore {
           && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
         allow delete: if isValidId(roomId) && isValidId(messageId) && isDeveloper();
       }
+
+      // Room presence heartbeats: readable with matching roomCode (or creator/developer), writable only by the approved member.
+      match /presence/{memberId} {
+        allow get: if isValidId(roomId)
+          && isValidId(memberId)
+          && (
+            isDeveloper()
+            || isRoomCreator(roomId)
+            || (isSignedIn()
+                && isNotSuspended()
+                && resource != null
+                && 'roomCode' in existing()
+                && exists(/databases/$(database)/documents/rooms/$(roomId))
+                && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code)
+          );
+        allow list: if isDeveloper()
+          || isRoomCreator(roomId)
+          || (isSignedIn()
+              && isNotSuspended()
+              && isValidId(roomId)
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code);
+        allow create: if isSignedIn()
+          && isNotSuspended()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidPresence(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().memberId == memberId
+          && incoming().lastSeen == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data.status == 'approved'
+          && (!('userId' in get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data)
+              || get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data.userId == request.auth.uid)
+          && incoming().isCreator == get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data.isCreator;
+        allow update: if isSignedIn()
+          && isNotSuspended()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidPresence(incoming())
+          && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rank', 'isOnline', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomCode', 'lastSeen'])
+              && incoming().uid == existing().uid
+              && incoming().uid == request.auth.uid
+              && incoming().memberId == existing().memberId
+              && incoming().isCreator == existing().isCreator
+              && incoming().lastSeen == request.time
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId))
+              && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data.status == 'approved'
+              && (!('userId' in get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data)
+                  || get(/databases/$(database)/documents/rooms/$(roomId)/members/$(memberId)).data.userId == request.auth.uid)
+            )
+            || (
+              (isDeveloper() || isRoomCreator(roomId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+              && incoming().uid == existing().uid
+              && incoming().memberId == existing().memberId
+              && incoming().name == existing().name
+              && incoming().rank == existing().rank
+              && incoming().isCreator == existing().isCreator
+              && incoming().isOnline == existing().isOnline
+              && incoming().lastSeen == existing().lastSeen
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+            )
+          );
+        allow delete: if isValidId(roomId)
+          && isValidId(memberId)
+          && (
+            isDeveloper()
+            || isRoomCreator(roomId)
+            || (isSignedIn() && isNotSuspended() && resource != null && 'uid' in existing() && existing().uid == request.auth.uid)
+          );
+      }
     }
 
     // Public room search directory (Split Collection): open without login, never contains code or creatorToken.
@@ -687,10 +835,10 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks == incoming().ranks
         && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdAt == incoming().createdAt
         && (
-          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data))
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data))
           || ('description' in incoming()
-              && 'description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
-              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.description == incoming().description)
+              && 'description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.description == incoming().description)
         );
       allow update: if isSignedIn()
         && isNotSuspended()
@@ -705,13 +853,13 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.name == incoming().name
         && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks == incoming().ranks
         && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdAt == incoming().createdAt
-        && 'updatedAt' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
-        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.updatedAt == incoming().updatedAt
+        && 'updatedAt' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.updatedAt == incoming().updatedAt
         && (
-          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data))
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data))
           || ('description' in incoming()
-              && 'description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
-              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.description == incoming().description)
+              && 'description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.description == incoming().description)
         );
       allow delete: if isValidId(roomId) && isDeveloper();
     }

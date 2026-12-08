@@ -42,24 +42,29 @@
 
 ## التثبيت والتشغيل محلياً
 
+تعتمد المنصة **Bun** أداةً رسمية موحّدة لإدارة الحزم وتشغيل الاختبارات والبناء (مع `bun.lock` بوصفه ملف القفل الوحيد المعتمد، ومن دون `package-lock.json`، لذا فإن `bun install --frozen-lockfile` هو مسار التثبيت الرسمي المعتمد بينما يتوقف `npm ci` لعدم وجود `package-lock.json`).
+
 ```bash
 git clone https://github.com/Ali-awwww/apps-showcase.git
 cd apps-showcase
-npm install
+bun install --frozen-lockfile
 ```
 
 1. انسخ ملف `.env.example` إلى `.env`، واملأ المتغيرات المطلوبة، ومنها `GEMINI_API_KEY`.
 2. شغّل خادم التطوير:
 
 ```bash
-npm run dev
+bun run dev
 ```
 
-ولبناء نسخة الإنتاج وتشغيلها:
+ولتشغيل الاختبارات والفحص وبناء نسخة الإنتاج وتشغيلها:
 
 ```bash
-npm run build
-npm start
+bun test
+bun run lint
+bun run lint:rules
+bun run build
+bun run start
 ```
 
 ## الروابط

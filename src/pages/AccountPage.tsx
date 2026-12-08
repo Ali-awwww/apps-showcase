@@ -5,13 +5,15 @@ import {
   PlusCircle,
   Shield,
   Terminal,
-  User,
   UserCheck,
 } from 'lucide-react';
 import { useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { MemberAvatar } from '../components/MemberAvatar';
+import { RoomIdentityForm } from '../components/RoomIdentityForm';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isAuthenticatedSession,
   isDeveloperSession,
   isSuspendedSession,
   logoutAccount,
@@ -77,6 +79,7 @@ export function AccountPage({
     );
   }
 
+  const isAuthed = isAuthenticatedSession(authSession);
   const isDeveloper = isDeveloperSession(authSession);
   const isSuspended = isSuspendedSession(authSession);
 
@@ -93,8 +96,9 @@ export function AccountPage({
         </button>
       </div>
 
-      {!authSession.user ? (
+      {!isAuthed || !authSession.user ? (
         <AuthGatePanel
+          authSession={authSession}
           title="حسابك في المنصة"
           subtitle="سجّل دخولك أو أنشئ حساباً جديداً بمعرف فريد وكلمة سر لتتمكن من إنشاء الغرف والانضمام إليها وحفظ غرفك معك أينما دخلت."
         />
@@ -110,9 +114,13 @@ export function AccountPage({
 
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
               <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-[#081530] border border-sky-400/35 flex items-center justify-center shrink-0">
-                  <User className="w-6 h-6 text-[#00b4ff]" aria-hidden="true" />
-                </div>
+                <MemberAvatar
+                  name={authSession.profile?.displayName || 'حسابي'}
+                  avatarType={authSession.profile?.avatarType}
+                  avatarIcon={authSession.profile?.avatarIcon}
+                  avatarUrl={authSession.profile?.avatarUrl}
+                  size="lg"
+                />
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
@@ -178,6 +186,31 @@ export function AccountPage({
                 </button>
               )}
             </div>
+          </section>
+
+          <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-4">
+            <div className="space-y-1 pb-3 border-b border-sky-400/15">
+              <h2 className="font-display text-xl font-bold text-white">
+                تعديل الاسم والصورة في الغرف
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300">
+                الاسم والصورة أو الأيقونة هنا يظهران بجانب رسائلك وفي قائمة الأعضاء داخل الغرف.
+              </p>
+            </div>
+            <RoomIdentityForm
+              key={authSession.user.uid}
+              uid={authSession.user.uid}
+              mode="account"
+              initialDisplayName={
+                authSession.profile?.displayName ||
+                authSession.user.displayName ||
+                ''
+              }
+              initialAvatarType={authSession.profile?.avatarType}
+              initialAvatarIcon={authSession.profile?.avatarIcon}
+              initialAvatarUrl={authSession.profile?.avatarUrl}
+              onSaved={() => {}}
+            />
           </section>
 
           <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-4">

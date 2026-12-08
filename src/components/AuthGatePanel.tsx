@@ -1,13 +1,25 @@
-import { KeyRound, LogIn, ShieldCheck, User, UserPlus } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  KeyRound,
+  LogIn,
+  ShieldCheck,
+  Trash2,
+  User,
+  UserPlus,
+} from 'lucide-react';
 import { FormEvent, useState } from 'react';
 import {
   AuthOperationError,
+  deleteIncompleteAccount,
   DISPLAY_NAME_CONSTRAINTS,
+  isOrphanSession,
   loginWithUsername,
   PASSWORD_CONSTRAINTS,
   registerAccount,
   USERNAME_CONSTRAINTS,
   validateUsernameInput,
+  type AuthSessionState,
   type UserProfileRecord,
 } from '../services/auth';
 
@@ -15,6 +27,7 @@ interface AuthGatePanelProps {
   title?: string;
   subtitle?: string;
   initialMode?: 'login' | 'register';
+  authSession?: AuthSessionState;
   onSuccess?: (profile: UserProfileRecord) => void;
 }
 
@@ -22,6 +35,7 @@ export function AuthGatePanel({
   title = 'تسجيل الدخول أو إنشاء حساب',
   subtitle = 'أدخل المعرف وكلمة السر للوصول إلى غرفك وبياناتك المحفوظة.',
   initialMode = 'login',
+  authSession,
   onSuccess,
 }: AuthGatePanelProps) {
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
@@ -29,22 +43,67 @@ export function AuthGatePanel({
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [isDeletingIncomplete, setIsDeletingIncomplete] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [providerDisabled, setProviderDisabled] = useState(false);
+  const [incompleteAccount, setIncompleteAccount] = useState(false);
+
+  const activeOrphanSession = isOrphanSession(authSession);
+  const showIncompleteAccountAlert = incompleteAccount || activeOrphanSession;
+  const incompleteAccountMessage =
+    (incompleteAccount && errorMsg) ||
+    authSession?.profileError ||
+    'بيانات هذا الحساب غير مكتملة؛ يوجد حساب مصادقة دون ملف شخصي أو حجز معرف في قاعدة البيانات.';
 
   const switchMode = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setErrorMsg(null);
+    setNoticeMsg(null);
     setProviderDisabled(false);
+    setIncompleteAccount(false);
+  };
+
+  const handleDeleteIncompleteAccount = async () => {
+    if (isBusy || isDeletingIncomplete) return;
+    setIsDeletingIncomplete(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+
+    try {
+      await deleteIncompleteAccount({
+        username: username.trim() || undefined,
+        password: password || undefined,
+      });
+      setIncompleteAccount(false);
+      setProviderDisabled(false);
+      setMode('register');
+      setNoticeMsg(
+        'تم حذف الحساب غير المكتمل بنجاح. أدخل المعرف واسم العرض وكلمة السر ثم اضغط «إنشاء الحساب» لإعادة التسجيل.'
+      );
+    } catch (err) {
+      if (err instanceof AuthOperationError) {
+        setErrorMsg(err.message);
+        setProviderDisabled(err.isProviderDisabled);
+        setIncompleteAccount(err.isIncompleteAccount);
+      } else if (err instanceof Error && err.message) {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg('تعذر حذف الحساب غير المكتمل حالياً. يرجى المحاولة مرة أخرى.');
+      }
+    } finally {
+      setIsDeletingIncomplete(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (isBusy || isDeletingIncomplete) return;
 
     const validated = validateUsernameInput(username);
     if (!validated.valid) {
       setErrorMsg(validated.error ?? 'المعرف غير صالح.');
+      setIncompleteAccount(false);
       return;
     }
 
@@ -57,6 +116,7 @@ export function AuthGatePanel({
         setErrorMsg(
           `اسم العرض يجب أن يكون بين ${DISPLAY_NAME_CONSTRAINTS.minLength} و${DISPLAY_NAME_CONSTRAINTS.maxLength} حرفاً.`
         );
+        setIncompleteAccount(false);
         return;
       }
       if (
@@ -66,16 +126,20 @@ export function AuthGatePanel({
         setErrorMsg(
           `كلمة السر يجب أن تكون ${PASSWORD_CONSTRAINTS.minLength} أحرف على الأقل.`
         );
+        setIncompleteAccount(false);
         return;
       }
     } else if (!password) {
       setErrorMsg('يرجى إدخال كلمة السر.');
+      setIncompleteAccount(false);
       return;
     }
 
     setIsBusy(true);
     setErrorMsg(null);
+    setNoticeMsg(null);
     setProviderDisabled(false);
+    setIncompleteAccount(false);
 
     try {
       const profile =
@@ -94,8 +158,15 @@ export function AuthGatePanel({
       if (err instanceof AuthOperationError) {
         setErrorMsg(err.message);
         setProviderDisabled(err.isProviderDisabled);
+        setIncompleteAccount(
+          err.isIncompleteAccount ||
+            err.message.includes('بيانات هذا الحساب غير مكتملة')
+        );
       } else if (err instanceof Error && err.message) {
         setErrorMsg(err.message);
+        setIncompleteAccount(
+          err.message.includes('بيانات هذا الحساب غير مكتملة')
+        );
       } else {
         setErrorMsg('تعذر إتمام العملية حالياً. يرجى المحاولة مرة أخرى.');
       }
@@ -123,6 +194,58 @@ export function AuthGatePanel({
           {subtitle}
         </p>
       </div>
+
+      {showIncompleteAccountAlert && (
+        <div
+          role="alert"
+          data-incomplete-account-alert="true"
+          className="rounded-2xl p-4 sm:p-5 bg-gradient-to-br from-amber-950/75 via-rose-950/55 to-[#071127] border-2 border-amber-400/80 text-amber-50 space-y-3 shadow-[0_0_24px_rgba(245,158,11,0.18)]"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="w-5 h-5 text-amber-300 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="space-y-1.5 flex-1">
+              <p className="font-display text-sm sm:text-base font-extrabold text-amber-200">
+                بيانات هذا الحساب غير مكتملة
+              </p>
+              <p className="text-xs sm:text-sm text-amber-100/95 leading-relaxed">
+                {incompleteAccountMessage}
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-1 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleDeleteIncompleteAccount()}
+              disabled={isDeletingIncomplete || isBusy}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-rose-300/70 bg-rose-900/70 hover:bg-rose-800 text-white font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {isDeletingIncomplete
+                  ? 'جاري حذف الحساب غير المكتمل...'
+                  : 'احذف حسابي غير المكتمل وأعد التسجيل'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {noticeMsg && (
+        <div
+          role="status"
+          className="rounded-xl p-3.5 bg-emerald-950/50 border border-emerald-400/45 text-emerald-100 text-sm flex items-start gap-2.5"
+        >
+          <CheckCircle2
+            className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <p>{noticeMsg}</p>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#050d20] border border-sky-400/20 max-w-md">
         <button
@@ -245,7 +368,7 @@ export function AuthGatePanel({
           </div>
         </div>
 
-        {errorMsg && (
+        {errorMsg && !showIncompleteAccountAlert && (
           <div
             role="alert"
             className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm space-y-1.5"
@@ -262,7 +385,7 @@ export function AuthGatePanel({
 
         <button
           type="submit"
-          disabled={isBusy}
+          disabled={isBusy || isDeletingIncomplete}
           className="cyber-btn-primary w-full min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 disabled:opacity-60"
         >
           {mode === 'register' ? (

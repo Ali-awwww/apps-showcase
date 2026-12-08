@@ -495,7 +495,12 @@ export default function App() {
 
   useEffect(() => {
     const uid = authSession.user?.uid;
-    if (!uid || isSuspendedSession(authSession)) {
+    if (
+      !uid ||
+      !authSession.profile ||
+      authSession.isOrphanAccount ||
+      isSuspendedSession(authSession)
+    ) {
       setUserRooms([]);
       setCreatedRoom(null);
       setCreatorAccessRoomId(null);
@@ -864,6 +869,7 @@ export default function App() {
           isAnyLoading={statusSummary.isReleasesLoading}
           hasAnyError={statusSummary.hasReleaseError}
           errorBannerMessage={statusSummary.releaseErrorMessage}
+          authSession={authSession}
           onRetry={loadAllData}
           onOpenDetails={openDetails}
           onBackHome={() => navigate('/')}
@@ -911,6 +917,7 @@ export default function App() {
           repo={matchedApp ? matchedApp.repo : decodedRepo}
           releases={releases}
           readmes={readmes}
+          authSession={authSession}
           onBackHome={() => navigate('/')}
           onRetry={loadAllData}
         />

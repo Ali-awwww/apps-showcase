@@ -378,3 +378,141 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
     expect(createSource).toContain('normalizeRoomCode');
   });
 });
+
+describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
+  function permissionDeniedError(): Error & { code: string } {
+    const err = new Error('Missing or insufficient permissions.') as Error & {
+      code: string;
+    };
+    err.code = 'permission-denied';
+    return err;
+  }
+
+  test('visitor with correct room code enters via code-gated messages list even when rooms/{id} and members reads are denied or empty', async () => {
+    let checkedMessagesRoom = '';
+    let checkedMessagesCode = '';
+
+    // Case 1: Both rooms/{id} and members queries fail with permission-denied
+    const membersDeniedCase = await verifyRoomCodeAndFetchMembers(
+      'room-99',
+      ' ٩٩ ',
+      {
+        readRoomDoc: async () => {
+          throw permissionDeniedError();
+        },
+        queryMembersByCode: async () => {
+          throw permissionDeniedError();
+        },
+        verifyMessagesByCode: async (roomId, code) => {
+          checkedMessagesRoom = roomId;
+          checkedMessagesCode = code;
+        },
+      }
+    );
+
+    expect(membersDeniedCase).toEqual([]);
+    expect(checkedMessagesRoom).toBe('room-99');
+    expect(checkedMessagesCode).toBe('99');
+
+    // Case 2: Visitor is not pre-allowed (scoped members query returns []), so messages gate validates code
+    let verifiedEmptyMembersCase = false;
+    const membersEmptyCase = await verifyRoomCodeAndFetchMembers(
+      'room-99',
+      'LIVE99',
+      {
+        readRoomDoc: async () => {
+          throw permissionDeniedError();
+        },
+        queryMembersByCode: async () => [],
+        verifyMessagesByCode: async (_roomId, code) => {
+          if (code !== 'LIVE99') throw permissionDeniedError();
+          verifiedEmptyMembersCase = true;
+        },
+      }
+    );
+
+    expect(verifiedEmptyMembersCase).toBe(true);
+    expect(membersEmptyCase).toEqual([]);
+  });
+
+  test('visitor with wrong room code is rejected when rooms/{id}, members, and messages list reject permission', async () => {
+    let messagesGateCalled = false;
+
+    await expect(
+      verifyRoomCodeAndFetchMembers('room-99', 'WRONG', {
+        readRoomDoc: async () => {
+          throw permissionDeniedError();
+        },
+        queryMembersByCode: async () => {
+          throw permissionDeniedError();
+        },
+        verifyMessagesByCode: async () => {
+          messagesGateCalled = true;
+          throw permissionDeniedError();
+        },
+      })
+    ).rejects.toThrow('الرمز غير صحيح');
+    expect(messagesGateCalled).toBe(true);
+
+    // Even if scoped members query returned [] instead of throwing, wrong code fails on messages gate
+    await expect(
+      verifyRoomCodeAndFetchMembers('room-99', 'WRONG', {
+        readRoomDoc: async () => {
+          throw permissionDeniedError();
+        },
+        queryMembersByCode: async () => [],
+        verifyMessagesByCode: async () => {
+          throw permissionDeniedError();
+        },
+      })
+    ).rejects.toThrow('الرمز غير صحيح');
+  });
+
+  test('creator flow remains unchanged: reads rooms/{id} and members directly without invoking visitor messages gate', async () => {
+    let messagesGateCalled = false;
+
+    const creatorMembers = await verifyRoomCodeAndFetchMembers(
+      'room-99',
+      'LIVE99',
+      {
+        readRoomDoc: async () => ({ code: 'LIVE99' }),
+        queryMembersByCode: async () => [
+          makeMember({
+            id: 'mem-creator',
+            name: 'علي',
+            rank: 'قائد',
+            isCreator: true,
+            roomCode: 'LIVE99',
+          }),
+        ],
+        verifyMessagesByCode: async () => {
+          messagesGateCalled = true;
+        },
+      }
+    );
+
+    expect(messagesGateCalled).toBe(false);
+    expect(creatorMembers).toHaveLength(1);
+    expect(creatorMembers[0].isCreator).toBe(true);
+
+    await expect(
+      verifyRoomCodeAndFetchMembers('room-99', 'WRONG', {
+        readRoomDoc: async () => ({ code: 'LIVE99' }),
+        queryMembersByCode: async () => [
+          makeMember({
+            id: 'mem-creator',
+            name: 'علي',
+            rank: 'قائد',
+            isCreator: true,
+            roomCode: 'LIVE99',
+          }),
+        ],
+        verifyMessagesByCode: async () => {
+          messagesGateCalled = true;
+        },
+      })
+    ).rejects.toThrow('الرمز غير صحيح');
+    expect(messagesGateCalled).toBe(false);
+  });
+});
+

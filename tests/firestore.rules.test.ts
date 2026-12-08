@@ -43,6 +43,7 @@ describe('Firestore security rules & blueprint invariants', () => {
       '/rooms/{roomId}/members/{memberId}',
       '/rooms/{roomId}/memberHistory/{historyId}',
       '/rooms/{roomId}/messages/{messageId}',
+      '/rooms/{roomId}/presence/{memberId}',
     ]);
     expect(rulesText).toContain('match /platformConfig/{configId}');
     expect(rulesText).toContain('match /developerLogs/{logId}');
@@ -56,6 +57,7 @@ describe('Firestore security rules & blueprint invariants', () => {
     expect(rulesText).toContain('match /members/{memberId}');
     expect(rulesText).toContain('match /memberHistory/{historyId}');
     expect(rulesText).toContain('match /messages/{messageId}');
+    expect(rulesText).toContain('match /presence/{memberId}');
   });
 
   test('enforces Firebase Auth gating, suspension checks, first-user developer lock, and never stores passwords', () => {
@@ -70,7 +72,7 @@ describe('Firestore security rules & blueprint invariants', () => {
       /match \/users\/\{userId\}[\s\S]*allow list:\s*if isDeveloper\(\)/
     );
     expect(rulesText).toMatch(
-      /match \/platformConfig\/\{configId\}[\s\S]*!exists\(\/databases\/\$\(database\)\/documents\/platformConfig\/developer\)[\s\S]*allow update, delete:\s*if false;/
+      /match \/platformConfig\/\{configId\}[\s\S]*allow create, update, delete:\s*if false;/
     );
     expect(rulesText).toMatch(
       /match \/usernames\/\{usernameHash\}[\s\S]*!exists\(\/databases\/\$\(database\)\/documents\/usernames\/\$\(usernameHash\)\)/
@@ -742,5 +744,542 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       )
     ).toBe(false);
   });
+
+  test('enforces room presence rules and profile/member avatar update restrictions (Prompt 13)', () => {
+    const db = buildSeedDatabase('LIVE99');
+
+    // Approved member can create & update their own presence heartbeat with valid roomCode
+    const validPresence = {
+      memberId: 'mem_member2',
+      uid: MEMBER_UID,
+      name: 'خالد',
+      rank: 'عضو',
+      isCreator: false,
+      isOnline: true,
+      avatarType: 'icon',
+      avatarIcon: 'rocket',
+      roomCode: 'LIVE99',
+      lastSeen: TS_NOW,
+    };
+
+    expect(
+      evaluator.canCreate(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        validPresence,
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // Wrong roomCode or impersonating another uid/member is rejected
+    expect(
+      evaluator.canCreate(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { ...validPresence, roomCode: 'WRONG' },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canCreate(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { ...validPresence, uid: OTHER_USER_UID },
+        { uid: OTHER_USER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // Save presence doc and verify updates + reading
+    db.set(`rooms/${ROOM_ID}/presence/mem_member2`, validPresence);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { ...validPresence, isOnline: false, lastSeen: TS_NOW },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/presence`,
+        { roomCode: 'LIVE99' },
+        { uid: OTHER_USER_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/presence`,
+        { roomCode: 'OLD_CODE' },
+        { uid: OTHER_USER_UID },
+        NOW
+      )
+    ).toBe(false);
+
+    // User can update their own displayName, avatarType/Icon/Url, roomProfileCompleted, but NEVER isDeveloper or status
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        {
+          uid: MEMBER_UID,
+          username: 'member2',
+          usernameLower: 'member2',
+          displayName: 'خالد المطور',
+          isDeveloper: false,
+          status: 'active',
+          avatarType: 'icon',
+          avatarIcon: 'sparkles',
+          roomProfileCompleted: true,
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        {
+          uid: MEMBER_UID,
+          username: 'member2',
+          usernameLower: 'member2',
+          displayName: 'خالد',
+          isDeveloper: true,
+          status: 'active',
+          roomProfileCompleted: true,
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // Member can update their own name/avatar on members/{memberId}, but cannot change rank or status
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_member2`,
+        {
+          name: 'خالد الجديد',
+          rank: 'عضو',
+          status: 'approved',
+          roomCode: 'LIVE99',
+          preAllowed: false,
+          isCreator: false,
+          userId: MEMBER_UID,
+          avatarType: 'image',
+          avatarIcon: 'shield',
+          avatarUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/avatar.png',
+          proofId: 'approve_proof_1',
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_member2`,
+        {
+          name: 'خالد الجديد',
+          rank: 'قائد',
+          status: 'approved',
+          roomCode: 'LIVE99',
+          preAllowed: false,
+          isCreator: false,
+          userId: MEMBER_UID,
+          avatarType: 'icon',
+          avatarIcon: 'shield',
+          proofId: 'approve_proof_1',
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+  });
+
+  test('blocks client developer self-claim on create/update and preserves pinned developer privileges (Prompt 15)', () => {
+    // 1. Even on a completely empty database, no client can create platformConfig/developer
+    const emptyDb = new Map<string, Record<string, unknown>>();
+    const hijackedClaim = {
+      uid: OTHER_USER_UID,
+      username: 'attacker',
+      createdAt: TS_NOW,
+    };
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        'platformConfig/developer',
+        hijackedClaim,
+        { uid: OTHER_USER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 2. First/second public registrant cannot set isDeveloper: true on users/{uid} create
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `users/${OTHER_USER_UID}`,
+        {
+          uid: OTHER_USER_UID,
+          username: 'attacker',
+          usernameLower: 'attacker',
+          displayName: 'مهاجم',
+          isDeveloper: true,
+          status: 'active',
+          createdAt: TS_NOW,
+          updatedAt: TS_NOW,
+        },
+        { uid: OTHER_USER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // Registering with isDeveloper: false succeeds normally
+    expect(
+      evaluator.canCreate(
+        emptyDb,
+        `users/${OTHER_USER_UID}`,
+        {
+          uid: OTHER_USER_UID,
+          username: 'normal_user',
+          usernameLower: 'normal_user',
+          displayName: 'مستخدم عادي',
+          isDeveloper: false,
+          status: 'active',
+          createdAt: TS_NOW,
+          updatedAt: TS_NOW,
+        },
+        { uid: OTHER_USER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 3. On seeded DB with pinned developer, a second user cannot claim platformConfig/developer or escalate isDeveloper
+    const db = buildSeedDatabase('LIVE99');
+    expect(
+      evaluator.canCreate(
+        db,
+        'platformConfig/developer',
+        { uid: VISITOR_UID, username: 'visitor3', createdAt: TS_NOW },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        'platformConfig/developer',
+        { uid: VISITOR_UID, username: 'visitor3', createdAt: TS_NOW },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${VISITOR_UID}`,
+        {
+          uid: VISITOR_UID,
+          username: 'visitor3',
+          usernameLower: 'visitor3',
+          displayName: 'زائر',
+          isDeveloper: true,
+          status: 'active',
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 4. Pinned developer retains full developer privileges (listing users, updating own profile, creating developerLogs)
+    expect(
+      evaluator.canList(db, 'users', {}, { uid: DEVELOPER_UID }, NOW)
+    ).toBe(true);
+    expect(
+      evaluator.canList(db, 'users', {}, { uid: VISITOR_UID }, NOW)
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${DEVELOPER_UID}`,
+        {
+          uid: DEVELOPER_UID,
+          username: 'ali_dev',
+          usernameLower: 'ali_dev',
+          displayName: 'علي أبو معاذ',
+          isDeveloper: true,
+          status: 'active',
+          avatarType: 'icon',
+          avatarIcon: 'shield',
+          roomProfileCompleted: true,
+          createdAt: TS_OLD,
+          updatedAt: TS_NOW,
+        },
+        { uid: DEVELOPER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canCreate(
+        db,
+        'developerLogs/log_1',
+        {
+          developerUid: DEVELOPER_UID,
+          developerUsername: 'ali_dev',
+          action: 'suspend_user',
+          targetType: 'user',
+          targetId: VISITOR_UID,
+          targetLabel: 'visitor3',
+          ts: TS_NOW,
+        },
+        { uid: DEVELOPER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canCreate(
+        db,
+        'developerLogs/log_2',
+        {
+          developerUid: VISITOR_UID,
+          developerUsername: 'visitor3',
+          action: 'suspend_user',
+          targetType: 'user',
+          targetId: OTHER_USER_UID,
+          targetLabel: 'other4',
+          ts: TS_NOW,
+        },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+  });
+
+  test('allows pre-allowed member discovery and strict userId + updatedAt self-claim while blocking hijack or tampering (Prompt 16)', () => {
+    const db = buildSeedDatabase('LIVE99');
+
+    // Add one already-claimed pre-allowed member and one unclaimed pre-allowed member (no userId yet)
+    db.set(`rooms/${ROOM_ID}/members/mem_pre_claimed`, {
+      name: 'أحمد',
+      rank: 'مشرف',
+      status: 'approved',
+      roomCode: 'LIVE99',
+      preAllowed: true,
+      isCreator: false,
+      userId: MEMBER_UID,
+      proofId: 'init_proof',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    const preUnclaimed = {
+      name: 'سلمان',
+      rank: 'مشرف',
+      status: 'approved',
+      roomCode: 'LIVE99',
+      preAllowed: true,
+      isCreator: false,
+      proofId: 'init_proof',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    };
+    db.set(`rooms/${ROOM_ID}/members/mem_pre_unclaimed`, preUnclaimed);
+
+    // 1. Visitor with live roomCode can list pre-allowed approved non-creator members even when another pre-allowed doc is already claimed,
+    //    and can get the unclaimed pre-allowed doc. Wrong roomCode or suspended user is denied.
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/members`,
+        {
+          roomCode: 'LIVE99',
+          preAllowed: true,
+          status: 'approved',
+          isCreator: false,
+        },
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/members`,
+        {
+          roomCode: 'WRONG',
+          preAllowed: true,
+          status: 'approved',
+          isCreator: false,
+        },
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/members`,
+        {
+          roomCode: 'LIVE99',
+          preAllowed: true,
+          status: 'approved',
+          isCreator: false,
+        },
+        { uid: SUSPENDED_UID },
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(true);
+
+    // 2. Claiming cannot modify name/rank/status or spoof another uid, and cannot happen with wrong roomCode
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { ...preUnclaimed, userId: VISITOR_UID, rank: 'قائد', updatedAt: TS_NOW },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { ...preUnclaimed, userId: VISITOR_UID, name: 'اسم مزيّف', updatedAt: TS_NOW },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { ...preUnclaimed, userId: OTHER_USER_UID, updatedAt: TS_NOW },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 3. Updating strictly userId = auth.uid and updatedAt = request.time SUCCEEDS
+    const claimedDoc = {
+      ...preUnclaimed,
+      userId: VISITOR_UID,
+      updatedAt: TS_NOW,
+    };
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        claimedDoc,
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+
+    // 4. Once claimed, another user CANNOT read (get) or steal/re-claim the member record
+    db.set(`rooms/${ROOM_ID}/members/mem_pre_unclaimed`, claimedDoc);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { uid: OTHER_USER_UID },
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        { ...claimedDoc, userId: OTHER_USER_UID, updatedAt: TS_NOW },
+        { uid: OTHER_USER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+
+    // 5. Claimed owner CAN now send messages and update their own avatar/name
+    expect(
+      evaluator.canCreate(
+        db,
+        `rooms/${ROOM_ID}/messages/msg_pre_1`,
+        {
+          senderName: 'سلمان',
+          senderRank: 'مشرف',
+          memberId: 'mem_pre_unclaimed',
+          senderUid: VISITOR_UID,
+          text: 'دخلت فوراً بدون طلب',
+          roomCode: 'LIVE99',
+          ts: TS_NOW,
+        },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        {
+          ...claimedDoc,
+          avatarType: 'icon',
+          avatarIcon: 'rocket',
+          updatedAt: TS_NOW,
+        },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+  });
 });
+
 

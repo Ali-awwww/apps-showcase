@@ -21,6 +21,7 @@ import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } fr
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { sortScreenshots } from '../lib/screenshots';
 import { formatFileSize, isLargeApkDownload } from '../services/github';
+import { isDeveloperSession, type AuthSessionState } from '../services/auth';
 import {
   fetchPreviousReleases,
   formatReleaseCount,
@@ -33,6 +34,7 @@ interface AppDetailPageProps {
   repo: string;
   releases: ReleasesMap;
   readmes: ReadmesMap;
+  authSession?: AuthSessionState;
   onBackHome: () => void;
   onRetry: () => void;
 }
@@ -41,9 +43,11 @@ export function AppDetailPage({
   repo,
   releases,
   readmes,
+  authSession,
   onBackHome,
   onRetry,
 }: AppDetailPageProps) {
+  const isDeveloper = isDeveloperSession(authSession);
   // Previous releases (cycle 7, backlog 258): fetched lazily, only when
   // the visitor opens the collapsed section — never on page load, so the
   // detail page costs no extra request for visitors who never look.
@@ -159,7 +163,10 @@ export function AppDetailPage({
     ? buildOpenAppIntentUrl(
         app.androidScheme as string,
         app.androidPackage as string,
-        release?.apkUrl ?? `${githubRepoUrl}/releases`,
+        release?.apkUrl ??
+          (isDeveloper
+            ? `${githubRepoUrl}/releases`
+            : buildAppShareUrl(getAppRouteSlug(app.repo))),
       )
     : null;
 
@@ -360,7 +367,7 @@ export function AppDetailPage({
                 )}
                 {hasRelease && (
                   <>
-                    {release.htmlUrl ? (
+                    {isDeveloper && release.htmlUrl ? (
                       <a
                         href={release.htmlUrl}
                         target="_blank"
@@ -451,29 +458,31 @@ export function AppDetailPage({
               smaller (px-3/px-4 instead of px-4/px-5, −16px total) so
               they still fit at viewport 566 with a 16px margin instead
               of 0.4px. */}
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {hasReadme && (
+          {isDeveloper && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {hasReadme && (
+                <a
+                  href={readme.htmlUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[48px] px-3 sm:px-4 py-3 rounded-xl bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>عرض README كاملاً على GitHub</span>
+                </a>
+              )}
+
               <a
-                href={readme.htmlUrl}
+                href={githubRepoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[48px] px-3 sm:px-4 py-3 rounded-xl bg-[#071530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[48px] px-4 sm:px-5 py-3 rounded-xl bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
-                <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>عرض README كاملاً على GitHub</span>
+                <span>عرض المستودع على GitHub</span>
+                <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
               </a>
-            )}
-
-            <a
-              href={githubRepoUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[48px] px-4 sm:px-5 py-3 rounded-xl bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-            >
-              <span>عرض المستودع على GitHub</span>
-              <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-            </a>
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Share: full-width ghost row (cycle 7, see the header comment).
@@ -541,16 +550,20 @@ export function AppDetailPage({
           >
             خلاصة إصدارات هذا التطبيق (JSON)
           </a>
-          {' — '}
-          <a
-            href={`${githubRepoUrl}/releases.atom`}
-            target="_blank"
-            rel="noopener noreferrer"
-            type="application/atom+xml"
-            className="text-sky-300 hover:text-white hover:underline font-semibold"
-          >
-            خلاصة Atom
-          </a>
+          {isDeveloper && (
+            <>
+              {' — '}
+              <a
+                href={`${githubRepoUrl}/releases.atom`}
+                target="_blank"
+                rel="noopener noreferrer"
+                type="application/atom+xml"
+                className="text-sky-300 hover:text-white hover:underline font-semibold"
+              >
+                خلاصة Atom
+              </a>
+            </>
+          )}
         </p>
 
         {/* Cycle 32, 550 (RESEARCH-25 §4.1): one «تابع التحديثات»
@@ -562,18 +575,20 @@ export function AppDetailPage({
             inside a flex row), so it wraps freely at 360px —
             text-wrap-guard: no truncation, no break-word on the
             Arabic text. */}
-        <p className="text-xs text-slate-400 leading-relaxed">
-          تابع التحديثات: الصق رابط Atom في{' '}
-          <a
-            href="https://obtainium.imranr.dev"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sky-300 hover:text-white hover:underline font-semibold"
-          >
-            Obtainium (obtainium.imranr.dev)
-          </a>{' '}
-          ليُعلمك عند كل إصدار جديد.
-        </p>
+        {isDeveloper && (
+          <p className="text-xs text-slate-400 leading-relaxed">
+            تابع التحديثات: الصق رابط Atom في{' '}
+            <a
+              href="https://obtainium.imranr.dev"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sky-300 hover:text-white hover:underline font-semibold"
+            >
+              Obtainium (obtainium.imranr.dev)
+            </a>{' '}
+            ليُعلمك عند كل إصدار جديد.
+          </p>
+        )}
 
         {hasAnyError && (
           <div
@@ -869,7 +884,7 @@ export function AppDetailPage({
             <h2 className="font-display text-lg sm:text-xl font-bold text-white">
               ملاحظات الإصدار الأخير
             </h2>
-            {hasRelease && release.htmlUrl ? (
+            {hasRelease && isDeveloper && release.htmlUrl ? (
               <a
                 href={release.htmlUrl}
                 target="_blank"
@@ -1157,7 +1172,7 @@ export function AppDetailPage({
                                     <span>تحميل APK</span>
                                   </a>
                                 )}
-                                {prev.htmlUrl && (
+                                {isDeveloper && prev.htmlUrl && (
                                   <a
                                     href={prev.htmlUrl}
                                     target="_blank"
@@ -1250,17 +1265,19 @@ export function AppDetailPage({
                             </button>
                           </p>
                         )}
-                        <p className="text-xs text-slate-400 leading-relaxed">
-                          قد توجد إصدارات أقدم من المعروضة —{' '}
-                          <a
-                            href={`${githubRepoUrl}/releases`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-sky-300 hover:text-white hover:underline font-semibold"
-                          >
-                            عرض كل الإصدارات على GitHub
-                          </a>
-                        </p>
+                        {isDeveloper && (
+                          <p className="text-xs text-slate-400 leading-relaxed">
+                            قد توجد إصدارات أقدم من المعروضة —{' '}
+                            <a
+                              href={`${githubRepoUrl}/releases`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-sky-300 hover:text-white hover:underline font-semibold"
+                            >
+                              عرض كل الإصدارات على GitHub
+                            </a>
+                          </p>
+                        )}
                       </div>
                     )}
                     {/* Cycle 12, 463: the per-app feed links moved

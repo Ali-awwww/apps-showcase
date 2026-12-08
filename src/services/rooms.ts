@@ -4,18 +4,27 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
   type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  normalizeAvatarIdentity,
+  type AvatarIdentity,
+  type AvatarType,
+  type PresetAvatarIconId,
+} from '../lib/avatars';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type { RoomPresenceRecord } from '../lib/presence';
 import { upsertUserRoomEntry, type UserRoomRecord } from './auth';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -106,6 +115,9 @@ export interface CreateRoomInput {
   description?: string;
   code: string;
   creatorName?: string;
+  creatorAvatarType?: AvatarType;
+  creatorAvatarIcon?: string;
+  creatorAvatarUrl?: string;
   ranks?: string[];
   allowedMembers?: AllowedMemberDraft[];
 }
@@ -127,6 +139,9 @@ export interface RoomMemberRecord {
   preAllowed: boolean;
   isCreator: boolean;
   userId?: string;
+  avatarType?: AvatarType;
+  avatarIcon?: PresetAvatarIconId;
+  avatarUrl?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -136,6 +151,9 @@ export interface JoinRequestRecord {
   name: string;
   requestedRank: string;
   uid?: string;
+  avatarType?: AvatarType;
+  avatarIcon?: PresetAvatarIconId;
+  avatarUrl?: string;
   createdAt: Date | null;
 }
 
@@ -169,6 +187,9 @@ export interface RoomMessageRecord {
   senderName: string;
   senderRank: string | null;
   memberId: string | null;
+  senderAvatarType?: AvatarType;
+  senderAvatarIcon?: PresetAvatarIconId;
+  senderAvatarUrl?: string;
   text: string;
   ts: Date | null;
 }
@@ -177,6 +198,9 @@ export interface SendMessageInput {
   senderName: string;
   senderRank: string;
   memberId: string;
+  senderAvatarType?: AvatarType;
+  senderAvatarIcon?: string;
+  senderAvatarUrl?: string;
   text: string;
 }
 
@@ -449,6 +473,18 @@ export async function createRoom(
       createdAt,
     });
 
+    const hasCreatorAvatar =
+      input.creatorAvatarType !== undefined ||
+      input.creatorAvatarIcon !== undefined ||
+      input.creatorAvatarUrl !== undefined;
+    const creatorAvatar = hasCreatorAvatar
+      ? normalizeAvatarIdentity({
+          avatarType: input.creatorAvatarType,
+          avatarIcon: input.creatorAvatarIcon,
+          avatarUrl: input.creatorAvatarUrl,
+        })
+      : null;
+
     batch.set(creatorMemberRef, {
       name: creatorName,
       rank: creatorRank,
@@ -457,6 +493,15 @@ export async function createRoom(
       preAllowed: true,
       isCreator: true,
       userId: creatorUid,
+      ...(creatorAvatar
+        ? {
+            avatarType: creatorAvatar.avatarType,
+            avatarIcon: creatorAvatar.avatarIcon,
+            ...(creatorAvatar.avatarUrl
+              ? { avatarUrl: creatorAvatar.avatarUrl }
+              : {}),
+          }
+        : {}),
       proofId: 'initial_room_creation',
       createdAt,
       updatedAt: createdAt,
@@ -665,6 +710,52 @@ export async function searchRooms(
   }
 }
 
+function extractAvatarFields(
+  data: Record<string, unknown>
+): Partial<AvatarIdentity> {
+  if (
+    data.avatarType === undefined &&
+    data.avatarIcon === undefined &&
+    data.avatarUrl === undefined
+  ) {
+    return {};
+  }
+  const normalized = normalizeAvatarIdentity({
+    avatarType: data.avatarType,
+    avatarIcon: data.avatarIcon,
+    avatarUrl: data.avatarUrl,
+  });
+  return {
+    avatarType: normalized.avatarType,
+    avatarIcon: normalized.avatarIcon,
+    ...(normalized.avatarUrl ? { avatarUrl: normalized.avatarUrl } : {}),
+  };
+}
+
+function extractSenderAvatarFields(data: Record<string, unknown>): {
+  senderAvatarType?: AvatarType;
+  senderAvatarIcon?: PresetAvatarIconId;
+  senderAvatarUrl?: string;
+} {
+  if (
+    data.senderAvatarType === undefined &&
+    data.senderAvatarIcon === undefined &&
+    data.senderAvatarUrl === undefined
+  ) {
+    return {};
+  }
+  const normalized = normalizeAvatarIdentity({
+    avatarType: data.senderAvatarType,
+    avatarIcon: data.senderAvatarIcon,
+    avatarUrl: data.senderAvatarUrl,
+  });
+  return {
+    senderAvatarType: normalized.avatarType,
+    senderAvatarIcon: normalized.avatarIcon,
+    ...(normalized.avatarUrl ? { senderAvatarUrl: normalized.avatarUrl } : {}),
+  };
+}
+
 function mapMemberDoc(id: string, data: Record<string, unknown>): RoomMemberRecord {
   return {
     id,
@@ -675,6 +766,7 @@ function mapMemberDoc(id: string, data: Record<string, unknown>): RoomMemberReco
     preAllowed: Boolean(data.preAllowed),
     isCreator: Boolean(data.isCreator),
     userId: typeof data.userId === 'string' ? data.userId : undefined,
+    ...extractAvatarFields(data),
     createdAt: toDateOrNull(data.createdAt),
     updatedAt: toDateOrNull(data.updatedAt),
   };
@@ -686,6 +778,7 @@ export interface RoomVerifyDeps {
     roomId: string,
     code: string
   ) => Promise<RoomMemberRecord[]>;
+  verifyMessagesByCode?: (roomId: string, code: string) => Promise<void>;
 }
 
 export async function verifyRoomCodeAndFetchMembers(
@@ -699,6 +792,7 @@ export async function verifyRoomCodeAndFetchMembers(
     throw new Error('الرمز غير صحيح');
   }
 
+  let roomDocVerified = false;
   try {
     const roomDoc = deps?.readRoomDoc
       ? await deps.readRoomDoc(validRoomId)
@@ -719,6 +813,7 @@ export async function verifyRoomCodeAndFetchMembers(
     if (!liveCode || liveCode !== code) {
       throw new Error('الرمز غير صحيح');
     }
+    roomDocVerified = true;
   } catch (roomReadErr) {
     if (
       roomReadErr instanceof Error &&
@@ -737,35 +832,115 @@ export async function verifyRoomCodeAndFetchMembers(
   }
 
   const path = `rooms/${validRoomId}/members`;
+  const messagesPath = `rooms/${validRoomId}/messages`;
+
+  const verifyMessagesGate = async (): Promise<void> => {
+    try {
+      if (deps?.verifyMessagesByCode) {
+        await deps.verifyMessagesByCode(validRoomId, code);
+        return;
+      }
+      const msgQ = query(
+        collection(db, messagesPath),
+        where('roomCode', '==', code),
+        limit(1)
+      );
+      await getDocs(msgQ);
+    } catch (msgErr) {
+      if (msgErr instanceof Error && msgErr.message === 'الرمز غير صحيح') {
+        throw msgErr;
+      }
+      if (isPermissionDeniedError(msgErr)) {
+        throw new Error('الرمز غير صحيح');
+      }
+      handleFirestoreError(msgErr, OperationType.LIST, messagesPath);
+    }
+  };
+
   try {
-    const members = deps?.queryMembersByCode
-      ? await deps.queryMembersByCode(validRoomId, code)
-      : await (async () => {
+    let members: RoomMemberRecord[] = [];
+    let membersDenied = false;
+    let preAllowedDenied = false;
+
+    if (deps?.queryMembersByCode) {
+      try {
+        members = await deps.queryMembersByCode(validRoomId, code);
+      } catch (queryErr) {
+        if (!isPermissionDeniedError(queryErr)) {
+          throw queryErr;
+        }
+        membersDenied = true;
+      }
+    } else {
+      try {
+        const q = query(collection(db, path), where('roomCode', '==', code));
+        const snapshot = await getDocs(q);
+        members = snapshot.docs.map((docSnap) =>
+          mapMemberDoc(docSnap.id, docSnap.data())
+        );
+      } catch (listErr) {
+        if (!isPermissionDeniedError(listErr)) {
+          throw listErr;
+        }
+        const uid = auth.currentUser?.uid;
+        if (!uid) {
+          membersDenied = true;
+        } else {
+          const collected = new Map<string, RoomMemberRecord>();
+          const ownQ = query(
+            collection(db, path),
+            where('roomCode', '==', code),
+            where('userId', '==', uid)
+          );
           try {
-            const q = query(collection(db, path), where('roomCode', '==', code));
-            const snapshot = await getDocs(q);
-            return snapshot.docs.map((docSnap) =>
-              mapMemberDoc(docSnap.id, docSnap.data())
-            );
-          } catch (listErr) {
-            if (!isPermissionDeniedError(listErr)) {
-              throw listErr;
-            }
-            const uid = auth.currentUser?.uid;
-            if (!uid) {
-              throw listErr;
-            }
-            const ownQ = query(
-              collection(db, path),
-              where('roomCode', '==', code),
-              where('userId', '==', uid)
-            );
             const ownSnap = await getDocs(ownQ);
-            return ownSnap.docs.map((docSnap) =>
-              mapMemberDoc(docSnap.id, docSnap.data())
-            );
+            for (const docSnap of ownSnap.docs) {
+              collected.set(docSnap.id, mapMemberDoc(docSnap.id, docSnap.data()));
+            }
+          } catch (ownErr) {
+            if (!isPermissionDeniedError(ownErr)) {
+              throw ownErr;
+            }
           }
-        })();
+          const preAllowedQ = query(
+            collection(db, path),
+            where('roomCode', '==', code),
+            where('preAllowed', '==', true),
+            where('status', '==', 'approved'),
+            where('isCreator', '==', false)
+          );
+          try {
+            const preSnap = await getDocs(preAllowedQ);
+            for (const docSnap of preSnap.docs) {
+              if (!collected.has(docSnap.id)) {
+                collected.set(
+                  docSnap.id,
+                  mapMemberDoc(docSnap.id, docSnap.data())
+                );
+              }
+            }
+          } catch (preErr) {
+            if (!isPermissionDeniedError(preErr)) {
+              throw preErr;
+            }
+            preAllowedDenied = true;
+          }
+          members = Array.from(collected.values());
+        }
+      }
+    }
+
+    if (
+      membersDenied ||
+      (!roomDocVerified && (members.length === 0 || preAllowedDenied))
+    ) {
+      await verifyMessagesGate();
+      return [...members].sort((a, b) => {
+        const ta = a.createdAt ? a.createdAt.getTime() : 0;
+        const tb = b.createdAt ? b.createdAt.getTime() : 0;
+        return ta - tb;
+      });
+    }
 
     if (members.length === 0) {
       throw new Error('الرمز غير صحيح');
@@ -804,18 +979,95 @@ export function findPreAllowedApprovedMember(
   );
 }
 
+export interface ClaimPreAllowedMemberDeps {
+  getUid?: () => string;
+  updateMemberDoc?: (
+    path: string,
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+}
+
+export async function claimPreAllowedMember(
+  roomId: string,
+  memberId: string,
+  roomCode: string,
+  deps?: ClaimPreAllowedMemberDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const trimmedMemberId = memberId.trim();
+  const code = normalizeRoomCode(roomCode);
+  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMemberId)) {
+    throw new Error('معرّف العضوية غير صالح.');
+  }
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+  const path = `rooms/${validRoomId}/members/${trimmedMemberId}`;
+  const patch: Record<string, unknown> = {
+    userId: uid,
+    updatedAt: deps?.updateMemberDoc ? new Date() : serverTimestamp(),
+  };
+
+  try {
+    if (deps?.updateMemberDoc) {
+      await deps.updateMemberDoc(path, patch);
+    } else {
+      await updateDoc(doc(db, 'rooms', validRoomId, 'members', trimmedMemberId), patch);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export type SubmitJoinResult =
   | { kind: 'pre_approved'; member: RoomMemberRecord }
   | { kind: 'pending'; requestId: string };
+
+export interface SubmitJoinRequestDeps {
+  getUid?: () => string;
+  fetchMembers?: (roomId: string, code: string) => Promise<RoomMemberRecord[]>;
+  claimPreAllowed?: (
+    roomId: string,
+    memberId: string,
+    code: string
+  ) => Promise<void>;
+  updateMemberAvatar?: (
+    roomId: string,
+    memberId: string,
+    code: string,
+    input: {
+      name: string;
+      avatarType: AvatarType;
+      avatarIcon?: string;
+      avatarUrl?: string;
+    }
+  ) => Promise<void>;
+  createJoinRequestDoc?: (
+    roomId: string,
+    payload: Record<string, unknown>
+  ) => Promise<string>;
+  syncUserRoom?: (
+    uid: string,
+    entry: Parameters<typeof upsertUserRoomEntry>[1]
+  ) => Promise<void>;
+}
 
 export async function submitJoinRequest(
   roomId: string,
   roomCode: string,
   visitorName: string,
   requestedRank: string,
-  roomName?: string
+  roomName?: string,
+  avatar?: {
+    avatarType?: AvatarType;
+    avatarIcon?: string;
+    avatarUrl?: string;
+  },
+  deps?: SubmitJoinRequestDeps
 ): Promise<SubmitJoinResult> {
-  const uid = requireAuthenticatedUid();
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
   const name = visitorName.trim();
@@ -833,40 +1085,136 @@ export async function submitJoinRequest(
     throw new Error('يرجى اختيار رتبة صالحة.');
   }
 
+  const hasAvatar = Boolean(
+    avatar &&
+      (avatar.avatarType !== undefined ||
+        avatar.avatarIcon !== undefined ||
+        avatar.avatarUrl !== undefined)
+  );
+  const normalizedAvatar = hasAvatar ? normalizeAvatarIdentity(avatar) : null;
+
   let existingMembers: RoomMemberRecord[] = [];
   try {
-    existingMembers = await verifyRoomCodeAndFetchMembers(validRoomId, code);
+    existingMembers = deps?.fetchMembers
+      ? await deps.fetchMembers(validRoomId, code)
+      : await verifyRoomCodeAndFetchMembers(validRoomId, code);
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
     if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
       throw err;
     }
   }
+
+  const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
   const preAllowedMatch = findPreAllowedApprovedMember(existingMembers, name);
-  if (preAllowedMatch) {
-    await upsertUserRoomEntry(uid, {
+  if (
+    preAllowedMatch &&
+    (!preAllowedMatch.userId || preAllowedMatch.userId === uid)
+  ) {
+    let claimSucceeded = Boolean(preAllowedMatch.userId === uid);
+    if (!preAllowedMatch.userId) {
+      try {
+        if (deps?.claimPreAllowed) {
+          await deps.claimPreAllowed(validRoomId, preAllowedMatch.id, code);
+        } else {
+          await claimPreAllowedMember(validRoomId, preAllowedMatch.id, code);
+        }
+        claimSucceeded = true;
+      } catch (claimErr) {
+        if (!isPermissionDeniedError(claimErr)) {
+          throw claimErr;
+        }
+      }
+    }
+
+    if (claimSucceeded) {
+      let resolvedMember: RoomMemberRecord = {
+        ...preAllowedMatch,
+        userId: uid,
+      };
+      if (normalizedAvatar) {
+        try {
+          if (deps?.updateMemberAvatar) {
+            await deps.updateMemberAvatar(validRoomId, preAllowedMatch.id, code, {
+              name: preAllowedMatch.name,
+              avatarType: normalizedAvatar.avatarType,
+              avatarIcon: normalizedAvatar.avatarIcon,
+              avatarUrl: normalizedAvatar.avatarUrl,
+            });
+          } else {
+            await updateOwnRoomMemberProfile(
+              validRoomId,
+              preAllowedMatch.id,
+              code,
+              {
+                name: preAllowedMatch.name,
+                avatarType: normalizedAvatar.avatarType,
+                avatarIcon: normalizedAvatar.avatarIcon,
+                avatarUrl: normalizedAvatar.avatarUrl,
+              }
+            );
+          }
+          resolvedMember = {
+            ...resolvedMember,
+            avatarType: normalizedAvatar.avatarType,
+            avatarIcon: normalizedAvatar.avatarIcon,
+            ...(normalizedAvatar.avatarUrl
+              ? { avatarUrl: normalizedAvatar.avatarUrl }
+              : {}),
+          };
+        } catch {
+          // Non-fatal fallback: pre-approved entry still succeeds after userId claim.
+        }
+      }
+      await syncEntry(uid, {
+        roomId: validRoomId,
+        roomName: roomName?.trim() || validRoomId,
+        role: 'member',
+        roomCode: code,
+        memberId: resolvedMember.id,
+        memberName: resolvedMember.name,
+        rank: resolvedMember.rank,
+      });
+      return { kind: 'pre_approved', member: resolvedMember };
+    }
+  }
+
+  const requestPayload: Record<string, unknown> = {
+    name,
+    requestedRank: rank,
+    roomCode: code,
+    uid,
+    ...(normalizedAvatar
+      ? {
+          avatarType: normalizedAvatar.avatarType,
+          avatarIcon: normalizedAvatar.avatarIcon,
+          ...(normalizedAvatar.avatarUrl
+            ? { avatarUrl: normalizedAvatar.avatarUrl }
+            : {}),
+        }
+      : {}),
+    createdAt: deps?.createJoinRequestDoc ? new Date() : serverTimestamp(),
+  };
+
+  if (deps?.createJoinRequestDoc) {
+    const requestId = await deps.createJoinRequestDoc(validRoomId, requestPayload);
+    await syncEntry(uid, {
       roomId: validRoomId,
       roomName: roomName?.trim() || validRoomId,
-      role: 'member',
+      role: 'pending',
       roomCode: code,
-      memberId: preAllowedMatch.id,
-      memberName: preAllowedMatch.name,
-      rank: preAllowedMatch.rank,
+      requestId,
+      memberName: name,
+      rank,
     });
-    return { kind: 'pre_approved', member: preAllowedMatch };
+    return { kind: 'pending', requestId };
   }
 
   const reqRef = doc(collection(db, 'rooms', validRoomId, 'joinRequests'));
   const path = `rooms/${validRoomId}/joinRequests/${reqRef.id}`;
   try {
-    await setDoc(reqRef, {
-      name,
-      requestedRank: rank,
-      roomCode: code,
-      uid,
-      createdAt: serverTimestamp(),
-    });
-    await upsertUserRoomEntry(uid, {
+    await setDoc(reqRef, requestPayload);
+    await syncEntry(uid, {
       roomId: validRoomId,
       roomName: roomName?.trim() || validRoomId,
       role: 'pending',
@@ -1061,6 +1409,7 @@ export function subscribeCreatorRoomState(
           requestedRank:
             typeof data.requestedRank === 'string' ? data.requestedRank : '',
           uid: typeof data.uid === 'string' ? data.uid : undefined,
+          ...extractAvatarFields(data),
           createdAt: toDateOrNull(data.createdAt),
         };
       });
@@ -1146,12 +1495,20 @@ export function subscribeCreatorRoomState(
   };
 }
 
+export interface ApproveJoinRequestDeps {
+  readJoinRequestUid?: (roomId: string, requestId: string) => Promise<string | null>;
+  listMembers?: (roomId: string) => Promise<RoomMemberRecord[]>;
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+}
+
 export async function approveJoinRequest(
   roomId: string,
   roomCode: string,
   creatorToken: string,
   request: JoinRequestRecord,
-  chosenRank?: string
+  chosenRank?: string,
+  deps?: ApproveJoinRequestDeps
 ): Promise<{ memberId: string }> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -1163,13 +1520,17 @@ export async function approveJoinRequest(
 
   let requesterUid = request.uid;
   if (!requesterUid) {
-    const reqSnap = await getDoc(
-      doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
-    );
-    if (reqSnap.exists()) {
-      const rawUid = reqSnap.data().uid;
-      if (typeof rawUid === 'string' && rawUid.trim()) {
-        requesterUid = rawUid.trim();
+    if (deps?.readJoinRequestUid) {
+      requesterUid = (await deps.readJoinRequestUid(validRoomId, request.id)) ?? undefined;
+    } else {
+      const reqSnap = await getDoc(
+        doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
+      );
+      if (reqSnap.exists()) {
+        const rawUid = reqSnap.data().uid;
+        if (typeof rawUid === 'string' && rawUid.trim()) {
+          requesterUid = rawUid.trim();
+        }
       }
     }
   }
@@ -1177,62 +1538,215 @@ export async function approveJoinRequest(
     throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
   }
 
-  const decisionProofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const memberProofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const memberRef = doc(collection(db, 'rooms', validRoomId, 'members'));
-  const decisionRef = doc(db, 'rooms', validRoomId, 'decisions', request.id);
-  const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
+  const membersPath = `rooms/${validRoomId}/members`;
+  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
+  const decisionsPath = `rooms/${validRoomId}/decisions`;
+  const historyPath = `rooms/${validRoomId}/memberHistory`;
+
+  let existingMembers: RoomMemberRecord[] = [];
+  try {
+    existingMembers = deps?.listMembers
+      ? await deps.listMembers(validRoomId)
+      : await (async () => {
+          const snap = await getDocs(collection(db, membersPath));
+          return snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
+        })();
+  } catch (listErr) {
+    if (!isPermissionDeniedError(listErr)) {
+      handleFirestoreError(listErr, OperationType.LIST, membersPath);
+    }
+  }
+
+  const requestNameLower = request.name.trim().toLowerCase();
+  const existingUserMember = existingMembers.find(
+    (m) => !m.isCreator && m.userId === requesterUid
+  );
+  const unclaimedPreAllowedMatch = !existingUserMember
+    ? existingMembers.find(
+        (m) =>
+          !m.isCreator &&
+          !m.userId &&
+          m.preAllowed &&
+          m.name.trim().toLowerCase() === requestNameLower
+      )
+    : undefined;
+  const matchedMember = existingUserMember ?? unclaimedPreAllowedMatch ?? null;
+
+  const defaultBatcher = makeFirestoreBatchCommitter();
+  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+
+  const decisionProofId = allocateDocId(proofsPath);
+  const memberProofId = allocateDocId(proofsPath);
+
+  const requestAvatar =
+    request.avatarType !== undefined ||
+    request.avatarIcon !== undefined ||
+    request.avatarUrl !== undefined
+      ? normalizeAvatarIdentity({
+          avatarType: request.avatarType,
+          avatarIcon: request.avatarIcon,
+          avatarUrl: request.avatarUrl,
+        })
+      : null;
 
   try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
+    const ops: RoomSettingsBatchOp[] = [
+      {
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: decisionProofId,
+        data: {
+          creatorToken,
+          action: 'approve_request',
+          targetId: request.id,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      },
+    ];
 
-    batch.set(decisionProofRef, {
-      creatorToken,
-      action: 'approve_request',
-      targetId: request.id,
-      ts,
-    });
-    batch.set(memberProofRef, {
-      creatorToken,
-      action: 'add_member',
-      targetId: memberRef.id,
-      ts,
-    });
-    batch.set(memberRef, {
-      name: request.name,
-      rank,
-      status: 'approved',
-      roomCode: code,
-      preAllowed: false,
-      isCreator: false,
-      userId: requesterUid,
-      proofId: memberProofRef.id,
-      createdAt: ts,
-      updatedAt: ts,
-    });
-    batch.set(decisionRef, {
-      requestId: request.id,
-      memberId: memberRef.id,
-      name: request.name,
-      rank,
-      status: 'approved',
-      uid: requesterUid,
-      proofId: decisionProofRef.id,
-      ts,
-    });
-    batch.set(histRef, {
-      memberId: memberRef.id,
-      memberName: request.name,
-      eventType: 'joined',
-      rank,
-      roomCode: code,
-      proofId: memberProofRef.id,
-      ts,
+    let targetMemberId: string;
+
+    if (matchedMember) {
+      targetMemberId = matchedMember.id;
+      ops.push({
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: memberProofId,
+        data: {
+          creatorToken,
+          action: 'update_member_rank',
+          targetId: matchedMember.id,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      });
+      ops.push({
+        kind: 'update',
+        collectionPath: membersPath,
+        docId: matchedMember.id,
+        data: {
+          rank,
+          status: 'approved',
+          roomCode: code,
+          ...(matchedMember.userId ? {} : { userId: requesterUid }),
+          ...(requestAvatar
+            ? {
+                avatarType: requestAvatar.avatarType,
+                avatarIcon: requestAvatar.avatarIcon,
+                ...(requestAvatar.avatarUrl
+                  ? { avatarUrl: requestAvatar.avatarUrl }
+                  : {}),
+              }
+            : {}),
+          proofId: memberProofId,
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      });
+      if (matchedMember.status === 'removed') {
+        ops.push({
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: allocateDocId(historyPath),
+          data: {
+            memberId: matchedMember.id,
+            memberName: matchedMember.name,
+            eventType: 'joined',
+            rank,
+            roomCode: code,
+            proofId: memberProofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        });
+      } else if (matchedMember.rank !== rank) {
+        ops.push({
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: allocateDocId(historyPath),
+          data: {
+            memberId: matchedMember.id,
+            memberName: matchedMember.name,
+            eventType: 'rank_changed',
+            rank,
+            previousRank: matchedMember.rank,
+            roomCode: code,
+            proofId: memberProofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        });
+      }
+    } else {
+      targetMemberId = allocateDocId(membersPath);
+      ops.push({
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: memberProofId,
+        data: {
+          creatorToken,
+          action: 'add_member',
+          targetId: targetMemberId,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      });
+      ops.push({
+        kind: 'set',
+        collectionPath: membersPath,
+        docId: targetMemberId,
+        data: {
+          name: request.name,
+          rank,
+          status: 'approved',
+          roomCode: code,
+          preAllowed: false,
+          isCreator: false,
+          userId: requesterUid,
+          ...(requestAvatar
+            ? {
+                avatarType: requestAvatar.avatarType,
+                avatarIcon: requestAvatar.avatarIcon,
+                ...(requestAvatar.avatarUrl
+                  ? { avatarUrl: requestAvatar.avatarUrl }
+                  : {}),
+              }
+            : {}),
+          proofId: memberProofId,
+          createdAt: '__SERVER_TIMESTAMP__',
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      });
+      ops.push({
+        kind: 'set',
+        collectionPath: historyPath,
+        docId: allocateDocId(historyPath),
+        data: {
+          memberId: targetMemberId,
+          memberName: request.name,
+          eventType: 'joined',
+          rank,
+          roomCode: code,
+          proofId: memberProofId,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      });
+    }
+
+    ops.push({
+      kind: 'set',
+      collectionPath: decisionsPath,
+      docId: request.id,
+      data: {
+        requestId: request.id,
+        memberId: targetMemberId,
+        name: request.name,
+        rank,
+        status: 'approved',
+        uid: requesterUid,
+        proofId: decisionProofId,
+        ts: '__SERVER_TIMESTAMP__',
+      },
     });
 
-    await batch.commit();
-    return { memberId: memberRef.id };
+    await commitBatchOps(ops);
+    return { memberId: targetMemberId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1483,7 +1997,8 @@ export interface UpdateRoomSettingsResult {
 export type SyncSubcollectionName =
   | 'joinRequests'
   | 'memberHistory'
-  | 'messages';
+  | 'messages'
+  | 'presence';
 
 export interface SubcollectionCodeDoc {
   subcollection: SyncSubcollectionName;
@@ -1759,6 +2274,7 @@ export async function updateRoomSettings(
     'joinRequests',
     'memberHistory',
     'messages',
+    'presence',
   ];
 
   const defaultCollectSubDocs = async (
@@ -2731,6 +3247,7 @@ export async function repairRoomCodeSync(
     'joinRequests',
     'memberHistory',
     'messages',
+    'presence',
   ];
 
   const defaultListSub = async (
@@ -3039,6 +3556,7 @@ export async function fetchRoomMessages(
                 typeof data.senderRank === 'string' ? data.senderRank : null,
               memberId:
                 typeof data.memberId === 'string' ? data.memberId : null,
+              ...extractSenderAvatarFields(data),
               text: typeof data.text === 'string' ? data.text : '',
               ts: toDateOrNull(data.ts),
             };
@@ -3078,6 +3596,7 @@ export function subscribeRoomMessages(
           senderRank:
             typeof data.senderRank === 'string' ? data.senderRank : null,
           memberId: typeof data.memberId === 'string' ? data.memberId : null,
+          ...extractSenderAvatarFields(data),
           text: typeof data.text === 'string' ? data.text : '',
           ts: toDateOrNull(data.ts),
         };
@@ -3139,6 +3658,18 @@ export async function sendRoomMessage(
     );
   }
 
+  const hasSenderAvatar =
+    input.senderAvatarType !== undefined ||
+    input.senderAvatarIcon !== undefined ||
+    input.senderAvatarUrl !== undefined;
+  const senderAvatar = hasSenderAvatar
+    ? normalizeAvatarIdentity({
+        avatarType: input.senderAvatarType,
+        avatarIcon: input.senderAvatarIcon,
+        avatarUrl: input.senderAvatarUrl,
+      })
+    : null;
+
   const senderUid = requireAuthenticatedUid();
   const msgRef = doc(collection(db, 'rooms', validRoomId, 'messages'));
   const path = `rooms/${validRoomId}/messages/${msgRef.id}`;
@@ -3149,6 +3680,15 @@ export async function sendRoomMessage(
       senderRank,
       memberId,
       senderUid,
+      ...(senderAvatar
+        ? {
+            senderAvatarType: senderAvatar.avatarType,
+            senderAvatarIcon: senderAvatar.avatarIcon,
+            ...(senderAvatar.avatarUrl
+              ? { senderAvatarUrl: senderAvatar.avatarUrl }
+              : {}),
+          }
+        : {}),
       text,
       roomCode: code,
       ts: serverTimestamp(),
@@ -3157,4 +3697,201 @@ export async function sendRoomMessage(
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+export async function updateOwnRoomMemberProfile(
+  roomId: string,
+  memberId: string,
+  roomCode: string,
+  input: {
+    name: string;
+    avatarType: AvatarType;
+    avatarIcon?: string;
+    avatarUrl?: string;
+  }
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const trimmedMemberId = memberId.trim();
+  const code = normalizeRoomCode(roomCode);
+  const name = input.name.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMemberId)) {
+    throw new Error('معرّف العضوية غير صالح.');
+  }
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
+    throw new Error(
+      `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
+    );
+  }
+
+  const uid = requireAuthenticatedUid();
+  const avatar = normalizeAvatarIdentity({
+    avatarType: input.avatarType,
+    avatarIcon: input.avatarIcon,
+    avatarUrl: input.avatarUrl,
+  });
+
+  const path = `rooms/${validRoomId}/members/${trimmedMemberId}`;
+  try {
+    await updateDoc(doc(db, 'rooms', validRoomId, 'members', trimmedMemberId), {
+      name,
+      avatarType: avatar.avatarType,
+      avatarIcon: avatar.avatarIcon,
+      avatarUrl:
+        avatar.avatarType === 'image' && avatar.avatarUrl
+          ? avatar.avatarUrl
+          : deleteField(),
+      userId: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function mapPresenceDoc(
+  id: string,
+  data: Record<string, unknown>
+): RoomPresenceRecord {
+  const avatar = extractAvatarFields(data);
+  return {
+    id,
+    memberId: typeof data.memberId === 'string' ? data.memberId : id,
+    uid: typeof data.uid === 'string' ? data.uid : '',
+    name: typeof data.name === 'string' ? data.name : '',
+    rank: typeof data.rank === 'string' ? data.rank : '',
+    isCreator: Boolean(data.isCreator),
+    isOnline: data.isOnline === true,
+    ...avatar,
+    roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
+    lastSeen: toDateOrNull(data.lastSeen),
+  };
+}
+
+export interface RoomPresencePayload {
+  memberId: string;
+  name: string;
+  rank: string;
+  isCreator: boolean;
+  isOnline: boolean;
+  avatarType?: AvatarType;
+  avatarIcon?: string;
+  avatarUrl?: string;
+}
+
+export interface UpsertRoomPresenceDeps {
+  getUid?: () => string;
+  writePresence?: (
+    path: string,
+    payload: Record<string, unknown>
+  ) => Promise<void>;
+}
+
+export async function upsertRoomPresence(
+  roomId: string,
+  roomCode: string,
+  payload: RoomPresencePayload,
+  deps?: UpsertRoomPresenceDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const memberId = payload.memberId.trim();
+  const code = normalizeRoomCode(roomCode);
+  const name = payload.name.trim();
+  const rank = payload.rank.trim() || 'عضو';
+
+  if (!ROOM_CONSTRAINTS.idPattern.test(memberId)) {
+    throw new Error('معرّف العضوية غير صالح.');
+  }
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
+    throw new Error('اسم العضو غير صالح.');
+  }
+
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+  const avatar = normalizeAvatarIdentity({
+    avatarType: payload.avatarType,
+    avatarIcon: payload.avatarIcon,
+    avatarUrl: payload.avatarUrl,
+  });
+
+  const path = `rooms/${validRoomId}/presence/${memberId}`;
+  const docPayload: Record<string, unknown> = {
+    memberId,
+    uid,
+    name,
+    rank,
+    isCreator: Boolean(payload.isCreator),
+    isOnline: Boolean(payload.isOnline),
+    avatarType: avatar.avatarType,
+    avatarIcon: avatar.avatarIcon,
+    ...(avatar.avatarType === 'image' && avatar.avatarUrl
+      ? { avatarUrl: avatar.avatarUrl }
+      : {}),
+    roomCode: code,
+    lastSeen: deps?.writePresence ? new Date() : serverTimestamp(),
+  };
+
+  try {
+    if (deps?.writePresence) {
+      await deps.writePresence(path, docPayload);
+    } else {
+      await setDoc(doc(db, 'rooms', validRoomId, 'presence', memberId), docPayload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function markRoomPresenceOffline(
+  roomId: string,
+  roomCode: string,
+  payload: Omit<RoomPresencePayload, 'isOnline'>,
+  deps?: UpsertRoomPresenceDeps
+): Promise<void> {
+  await upsertRoomPresence(
+    roomId,
+    roomCode,
+    { ...payload, isOnline: false },
+    deps
+  );
+}
+
+export function subscribeRoomPresence(
+  roomId: string,
+  roomCode: string,
+  onPresences: (presences: RoomPresenceRecord[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  const path = `rooms/${validRoomId}/presence`;
+  const q = query(
+    collection(db, path),
+    where('roomCode', '==', code),
+    limit(200)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onPresences(
+        snapshot.docs.map((docSnap) => mapPresenceDoc(docSnap.id, docSnap.data()))
+      );
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+          return;
+        }
+        throw wrapped;
+      }
+    }
+  );
 }
