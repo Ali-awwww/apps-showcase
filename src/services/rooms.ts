@@ -24,6 +24,28 @@ const VISITOR_SESSIONS_STORAGE_KEY = 'apps_showcase_visitor_sessions_v1';
 
 export const DEFAULT_ROOM_RANKS = ['قائد', 'نائب', 'مشرف', 'عضو'] as const;
 
+export function normalizeRoomCode(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\u0660-\u0669]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0x0660 + 48)
+    )
+    .replace(/[\u06F0-\u06F9]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0x06F0 + 48)
+    )
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code;
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('Missing or insufficient permissions')
+  );
+}
+
 export function generateRoomCode(length = 8): string {
   const bytes = new Uint8Array(length);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -104,6 +126,7 @@ export interface RoomMemberRecord {
   roomCode?: string;
   preAllowed: boolean;
   isCreator: boolean;
+  userId?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -112,6 +135,7 @@ export interface JoinRequestRecord {
   id: string;
   name: string;
   requestedRank: string;
+  uid?: string;
   createdAt: Date | null;
 }
 
@@ -121,7 +145,7 @@ export interface JoinDecisionRecord {
   name: string;
   rank: string;
   status: 'approved' | 'rejected';
-  roomCode?: string;
+  uid?: string;
   ts: Date | null;
 }
 
@@ -212,7 +236,7 @@ export function mergeCreatorSessions(
       map.set(r.roomId, {
         roomId: r.roomId,
         roomName: r.roomName || r.roomId,
-        code: r.roomCode,
+        code: normalizeRoomCode(r.roomCode),
         creatorToken: r.creatorToken,
         creatorMemberId: r.memberId ?? '',
         creatorName: r.memberName || 'منشئ الغرفة',
@@ -225,7 +249,10 @@ export function mergeCreatorSessions(
   }
   for (const local of localSessions) {
     if (!map.has(local.roomId)) {
-      map.set(local.roomId, local);
+      map.set(local.roomId, {
+        ...local,
+        code: normalizeRoomCode(local.code),
+      });
     }
   }
   return Array.from(map.values());
@@ -292,11 +319,29 @@ export function getCreatorSessionForRoom(roomId: string): CreatorRoomSession | n
 
 export function saveCreatorRoomSession(session: CreatorRoomSession): void {
   try {
+    const normalizedSession: CreatorRoomSession = {
+      ...session,
+      code: normalizeRoomCode(session.code),
+    };
     const existingList = getCreatorRoomsFromStorage().filter(
-      (item) => item.roomId !== session.roomId
+      (item) => item.roomId !== normalizedSession.roomId
     );
-    const updated = [session, ...existingList];
+    const updated = [normalizedSession, ...existingList];
     window.localStorage.setItem(CREATOR_ROOMS_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function removeCreatorRoomSession(roomId: string): void {
+  try {
+    const existingList = getCreatorRoomsFromStorage().filter(
+      (item) => item.roomId !== roomId
+    );
+    window.localStorage.setItem(
+      CREATOR_ROOMS_STORAGE_KEY,
+      JSON.stringify(existingList)
+    );
   } catch {
     // Ignore storage unavailability.
   }
@@ -315,9 +360,13 @@ export function getVisitorSessionForRoom(roomId: string): VisitorRoomSession | n
 
 export function saveVisitorSessionForRoom(session: VisitorRoomSession): void {
   try {
+    const normalizedSession: VisitorRoomSession = {
+      ...session,
+      code: normalizeRoomCode(session.code),
+    };
     const raw = window.localStorage.getItem(VISITOR_SESSIONS_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Record<string, VisitorRoomSession>) : {};
-    parsed[session.roomId] = session;
+    parsed[normalizedSession.roomId] = normalizedSession;
     window.localStorage.setItem(VISITOR_SESSIONS_STORAGE_KEY, JSON.stringify(parsed));
   } catch {
     // Ignore storage unavailability.
@@ -340,7 +389,7 @@ export async function createRoom(
   input: CreateRoomInput
 ): Promise<CreateRoomResult> {
   const name = input.name.trim();
-  const code = input.code.trim();
+  const code = normalizeRoomCode(input.code);
   const description = input.description?.trim() ?? '';
   const creatorName = (input.creatorName?.trim() || 'منشئ الغرفة').slice(
     0,
@@ -625,32 +674,115 @@ function mapMemberDoc(id: string, data: Record<string, unknown>): RoomMemberReco
     roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
     preAllowed: Boolean(data.preAllowed),
     isCreator: Boolean(data.isCreator),
+    userId: typeof data.userId === 'string' ? data.userId : undefined,
     createdAt: toDateOrNull(data.createdAt),
     updatedAt: toDateOrNull(data.updatedAt),
   };
 }
 
+export interface RoomVerifyDeps {
+  readRoomDoc?: (roomId: string) => Promise<{ code?: string } | null>;
+  queryMembersByCode?: (
+    roomId: string,
+    code: string
+  ) => Promise<RoomMemberRecord[]>;
+}
+
 export async function verifyRoomCodeAndFetchMembers(
   roomId: string,
-  roomCode: string
+  roomCode: string,
+  deps?: RoomVerifyDeps
 ): Promise<RoomMemberRecord[]> {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   if (!code) {
-    throw new Error('يرجى إدخال رمز الدخول الصحيح.');
+    throw new Error('الرمز غير صحيح');
   }
+
+  try {
+    const roomDoc = deps?.readRoomDoc
+      ? await deps.readRoomDoc(validRoomId)
+      : await (async () => {
+          const snap = await getDoc(doc(db, 'rooms', validRoomId));
+          if (!snap.exists()) return null;
+          const data = snap.data();
+          return {
+            code: typeof data.code === 'string' ? data.code : '',
+          };
+        })();
+
+    if (!roomDoc) {
+      throw new Error('الغرفة غير موجودة.');
+    }
+    const liveCode =
+      typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
+    if (!liveCode || liveCode !== code) {
+      throw new Error('الرمز غير صحيح');
+    }
+  } catch (roomReadErr) {
+    if (
+      roomReadErr instanceof Error &&
+      (roomReadErr.message === 'الرمز غير صحيح' ||
+        roomReadErr.message === 'الغرفة غير موجودة.')
+    ) {
+      throw roomReadErr;
+    }
+    if (!isPermissionDeniedError(roomReadErr)) {
+      handleFirestoreError(
+        roomReadErr,
+        OperationType.GET,
+        `rooms/${validRoomId}`
+      );
+    }
+  }
+
   const path = `rooms/${validRoomId}/members`;
   try {
-    const q = query(collection(db, path), where('roomCode', '==', code));
-    const snapshot = await getDocs(q);
-    return snapshot.docs
-      .map((docSnap) => mapMemberDoc(docSnap.id, docSnap.data()))
-      .sort((a, b) => {
-        const ta = a.createdAt ? a.createdAt.getTime() : 0;
-        const tb = b.createdAt ? b.createdAt.getTime() : 0;
-        return ta - tb;
-      });
+    const members = deps?.queryMembersByCode
+      ? await deps.queryMembersByCode(validRoomId, code)
+      : await (async () => {
+          try {
+            const q = query(collection(db, path), where('roomCode', '==', code));
+            const snapshot = await getDocs(q);
+            return snapshot.docs.map((docSnap) =>
+              mapMemberDoc(docSnap.id, docSnap.data())
+            );
+          } catch (listErr) {
+            if (!isPermissionDeniedError(listErr)) {
+              throw listErr;
+            }
+            const uid = auth.currentUser?.uid;
+            if (!uid) {
+              throw listErr;
+            }
+            const ownQ = query(
+              collection(db, path),
+              where('roomCode', '==', code),
+              where('userId', '==', uid)
+            );
+            const ownSnap = await getDocs(ownQ);
+            return ownSnap.docs.map((docSnap) =>
+              mapMemberDoc(docSnap.id, docSnap.data())
+            );
+          }
+        })();
+
+    if (members.length === 0) {
+      throw new Error('الرمز غير صحيح');
+    }
+
+    return [...members].sort((a, b) => {
+      const ta = a.createdAt ? a.createdAt.getTime() : 0;
+      const tb = b.createdAt ? b.createdAt.getTime() : 0;
+      return ta - tb;
+    });
   } catch (error) {
+    if (error instanceof Error && error.message === 'الرمز غير صحيح') {
+      throw error;
+    }
+    if (isPermissionDeniedError(error)) {
+      throw new Error('الرمز غير صحيح');
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -685,10 +817,13 @@ export async function submitJoinRequest(
 ): Promise<SubmitJoinResult> {
   const uid = requireAuthenticatedUid();
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   const name = visitorName.trim();
   const rank = requestedRank.trim();
 
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
     throw new Error(
       `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
@@ -698,7 +833,15 @@ export async function submitJoinRequest(
     throw new Error('يرجى اختيار رتبة صالحة.');
   }
 
-  const existingMembers = await verifyRoomCodeAndFetchMembers(validRoomId, code);
+  let existingMembers: RoomMemberRecord[] = [];
+  try {
+    existingMembers = await verifyRoomCodeAndFetchMembers(validRoomId, code);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
+      throw err;
+    }
+  }
   const preAllowedMatch = findPreAllowedApprovedMember(existingMembers, name);
   if (preAllowedMatch) {
     await upsertUserRoomEntry(uid, {
@@ -762,7 +905,7 @@ export function subscribeJoinDecision(
         name: typeof data.name === 'string' ? data.name : '',
         rank: typeof data.rank === 'string' ? data.rank : '',
         status: data.status === 'approved' ? 'approved' : 'rejected',
-        roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
+        uid: typeof data.uid === 'string' ? data.uid : undefined,
         ts: toDateOrNull(data.ts),
       });
     },
@@ -784,12 +927,19 @@ export function subscribeRoomMembers(
   roomId: string,
   roomCode: string,
   onMembers: (members: RoomMemberRecord[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  options?: { ownerUserId?: string }
 ): Unsubscribe {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   const path = `rooms/${validRoomId}/members`;
-  const q = query(collection(db, path), where('roomCode', '==', code));
+  const q = options?.ownerUserId
+    ? query(
+        collection(db, path),
+        where('roomCode', '==', code),
+        where('userId', '==', options.ownerUserId)
+      )
+    : query(collection(db, path), where('roomCode', '==', code));
 
   return onSnapshot(
     q,
@@ -862,7 +1012,7 @@ export function subscribeCreatorRoomState(
   onError?: (error: Error) => void
 ): Unsubscribe {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
 
   let rawRequests: JoinRequestRecord[] = [];
   let decisionsMap = new Map<string, JoinDecisionRecord>();
@@ -901,7 +1051,7 @@ export function subscribeCreatorRoomState(
 
   const reqPath = `rooms/${validRoomId}/joinRequests`;
   const unsubReq = onSnapshot(
-    query(collection(db, reqPath), where('roomCode', '==', code)),
+    collection(db, reqPath),
     (snapshot) => {
       rawRequests = snapshot.docs.map((d) => {
         const data = d.data();
@@ -910,6 +1060,7 @@ export function subscribeCreatorRoomState(
           name: typeof data.name === 'string' ? data.name : '',
           requestedRank:
             typeof data.requestedRank === 'string' ? data.requestedRank : '',
+          uid: typeof data.uid === 'string' ? data.uid : undefined,
           createdAt: toDateOrNull(data.createdAt),
         };
       });
@@ -920,7 +1071,7 @@ export function subscribeCreatorRoomState(
 
   const decPath = `rooms/${validRoomId}/decisions`;
   const unsubDec = onSnapshot(
-    query(collection(db, decPath), where('roomCode', '==', code)),
+    collection(db, decPath),
     (snapshot) => {
       const nextMap = new Map<string, JoinDecisionRecord>();
       for (const d of snapshot.docs) {
@@ -932,7 +1083,7 @@ export function subscribeCreatorRoomState(
           name: typeof data.name === 'string' ? data.name : '',
           rank: typeof data.rank === 'string' ? data.rank : '',
           status: data.status === 'approved' ? 'approved' : 'rejected',
-          roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
+          uid: typeof data.uid === 'string' ? data.uid : undefined,
           ts: toDateOrNull(data.ts),
         });
       }
@@ -954,7 +1105,7 @@ export function subscribeCreatorRoomState(
 
   const histPath = `rooms/${validRoomId}/memberHistory`;
   const unsubHist = onSnapshot(
-    query(collection(db, histPath), where('roomCode', '==', code)),
+    collection(db, histPath),
     (snapshot) => {
       history = snapshot.docs
         .map((d) => {
@@ -1003,8 +1154,28 @@ export async function approveJoinRequest(
   chosenRank?: string
 ): Promise<{ memberId: string }> {
   const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   const rank = (chosenRank || request.requestedRank).trim();
   const path = `rooms/${validRoomId}/decisions/${request.id}`;
+
+  let requesterUid = request.uid;
+  if (!requesterUid) {
+    const reqSnap = await getDoc(
+      doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
+    );
+    if (reqSnap.exists()) {
+      const rawUid = reqSnap.data().uid;
+      if (typeof rawUid === 'string' && rawUid.trim()) {
+        requesterUid = rawUid.trim();
+      }
+    }
+  }
+  if (!requesterUid) {
+    throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
+  }
 
   const decisionProofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
   const memberProofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
@@ -1032,9 +1203,10 @@ export async function approveJoinRequest(
       name: request.name,
       rank,
       status: 'approved',
-      roomCode: roomCode.trim(),
+      roomCode: code,
       preAllowed: false,
       isCreator: false,
+      userId: requesterUid,
       proofId: memberProofRef.id,
       createdAt: ts,
       updatedAt: ts,
@@ -1045,7 +1217,7 @@ export async function approveJoinRequest(
       name: request.name,
       rank,
       status: 'approved',
-      roomCode: roomCode.trim(),
+      uid: requesterUid,
       proofId: decisionProofRef.id,
       ts,
     });
@@ -1054,7 +1226,7 @@ export async function approveJoinRequest(
       memberName: request.name,
       eventType: 'joined',
       rank,
-      roomCode: roomCode.trim(),
+      roomCode: code,
       proofId: memberProofRef.id,
       ts,
     });
@@ -1073,7 +1245,27 @@ export async function rejectJoinRequest(
   request: JoinRequestRecord
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   const path = `rooms/${validRoomId}/decisions/${request.id}`;
+
+  let requesterUid = request.uid;
+  if (!requesterUid) {
+    const reqSnap = await getDoc(
+      doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
+    );
+    if (reqSnap.exists()) {
+      const rawUid = reqSnap.data().uid;
+      if (typeof rawUid === 'string' && rawUid.trim()) {
+        requesterUid = rawUid.trim();
+      }
+    }
+  }
+  if (!requesterUid) {
+    throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
+  }
 
   const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
   const decisionRef = doc(db, 'rooms', validRoomId, 'decisions', request.id);
@@ -1093,7 +1285,7 @@ export async function rejectJoinRequest(
       name: request.name,
       rank: request.requestedRank,
       status: 'rejected',
-      roomCode: roomCode.trim(),
+      uid: requesterUid,
       proofId: proofRef.id,
       ts,
     });
@@ -1112,6 +1304,10 @@ export async function addMemberByCreator(
   rank: string
 ): Promise<{ memberId: string }> {
   const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   const trimmedName = memberName.trim();
   const trimmedRank = rank.trim();
   if (!trimmedName || trimmedName.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
@@ -1137,7 +1333,7 @@ export async function addMemberByCreator(
       name: trimmedName,
       rank: trimmedRank,
       status: 'approved',
-      roomCode: roomCode.trim(),
+      roomCode: code,
       preAllowed: true,
       isCreator: false,
       proofId: proofRef.id,
@@ -1149,7 +1345,7 @@ export async function addMemberByCreator(
       memberName: trimmedName,
       eventType: 'joined',
       rank: trimmedRank,
-      roomCode: roomCode.trim(),
+      roomCode: code,
       proofId: proofRef.id,
       ts,
     });
@@ -1169,6 +1365,10 @@ export async function updateMemberRank(
   newRank: string
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   const trimmedRank = newRank.trim();
   if (!trimmedRank || trimmedRank === member.rank) return;
   const path = `rooms/${validRoomId}/members/${member.id}`;
@@ -1198,7 +1398,7 @@ export async function updateMemberRank(
       eventType: 'rank_changed',
       rank: trimmedRank,
       previousRank: member.rank,
-      roomCode: roomCode.trim(),
+      roomCode: code,
       proofId: proofRef.id,
       ts,
     });
@@ -1216,6 +1416,10 @@ export async function removeMember(
   member: RoomMemberRecord
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
   const path = `rooms/${validRoomId}/members/${member.id}`;
 
   const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
@@ -1242,7 +1446,7 @@ export async function removeMember(
       memberName: member.name,
       eventType: 'removed',
       rank: member.rank,
-      roomCode: roomCode.trim(),
+      roomCode: code,
       proofId: proofRef.id,
       ts,
     });
@@ -1262,6 +1466,8 @@ export interface UpdateRoomSettingsInput {
   code: string;
   ranks: string[];
   allowedMembers: Array<{ id?: string; name: string; rank: string }>;
+  creatorUidOverride?: string | null;
+  skipCallerRoomSync?: boolean;
 }
 
 export interface UpdateRoomSettingsResult {
@@ -1274,12 +1480,118 @@ export interface UpdateRoomSettingsResult {
   creatorName: string;
 }
 
+export type SyncSubcollectionName =
+  | 'joinRequests'
+  | 'memberHistory'
+  | 'messages';
+
+export interface SubcollectionCodeDoc {
+  subcollection: SyncSubcollectionName;
+  id: string;
+  roomCode: string;
+}
+
+export interface RoomDocMeta {
+  name?: string;
+  description?: string | null;
+  code: string;
+  ranks?: string[];
+  creatorUid?: string | null;
+}
+
+export interface RoomSettingsBatchOp {
+  kind: 'set' | 'update';
+  collectionPath: string;
+  docId?: string;
+  data: Record<string, unknown>;
+}
+
+export interface RoomSettingsDeps {
+  getCallerUid?: () => string;
+  readCreatorUserRoom?: (
+    uid: string,
+    roomId: string
+  ) => Promise<{ exists: boolean; roomCode?: string } | null>;
+  readRoomDoc?: (roomId: string) => Promise<RoomDocMeta | null>;
+  listAllMembers?: (roomId: string) => Promise<RoomMemberRecord[] | null>;
+  verifyMembersByCode?: (
+    roomId: string,
+    code: string
+  ) => Promise<RoomMemberRecord[]>;
+  collectSubcollectionCodeDocs?: (
+    roomId: string,
+    sub: SyncSubcollectionName,
+    oldCode: string,
+    newCode: string
+  ) => Promise<SubcollectionCodeDoc[]>;
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+  saveLocalCreatorSession?: (session: CreatorRoomSession) => void;
+}
+
+const MAX_BATCH_WRITE_OPS = 450;
+
+function makeFirestoreBatchCommitter(): {
+  allocateDocId: (collectionPath: string) => string;
+  commitBatchOps: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+} {
+  return {
+    allocateDocId: (collectionPath: string) => doc(collection(db, collectionPath)).id,
+    commitBatchOps: async (ops: RoomSettingsBatchOp[]) => {
+      if (ops.length === 0) return;
+      const batch = writeBatch(db);
+      const ts = serverTimestamp();
+      for (const op of ops) {
+        const ref = op.docId
+          ? doc(db, op.collectionPath, op.docId)
+          : doc(collection(db, op.collectionPath));
+        const resolvedData: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(op.data)) {
+          if (v === '__SERVER_TIMESTAMP__') {
+            resolvedData[k] = ts;
+          } else if (v === '__DELETE_FIELD__') {
+            resolvedData[k] = deleteField();
+          } else {
+            resolvedData[k] = v;
+          }
+        }
+        if (op.kind === 'set') {
+          batch.set(ref, resolvedData);
+        } else {
+          batch.update(ref, resolvedData);
+        }
+      }
+      await batch.commit();
+    },
+  };
+}
+
+function splitOpGroupsIntoBatches(
+  groups: RoomSettingsBatchOp[][]
+): RoomSettingsBatchOp[][] {
+  const batches: RoomSettingsBatchOp[][] = [];
+  let current: RoomSettingsBatchOp[] = [];
+  for (const group of groups) {
+    if (group.length === 0) continue;
+    if (current.length > 0 && current.length + group.length > MAX_BATCH_WRITE_OPS) {
+      batches.push(current);
+      current = [];
+    }
+    current.push(...group);
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
 export async function updateRoomSettings(
-  input: UpdateRoomSettingsInput
+  input: UpdateRoomSettingsInput,
+  deps?: RoomSettingsDeps
 ): Promise<UpdateRoomSettingsResult> {
   const validRoomId = assertValidRoomId(input.roomId);
-  const oldCode = input.oldCode.trim();
-  const newCode = input.code.trim();
+  const oldCode = normalizeRoomCode(input.oldCode);
+  const newCode = normalizeRoomCode(input.code);
   const name = input.name.trim();
   const description = input.description?.trim() ?? '';
   const creatorToken = input.creatorToken.trim();
@@ -1298,6 +1610,9 @@ export async function updateRoomSettings(
       `يجب ألا يتجاوز وصف الغرفة ${ROOM_CONSTRAINTS.descriptionMaxLength} حرفاً.`
     );
   }
+  if (!oldCode) {
+    throw new Error('تعذر التحقق من رمز الغرفة الحالي المخزن قبل الحفظ.');
+  }
   if (
     newCode.length < ROOM_CONSTRAINTS.codeMinLength ||
     newCode.length > ROOM_CONSTRAINTS.codeMaxLength
@@ -1307,23 +1622,196 @@ export async function updateRoomSettings(
     );
   }
 
-  const existingMembers = await verifyRoomCodeAndFetchMembers(validRoomId, oldCode);
+  const callerUid = deps?.getCallerUid
+    ? deps.getCallerUid()
+    : requireAuthenticatedUid();
+  const targetUserRoomsUid = input.skipCallerRoomSync
+    ? input.creatorUidOverride?.trim() || null
+    : callerUid;
+
+  // 1. Re-read live code from creator's userRooms record and live rooms/{roomId} doc BEFORE modifying anything.
+  let shouldSyncCreatorUserRoom = !input.skipCallerRoomSync;
+  let liveUserRoomCode: string | null = null;
+  if (targetUserRoomsUid) {
+    try {
+      const userRoomState = deps?.readCreatorUserRoom
+        ? await deps.readCreatorUserRoom(targetUserRoomsUid, validRoomId)
+        : await (async () => {
+            const snap = await getDoc(
+              doc(db, 'users', targetUserRoomsUid, 'rooms', validRoomId)
+            );
+            if (!snap.exists()) return { exists: false };
+            const data = snap.data();
+            return {
+              exists: true,
+              roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
+            };
+          })();
+
+      if (input.skipCallerRoomSync) {
+        shouldSyncCreatorUserRoom = Boolean(userRoomState?.exists);
+      }
+      if (userRoomState?.exists && userRoomState.roomCode) {
+        liveUserRoomCode = normalizeRoomCode(userRoomState.roomCode);
+      }
+    } catch (err) {
+      if (input.skipCallerRoomSync) {
+        shouldSyncCreatorUserRoom = false;
+      } else if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.GET,
+          `users/${targetUserRoomsUid}/rooms/${validRoomId}`
+        );
+      }
+    }
+  }
+
+  let liveRoomMeta: RoomDocMeta | null = null;
+  let roomDocReadable = false;
+  try {
+    liveRoomMeta = deps?.readRoomDoc
+      ? await deps.readRoomDoc(validRoomId)
+      : await (async () => {
+          const snap = await getDoc(doc(db, 'rooms', validRoomId));
+          if (!snap.exists()) return null;
+          const data = snap.data();
+          return {
+            name: typeof data.name === 'string' ? data.name : '',
+            description:
+              typeof data.description === 'string' ? data.description : null,
+            code: typeof data.code === 'string' ? data.code : '',
+            ranks: Array.isArray(data.ranks)
+              ? data.ranks.filter((r): r is string => typeof r === 'string')
+              : undefined,
+            creatorUid:
+              typeof data.creatorUid === 'string' ? data.creatorUid : null,
+          };
+        })();
+    roomDocReadable = true;
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.GET, `rooms/${validRoomId}`);
+    }
+  }
+
+  if (roomDocReadable && !liveRoomMeta) {
+    throw new Error('الغرفة غير موجودة.');
+  }
+
+  const liveRoomCode = liveRoomMeta?.code
+    ? normalizeRoomCode(liveRoomMeta.code)
+    : null;
+
+  if (liveUserRoomCode && liveUserRoomCode !== oldCode) {
+    throw new Error(
+      `تغيّر الرمز الحي في سجل المنشئ إلى (${liveUserRoomCode}) بدلاً من الرمز المخزن (${oldCode}). تم إيقاف الحفظ لتجنب انقسام الغرفة؛ أعد تحميل الصفحة أو استخدم «إصلاح رمز الغرفة».`
+    );
+  }
+  if (liveRoomCode && liveRoomCode !== oldCode) {
+    throw new Error(
+      `تغيّر الرمز الفعلي للغرفة إلى (${liveRoomCode}) بدلاً من الرمز المخزن (${oldCode}). تم إيقاف الحفظ لتجنب انقسام الغرفة؛ أعد تحميل الصفحة أو استخدم «إصلاح رمز الغرفة».`
+    );
+  }
+  if (liveRoomCode && liveUserRoomCode && liveRoomCode !== liveUserRoomCode) {
+    throw new Error(
+      'تم رصد اختلاف بين رمز الغرفة الفعلي وسجل المنشئ. استخدم زر «إصلاح رمز الغرفة» لتوحيد الرمز أولاً قبل حفظ الإعدادات.'
+    );
+  }
+
+  // 2. Fetch existing members (preferring full creator list when allowed so stragglers are synced too).
+  let existingMembers: RoomMemberRecord[] | null = null;
+  try {
+    existingMembers = deps?.listAllMembers
+      ? await deps.listAllMembers(validRoomId)
+      : await (async () => {
+          const snap = await getDocs(
+            collection(db, 'rooms', validRoomId, 'members')
+          );
+          return snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
+        })();
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      handleFirestoreError(
+        err,
+        OperationType.LIST,
+        `rooms/${validRoomId}/members`
+      );
+    }
+  }
+
+  if (!existingMembers || (!liveRoomCode && !liveUserRoomCode)) {
+    const verifiedMembers = deps?.verifyMembersByCode
+      ? await deps.verifyMembersByCode(validRoomId, oldCode)
+      : await verifyRoomCodeAndFetchMembers(validRoomId, oldCode, {
+          readRoomDoc: deps?.readRoomDoc,
+        });
+    if (!existingMembers || existingMembers.length === 0) {
+      existingMembers = verifiedMembers;
+    }
+  } else if (existingMembers.length === 0) {
+    throw new Error('الرمز غير صحيح');
+  }
+
   const codeChanged = newCode !== oldCode;
 
-  let codeSyncRefs: DocumentReference[] = [];
-  if (codeChanged) {
-    const subcollections = ['joinRequests', 'decisions', 'memberHistory', 'messages'] as const;
-    const snapshots = await Promise.all(
-      subcollections.map((sub) =>
-        getDocs(
-          query(
-            collection(db, 'rooms', validRoomId, sub),
-            where('roomCode', '==', oldCode)
-          )
+  const subcollections: readonly SyncSubcollectionName[] = [
+    'joinRequests',
+    'memberHistory',
+    'messages',
+  ];
+
+  const defaultCollectSubDocs = async (
+    sub: SyncSubcollectionName
+  ): Promise<SubcollectionCodeDoc[]> => {
+    try {
+      const allSnap = await getDocs(collection(db, 'rooms', validRoomId, sub));
+      return allSnap.docs
+        .map((d) => {
+          const rawCode =
+            typeof d.data().roomCode === 'string' ? d.data().roomCode : '';
+          return {
+            subcollection: sub,
+            id: d.id,
+            roomCode: rawCode,
+          };
+        })
+        .filter((item) => item.roomCode !== newCode);
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.LIST,
+          `rooms/${validRoomId}/${sub}`
+        );
+      }
+      const qSnap = await getDocs(
+        query(
+          collection(db, 'rooms', validRoomId, sub),
+          where('roomCode', '==', oldCode)
         )
+      );
+      return qSnap.docs.map((d) => ({
+        subcollection: sub,
+        id: d.id,
+        roomCode:
+          typeof d.data().roomCode === 'string'
+            ? d.data().roomCode
+            : oldCode,
+      }));
+    }
+  };
+
+  let codeSyncDocs: SubcollectionCodeDoc[] = [];
+  if (codeChanged) {
+    const nested = await Promise.all(
+      subcollections.map((sub) =>
+        deps?.collectSubcollectionCodeDocs
+          ? deps.collectSubcollectionCodeDocs(validRoomId, sub, oldCode, newCode)
+          : defaultCollectSubDocs(sub)
       )
     );
-    codeSyncRefs = snapshots.flatMap((snap) => snap.docs.map((d) => d.ref));
+    codeSyncDocs = nested.flat();
   }
 
   const creatorMember = existingMembers.find((m) => m.isCreator) ?? null;
@@ -1361,292 +1849,521 @@ export async function updateRoomSettings(
     });
   }
 
-  const creatorUid = requireAuthenticatedUid();
-  const path = `rooms/${validRoomId}`;
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
+  const defaultBatcher = makeFirestoreBatchCommitter();
+  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+  const saveLocalSession = deps?.saveLocalCreatorSession ?? saveCreatorRoomSession;
 
-    const roomProofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-    batch.set(roomProofRef, {
-      creatorToken,
-      action: 'update_room_settings',
-      targetId: validRoomId,
-      ts,
-    });
+  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
+  const membersPath = `rooms/${validRoomId}/members`;
+  const historyPath = `rooms/${validRoomId}/memberHistory`;
+  const creatorRank = ranks[0];
 
-    batch.update(doc(db, 'rooms', validRoomId), {
-      name,
-      description: description ? description : deleteField(),
-      code: newCode,
-      ranks,
-      proofId: roomProofRef.id,
-      updatedAt: ts,
-    });
+  // Build rollback tracking for multi-batch resilience.
+  interface RollbackMemberEntry {
+    memberId: string;
+    isNew: boolean;
+    prevStatus: 'approved' | 'removed';
+    prevRank: string;
+    prevCode: string;
+    prevPreAllowed: boolean;
+  }
+  const rollbackMembers: RollbackMemberEntry[] = [];
+  const rollbackSubDocs: SubcollectionCodeDoc[] = [];
 
-    batch.update(doc(db, 'roomSearch', validRoomId), {
-      name,
-      description: description ? description : deleteField(),
-      ranks,
-      updatedAt: ts,
-    });
-
-    // Sync creator member record and user room directory.
-    const creatorRank = ranks[0];
-    batch.set(doc(db, 'users', creatorUid, 'rooms', validRoomId), {
-      roomId: validRoomId,
-      roomName: name,
-      role: 'creator',
-      roomCode: newCode,
-      creatorToken,
-      ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
-      memberName: creatorName,
-      rank: creatorRank,
-      updatedAt: ts,
-    });
-
-    if (creatorMember && (creatorMember.rank !== creatorRank || codeChanged)) {
-      const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-      batch.set(proofRef, {
+  const roomProofId = allocateDocId(proofsPath);
+  const coreGroup: RoomSettingsBatchOp[] = [
+    {
+      kind: 'set',
+      collectionPath: proofsPath,
+      docId: roomProofId,
+      data: {
         creatorToken,
-        action: 'update_member_rank',
-        targetId: creatorMember.id,
-        ts,
-      });
-      batch.update(doc(db, 'rooms', validRoomId, 'members', creatorMember.id), {
-        rank: creatorRank,
+        action: 'update_room_settings',
+        targetId: validRoomId,
+        ts: '__SERVER_TIMESTAMP__',
+      },
+    },
+    {
+      kind: 'update',
+      collectionPath: 'rooms',
+      docId: validRoomId,
+      data: {
+        name,
+        description: description ? description : '__DELETE_FIELD__',
+        code: newCode,
+        ranks,
+        proofId: roomProofId,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    },
+    {
+      kind: 'update',
+      collectionPath: 'roomSearch',
+      docId: validRoomId,
+      data: {
+        name,
+        description: description ? description : '__DELETE_FIELD__',
+        ranks,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    },
+  ];
+
+  if (shouldSyncCreatorUserRoom && targetUserRoomsUid) {
+    coreGroup.push({
+      kind: 'set',
+      collectionPath: `users/${targetUserRoomsUid}/rooms`,
+      docId: validRoomId,
+      data: {
+        roomId: validRoomId,
+        roomName: name,
+        role: 'creator',
         roomCode: newCode,
-        proofId: proofRef.id,
-        updatedAt: ts,
-      });
-      if (creatorMember.rank !== creatorRank) {
-        const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-        batch.set(histRef, {
+        creatorToken,
+        ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
+        memberName: creatorName,
+        rank: creatorRank,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    });
+  }
+
+  // Keep every [proof, member, optionalHistory] tuple atomic within its group.
+  const memberGroups: Array<{
+    ops: RoomSettingsBatchOp[];
+    rollback: RollbackMemberEntry;
+  }> = [];
+
+  if (
+    creatorMember &&
+    (creatorMember.rank !== creatorRank ||
+      codeChanged ||
+      normalizeRoomCode(creatorMember.roomCode ?? '') !== newCode)
+  ) {
+    const proofId = allocateDocId(proofsPath);
+    const ops: RoomSettingsBatchOp[] = [
+      {
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: proofId,
+        data: {
+          creatorToken,
+          action: 'update_member_rank',
+          targetId: creatorMember.id,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      },
+      {
+        kind: 'update',
+        collectionPath: membersPath,
+        docId: creatorMember.id,
+        data: {
+          rank: creatorRank,
+          roomCode: newCode,
+          proofId,
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      },
+    ];
+    if (creatorMember.rank !== creatorRank) {
+      ops.push({
+        kind: 'set',
+        collectionPath: historyPath,
+        docId: allocateDocId(historyPath),
+        data: {
           memberId: creatorMember.id,
           memberName: creatorMember.name,
           eventType: 'rank_changed',
           rank: creatorRank,
           previousRank: creatorMember.rank,
           roomCode: newCode,
-          proofId: proofRef.id,
-          ts,
-        });
-      }
+          proofId,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      });
     }
+    memberGroups.push({
+      ops,
+      rollback: {
+        memberId: creatorMember.id,
+        isNew: false,
+        prevStatus: creatorMember.status,
+        prevRank: creatorMember.rank,
+        prevCode: creatorMember.roomCode ?? oldCode,
+        prevPreAllowed: creatorMember.preAllowed,
+      },
+    });
+  }
 
-    const handledExistingIds = new Set<string>();
+  const handledExistingIds = new Set<string>();
 
-    // Match existing active pre-allowed members with desired list.
-    for (const existingMember of existingPreAllowedActive) {
-      const matched =
-        desiredAllowed.find(
-          (d) =>
-            (d.id && d.id === existingMember.id) ||
-            d.name.toLowerCase() === existingMember.name.toLowerCase()
-        ) ?? null;
+  for (const existingMember of existingPreAllowedActive) {
+    const matched =
+      desiredAllowed.find(
+        (d) =>
+          (d.id && d.id === existingMember.id) ||
+          d.name.toLowerCase() === existingMember.name.toLowerCase()
+      ) ?? null;
 
-      if (matched) {
-        handledExistingIds.add(matched.name.toLowerCase());
-        const nextRank = matched.rank;
-        if (nextRank !== existingMember.rank || codeChanged) {
-          const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-          batch.set(proofRef, {
-            creatorToken,
-            action: 'update_member_rank',
-            targetId: existingMember.id,
-            ts,
-          });
-          batch.update(
-            doc(db, 'rooms', validRoomId, 'members', existingMember.id),
-            {
+    if (matched) {
+      handledExistingIds.add(matched.name.toLowerCase());
+      const nextRank = matched.rank;
+      if (
+        nextRank !== existingMember.rank ||
+        codeChanged ||
+        normalizeRoomCode(existingMember.roomCode ?? '') !== newCode
+      ) {
+        const proofId = allocateDocId(proofsPath);
+        const ops: RoomSettingsBatchOp[] = [
+          {
+            kind: 'set',
+            collectionPath: proofsPath,
+            docId: proofId,
+            data: {
+              creatorToken,
+              action: 'update_member_rank',
+              targetId: existingMember.id,
+              ts: '__SERVER_TIMESTAMP__',
+            },
+          },
+          {
+            kind: 'update',
+            collectionPath: membersPath,
+            docId: existingMember.id,
+            data: {
               rank: nextRank,
               roomCode: newCode,
-              proofId: proofRef.id,
-              updatedAt: ts,
-            }
-          );
-          if (nextRank !== existingMember.rank) {
-            const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-            batch.set(histRef, {
+              proofId,
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          },
+        ];
+        if (nextRank !== existingMember.rank) {
+          ops.push({
+            kind: 'set',
+            collectionPath: historyPath,
+            docId: allocateDocId(historyPath),
+            data: {
               memberId: existingMember.id,
               memberName: existingMember.name,
               eventType: 'rank_changed',
               rank: nextRank,
               previousRank: existingMember.rank,
               roomCode: newCode,
-              proofId: proofRef.id,
-              ts,
-            });
-          }
+              proofId,
+              ts: '__SERVER_TIMESTAMP__',
+            },
+          });
         }
-      } else {
-        // Creator removed this member from the allowed list -> set status to removed.
-        const safeRank = ranks.includes(existingMember.rank)
-          ? existingMember.rank
-          : ranks[ranks.length - 1];
-        const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-        batch.set(proofRef, {
-          creatorToken,
-          action: 'remove_member',
-          targetId: existingMember.id,
-          ts,
+        memberGroups.push({
+          ops,
+          rollback: {
+            memberId: existingMember.id,
+            isNew: false,
+            prevStatus: existingMember.status,
+            prevRank: existingMember.rank,
+            prevCode: existingMember.roomCode ?? oldCode,
+            prevPreAllowed: existingMember.preAllowed,
+          },
         });
-        batch.update(
-          doc(db, 'rooms', validRoomId, 'members', existingMember.id),
-          {
+      }
+    } else {
+      const safeRank = ranks.includes(existingMember.rank)
+        ? existingMember.rank
+        : ranks[ranks.length - 1];
+      const proofId = allocateDocId(proofsPath);
+      const ops: RoomSettingsBatchOp[] = [
+        {
+          kind: 'set',
+          collectionPath: proofsPath,
+          docId: proofId,
+          data: {
+            creatorToken,
+            action: 'remove_member',
+            targetId: existingMember.id,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'update',
+          collectionPath: membersPath,
+          docId: existingMember.id,
+          data: {
             status: 'removed',
             rank: safeRank,
             roomCode: newCode,
-            proofId: proofRef.id,
-            updatedAt: ts,
-          }
-        );
-        const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-        batch.set(histRef, {
+            proofId,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: allocateDocId(historyPath),
+          data: {
+            memberId: existingMember.id,
+            memberName: existingMember.name,
+            eventType: 'removed',
+            rank: safeRank,
+            roomCode: newCode,
+            proofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ];
+      memberGroups.push({
+        ops,
+        rollback: {
           memberId: existingMember.id,
-          memberName: existingMember.name,
-          eventType: 'removed',
-          rank: safeRank,
-          roomCode: newCode,
-          proofId: proofRef.id,
-          ts,
-        });
-      }
+          isNew: false,
+          prevStatus: existingMember.status,
+          prevRank: existingMember.rank,
+          prevCode: existingMember.roomCode ?? oldCode,
+          prevPreAllowed: existingMember.preAllowed,
+        },
+      });
     }
+  }
 
-    // Sync any non-pre-allowed approved members or removed records if rank was deleted or code changed.
-    for (const m of otherMembers) {
-      const desiredMatch =
-        m.status === 'approved'
-          ? desiredAllowed.find(
-              (d) =>
-                !handledExistingIds.has(d.name.toLowerCase()) &&
-                d.name.toLowerCase() === m.name.toLowerCase()
-            )
-          : undefined;
+  for (const m of otherMembers) {
+    const desiredMatch =
+      m.status === 'approved'
+        ? desiredAllowed.find(
+            (d) =>
+              !handledExistingIds.has(d.name.toLowerCase()) &&
+              d.name.toLowerCase() === m.name.toLowerCase()
+          )
+        : undefined;
 
-      if (desiredMatch) {
-        handledExistingIds.add(desiredMatch.name.toLowerCase());
-        const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-        batch.set(proofRef, {
-          creatorToken,
-          action: 'update_member_rank',
-          targetId: m.id,
-          ts,
-        });
-        batch.update(doc(db, 'rooms', validRoomId, 'members', m.id), {
-          preAllowed: true,
-          rank: desiredMatch.rank,
-          roomCode: newCode,
-          proofId: proofRef.id,
-          updatedAt: ts,
-        });
-        if (desiredMatch.rank !== m.rank) {
-          const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-          batch.set(histRef, {
+    if (desiredMatch) {
+      handledExistingIds.add(desiredMatch.name.toLowerCase());
+      const proofId = allocateDocId(proofsPath);
+      const ops: RoomSettingsBatchOp[] = [
+        {
+          kind: 'set',
+          collectionPath: proofsPath,
+          docId: proofId,
+          data: {
+            creatorToken,
+            action: 'update_member_rank',
+            targetId: m.id,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'update',
+          collectionPath: membersPath,
+          docId: m.id,
+          data: {
+            preAllowed: true,
+            rank: desiredMatch.rank,
+            roomCode: newCode,
+            proofId,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ];
+      if (desiredMatch.rank !== m.rank) {
+        ops.push({
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: allocateDocId(historyPath),
+          data: {
             memberId: m.id,
             memberName: m.name,
             eventType: 'rank_changed',
             rank: desiredMatch.rank,
             previousRank: m.rank,
             roomCode: newCode,
-            proofId: proofRef.id,
-            ts,
-          });
-        }
-        continue;
+            proofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        });
       }
+      memberGroups.push({
+        ops,
+        rollback: {
+          memberId: m.id,
+          isNew: false,
+          prevStatus: m.status,
+          prevRank: m.rank,
+          prevCode: m.roomCode ?? oldCode,
+          prevPreAllowed: m.preAllowed,
+        },
+      });
+      continue;
+    }
 
-      const rankWasRemoved = !ranks.includes(m.rank);
-      const targetRank = rankWasRemoved ? ranks[ranks.length - 1] : m.rank;
-      if (codeChanged || (m.status === 'approved' && rankWasRemoved)) {
-        const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-        batch.set(proofRef, {
-          creatorToken,
-          action: 'update_member_rank',
-          targetId: m.id,
-          ts,
-        });
-        batch.update(doc(db, 'rooms', validRoomId, 'members', m.id), {
-          rank: targetRank,
-          roomCode: newCode,
-          proofId: proofRef.id,
-          updatedAt: ts,
-        });
-        if (m.status === 'approved' && rankWasRemoved) {
-          const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-          batch.set(histRef, {
+    const rankWasRemoved = !ranks.includes(m.rank);
+    const targetRank = rankWasRemoved ? ranks[ranks.length - 1] : m.rank;
+    if (
+      codeChanged ||
+      normalizeRoomCode(m.roomCode ?? '') !== newCode ||
+      (m.status === 'approved' && rankWasRemoved)
+    ) {
+      const proofId = allocateDocId(proofsPath);
+      const ops: RoomSettingsBatchOp[] = [
+        {
+          kind: 'set',
+          collectionPath: proofsPath,
+          docId: proofId,
+          data: {
+            creatorToken,
+            action: 'update_member_rank',
+            targetId: m.id,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'update',
+          collectionPath: membersPath,
+          docId: m.id,
+          data: {
+            rank: targetRank,
+            roomCode: newCode,
+            proofId,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ];
+      if (m.status === 'approved' && rankWasRemoved) {
+        ops.push({
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: allocateDocId(historyPath),
+          data: {
             memberId: m.id,
             memberName: m.name,
             eventType: 'rank_changed',
             rank: targetRank,
             previousRank: m.rank,
             roomCode: newCode,
-            proofId: proofRef.id,
-            ts,
-          });
-        }
+            proofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        });
       }
-    }
-
-    // Add newly requested allowed members.
-    for (const draft of desiredAllowed) {
-      if (handledExistingIds.has(draft.name.toLowerCase())) {
-        continue;
-      }
-      const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-      const memberRef = doc(collection(db, 'rooms', validRoomId, 'members'));
-      const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-
-      batch.set(proofRef, {
-        creatorToken,
-        action: 'add_member',
-        targetId: memberRef.id,
-        ts,
-      });
-      batch.set(memberRef, {
-        name: draft.name,
-        rank: draft.rank,
-        status: 'approved',
-        roomCode: newCode,
-        preAllowed: true,
-        isCreator: false,
-        proofId: proofRef.id,
-        createdAt: ts,
-        updatedAt: ts,
-      });
-      batch.set(histRef, {
-        memberId: memberRef.id,
-        memberName: draft.name,
-        eventType: 'joined',
-        rank: draft.rank,
-        roomCode: newCode,
-        proofId: proofRef.id,
-        ts,
+      memberGroups.push({
+        ops,
+        rollback: {
+          memberId: m.id,
+          isNew: false,
+          prevStatus: m.status,
+          prevRank: m.rank,
+          prevCode: m.roomCode ?? oldCode,
+          prevPreAllowed: m.preAllowed,
+        },
       });
     }
+  }
 
-    await batch.commit();
+  for (const draft of desiredAllowed) {
+    if (handledExistingIds.has(draft.name.toLowerCase())) {
+      continue;
+    }
+    const proofId = allocateDocId(proofsPath);
+    const memberId = allocateDocId(membersPath);
+    const histId = allocateDocId(historyPath);
+
+    memberGroups.push({
+      ops: [
+        {
+          kind: 'set',
+          collectionPath: proofsPath,
+          docId: proofId,
+          data: {
+            creatorToken,
+            action: 'add_member',
+            targetId: memberId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'set',
+          collectionPath: membersPath,
+          docId: memberId,
+          data: {
+            name: draft.name,
+            rank: draft.rank,
+            status: 'approved',
+            roomCode: newCode,
+            preAllowed: true,
+            isCreator: false,
+            proofId,
+            createdAt: '__SERVER_TIMESTAMP__',
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+        {
+          kind: 'set',
+          collectionPath: historyPath,
+          docId: histId,
+          data: {
+            memberId,
+            memberName: draft.name,
+            eventType: 'joined',
+            rank: draft.rank,
+            roomCode: newCode,
+            proofId,
+            ts: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ],
+      rollback: {
+        memberId,
+        isNew: true,
+        prevStatus: 'approved',
+        prevRank: draft.rank,
+        prevCode: oldCode,
+        prevPreAllowed: true,
+      },
+    });
+  }
+
+  const allPrimaryGroups: RoomSettingsBatchOp[][] = [
+    coreGroup,
+    ...memberGroups.map((g) => g.ops),
+  ];
+  const primaryBatches = splitOpGroupsIntoBatches(allPrimaryGroups);
+  const path = `rooms/${validRoomId}`;
+  let committedPrimaryBatches = 0;
+
+  try {
+    for (let i = 0; i < primaryBatches.length; i++) {
+      await commitBatchOps(primaryBatches[i]);
+      committedPrimaryBatches = i + 1;
+    }
+
+    if (committedPrimaryBatches > 0) {
+      rollbackMembers.push(...memberGroups.map((g) => g.rollback));
+    }
 
     // Sync roomCode across existing messages, requests, decisions, and history in chunks.
-    for (let i = 0; i < codeSyncRefs.length; i += 400) {
-      const chunkBatch = writeBatch(db);
-      const chunk = codeSyncRefs.slice(i, i + 400);
-      for (const ref of chunk) {
-        chunkBatch.update(ref, { roomCode: newCode });
-      }
-      await chunkBatch.commit();
+    for (let i = 0; i < codeSyncDocs.length; i += 400) {
+      const chunk = codeSyncDocs.slice(i, i + 400);
+      await commitBatchOps(
+        chunk.map((item) => ({
+          kind: 'update' as const,
+          collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
+          docId: item.id,
+          data: { roomCode: newCode },
+        }))
+      );
+      rollbackSubDocs.push(...chunk);
     }
 
-    saveCreatorRoomSession({
-      roomId: validRoomId,
-      roomName: name,
-      code: newCode,
-      creatorToken,
-      creatorMemberId,
-      creatorName,
-      ranks,
-    });
+    if (!input.skipCallerRoomSync) {
+      saveLocalSession({
+        roomId: validRoomId,
+        roomName: name,
+        code: newCode,
+        creatorToken,
+        creatorMemberId,
+        creatorName,
+        ranks,
+      });
+    }
 
     return {
       roomId: validRoomId,
@@ -1658,8 +2375,584 @@ export async function updateRoomSettings(
       creatorName,
     };
   } catch (error) {
+    // If Batch 0 already committed rooms.code = newCode and a later batch failed,
+    // roll back rooms.code, userRoom, members, and subcollection docs back to oldCode.
+    if (committedPrimaryBatches > 0 && codeChanged) {
+      try {
+        const prevRoomName = liveRoomMeta?.name || name;
+        const prevRoomDesc =
+          liveRoomMeta?.description !== undefined
+            ? liveRoomMeta.description
+            : description || null;
+        const prevRanks =
+          liveRoomMeta?.ranks && liveRoomMeta.ranks.length > 0
+            ? liveRoomMeta.ranks
+            : ranks;
+
+        const rbRoomProofId = allocateDocId(proofsPath);
+        const rbCoreGroup: RoomSettingsBatchOp[] = [
+          {
+            kind: 'set',
+            collectionPath: proofsPath,
+            docId: rbRoomProofId,
+            data: {
+              creatorToken,
+              action: 'update_room_settings',
+              targetId: validRoomId,
+              ts: '__SERVER_TIMESTAMP__',
+            },
+          },
+          {
+            kind: 'update',
+            collectionPath: 'rooms',
+            docId: validRoomId,
+            data: {
+              name: prevRoomName,
+              description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
+              code: oldCode,
+              ranks: prevRanks,
+              proofId: rbRoomProofId,
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          },
+          {
+            kind: 'update',
+            collectionPath: 'roomSearch',
+            docId: validRoomId,
+            data: {
+              name: prevRoomName,
+              description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
+              ranks: prevRanks,
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          },
+        ];
+
+        if (shouldSyncCreatorUserRoom && targetUserRoomsUid) {
+          rbCoreGroup.push({
+            kind: 'set',
+            collectionPath: `users/${targetUserRoomsUid}/rooms`,
+            docId: validRoomId,
+            data: {
+              roomId: validRoomId,
+              roomName: prevRoomName,
+              role: 'creator',
+              roomCode: oldCode,
+              creatorToken,
+              ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
+              memberName: creatorName,
+              rank: prevRanks[0],
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          });
+        }
+
+        const rbMemberGroups: RoomSettingsBatchOp[][] = [];
+        for (const m of existingMembers) {
+          const proofId = allocateDocId(proofsPath);
+          const safePrevRank = prevRanks.includes(m.rank)
+            ? m.rank
+            : prevRanks[prevRanks.length - 1];
+          const prevCode = m.roomCode ?? oldCode;
+          rbMemberGroups.push([
+            {
+              kind: 'set',
+              collectionPath: proofsPath,
+              docId: proofId,
+              data: {
+                creatorToken,
+                action: 'update_member_rank',
+                targetId: m.id,
+                ts: '__SERVER_TIMESTAMP__',
+              },
+            },
+            {
+              kind: 'update',
+              collectionPath: membersPath,
+              docId: m.id,
+              data: m.isCreator
+                ? {
+                    rank: safePrevRank,
+                    roomCode: prevCode,
+                    proofId,
+                    updatedAt: '__SERVER_TIMESTAMP__',
+                  }
+                : {
+                    status: m.status,
+                    preAllowed: m.preAllowed,
+                    rank: safePrevRank,
+                    roomCode: prevCode,
+                    proofId,
+                    updatedAt: '__SERVER_TIMESTAMP__',
+                  },
+            },
+          ]);
+        }
+
+        // Also update any newly added members from rollbackMembers to oldCode & removed so nothing leaks under newCode.
+        for (const added of rollbackMembers) {
+          if (!added.isNew) continue;
+          const proofId = allocateDocId(proofsPath);
+          const safePrevRank = prevRanks[prevRanks.length - 1];
+          rbMemberGroups.push([
+            {
+              kind: 'set',
+              collectionPath: proofsPath,
+              docId: proofId,
+              data: {
+                creatorToken,
+                action: 'remove_member',
+                targetId: added.memberId,
+                ts: '__SERVER_TIMESTAMP__',
+              },
+            },
+            {
+              kind: 'update',
+              collectionPath: membersPath,
+              docId: added.memberId,
+              data: {
+                status: 'removed',
+                rank: safePrevRank,
+                roomCode: oldCode,
+                proofId,
+                updatedAt: '__SERVER_TIMESTAMP__',
+              },
+            },
+          ]);
+        }
+
+        const rbBatches = splitOpGroupsIntoBatches([rbCoreGroup, ...rbMemberGroups]);
+        for (const rbBatch of rbBatches) {
+          await commitBatchOps(rbBatch);
+        }
+
+        for (let i = 0; i < rollbackSubDocs.length; i += 400) {
+          const chunk = rollbackSubDocs.slice(i, i + 400);
+          await commitBatchOps(
+            chunk.map((item) => ({
+              kind: 'update' as const,
+              collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
+              docId: item.id,
+              data: { roomCode: item.roomCode || oldCode },
+            }))
+          );
+        }
+      } catch {
+        // Ignore secondary rollback failure; primary failure error below reports split warning.
+      }
+      throw new Error(
+        'تعذّر إكمال مزامنة رمز الغرفة لجميع الأعضاء والسجلات، وتمت استعادة الرمز القديم لتجنب انقسام الغرفة.'
+      );
+    }
+
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export interface RepairRoomCodeInput {
+  roomId: string;
+  creatorToken: string;
+  fallbackCode?: string;
+  creatorUidOverride?: string | null;
+  skipCallerRoomSync?: boolean;
+  extraCandidateCodes?: string[];
+}
+
+export interface RepairRoomCodeResult {
+  roomId: string;
+  code: string;
+  updatedMembersCount: number;
+  updatedRecordsCount: number;
+  totalMembersCount: number;
+}
+
+export interface RepairRoomCodeDeps {
+  getCallerUid?: () => string;
+  readRoomDoc?: (roomId: string) => Promise<RoomDocMeta | null>;
+  readCreatorUserRoom?: (
+    uid: string,
+    roomId: string
+  ) => Promise<{ exists: boolean; roomCode?: string; memberId?: string; memberName?: string; roomName?: string; rank?: string } | null>;
+  listAllMembers?: (roomId: string) => Promise<RoomMemberRecord[]>;
+  listSubcollectionDocs?: (
+    roomId: string,
+    sub: SyncSubcollectionName,
+    candidateCodes: string[]
+  ) => Promise<SubcollectionCodeDoc[]>;
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+  saveLocalCreatorSession?: (session: CreatorRoomSession) => void;
+}
+
+export async function repairRoomCodeSync(
+  input: RepairRoomCodeInput,
+  deps?: RepairRoomCodeDeps
+): Promise<RepairRoomCodeResult> {
+  const validRoomId = assertValidRoomId(input.roomId);
+  const creatorToken = input.creatorToken.trim();
+  if (!creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
+  }
+
+  const callerUid = deps?.getCallerUid
+    ? deps.getCallerUid()
+    : requireAuthenticatedUid();
+  const targetUserRoomsUid = input.skipCallerRoomSync
+    ? input.creatorUidOverride?.trim() || null
+    : callerUid;
+
+  let roomMeta: RoomDocMeta | null = null;
+  try {
+    roomMeta = deps?.readRoomDoc
+      ? await deps.readRoomDoc(validRoomId)
+      : await (async () => {
+          const snap = await getDoc(doc(db, 'rooms', validRoomId));
+          if (!snap.exists()) return null;
+          const data = snap.data();
+          return {
+            name: typeof data.name === 'string' ? data.name : '',
+            description:
+              typeof data.description === 'string' ? data.description : null,
+            code: typeof data.code === 'string' ? data.code : '',
+            ranks: Array.isArray(data.ranks)
+              ? data.ranks.filter((r): r is string => typeof r === 'string')
+              : undefined,
+            creatorUid:
+              typeof data.creatorUid === 'string' ? data.creatorUid : null,
+          };
+        })();
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.GET, `rooms/${validRoomId}`);
+    }
+  }
+
+  let userRoomMeta: {
+    exists: boolean;
+    roomCode?: string;
+    memberId?: string;
+    memberName?: string;
+    roomName?: string;
+    rank?: string;
+  } | null = null;
+  if (targetUserRoomsUid) {
+    try {
+      userRoomMeta = deps?.readCreatorUserRoom
+        ? await deps.readCreatorUserRoom(targetUserRoomsUid, validRoomId)
+        : await (async () => {
+            const snap = await getDoc(
+              doc(db, 'users', targetUserRoomsUid, 'rooms', validRoomId)
+            );
+            if (!snap.exists()) return { exists: false };
+            const d = snap.data();
+            return {
+              exists: true,
+              roomCode: typeof d.roomCode === 'string' ? d.roomCode : '',
+              memberId: typeof d.memberId === 'string' ? d.memberId : undefined,
+              memberName:
+                typeof d.memberName === 'string' ? d.memberName : undefined,
+              roomName: typeof d.roomName === 'string' ? d.roomName : undefined,
+              rank: typeof d.rank === 'string' ? d.rank : undefined,
+            };
+          })();
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.GET,
+          `users/${targetUserRoomsUid}/rooms/${validRoomId}`
+        );
+      }
+    }
+  }
+
+  const rawRoomDocCode = roomMeta?.code ?? '';
+  const targetCode = normalizeRoomCode(
+    rawRoomDocCode || userRoomMeta?.roomCode || input.fallbackCode || ''
+  );
+  if (!targetCode) {
+    throw new Error('تعذّر تحديد رمز الغرفة الحالي لإعادة المزامنة.');
+  }
+
+  const candidateCodeSet = new Set<string>();
+  const addCandidate = (raw?: string | null) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (trimmed) candidateCodeSet.add(trimmed);
+    const norm = normalizeRoomCode(raw);
+    if (norm) candidateCodeSet.add(norm);
+  };
+  addCandidate(targetCode);
+  addCandidate(rawRoomDocCode);
+  addCandidate(userRoomMeta?.roomCode);
+  addCandidate(input.fallbackCode);
+  for (const extra of input.extraCandidateCodes ?? []) {
+    addCandidate(extra);
+  }
+  const candidateCodes = Array.from(candidateCodeSet);
+
+  // Fetch all members (full collection read for creators/developers, with fallback across candidate codes).
+  let allMembers: RoomMemberRecord[] = [];
+  if (deps?.listAllMembers) {
+    allMembers = await deps.listAllMembers(validRoomId);
+  } else {
+    try {
+      const snap = await getDocs(collection(db, 'rooms', validRoomId, 'members'));
+      allMembers = snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.LIST,
+          `rooms/${validRoomId}/members`
+        );
+      }
+      const seen = new Map<string, RoomMemberRecord>();
+      for (const cand of candidateCodes) {
+        try {
+          const qSnap = await getDocs(
+            query(
+              collection(db, 'rooms', validRoomId, 'members'),
+              where('roomCode', '==', cand)
+            )
+          );
+          for (const d of qSnap.docs) {
+            seen.set(d.id, mapMemberDoc(d.id, d.data()));
+          }
+        } catch {
+          // Candidate query denied; continue checking others.
+        }
+      }
+      allMembers = Array.from(seen.values());
+    }
+  }
+
+  const subcollections: readonly SyncSubcollectionName[] = [
+    'joinRequests',
+    'memberHistory',
+    'messages',
+  ];
+
+  const defaultListSub = async (
+    sub: SyncSubcollectionName
+  ): Promise<SubcollectionCodeDoc[]> => {
+    try {
+      const snap = await getDocs(collection(db, 'rooms', validRoomId, sub));
+      return snap.docs.map((d) => ({
+        subcollection: sub,
+        id: d.id,
+        roomCode: typeof d.data().roomCode === 'string' ? d.data().roomCode : '',
+      }));
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) {
+        handleFirestoreError(
+          err,
+          OperationType.LIST,
+          `rooms/${validRoomId}/${sub}`
+        );
+      }
+      const seen = new Map<string, SubcollectionCodeDoc>();
+      for (const cand of candidateCodes) {
+        try {
+          const qSnap = await getDocs(
+            query(
+              collection(db, 'rooms', validRoomId, sub),
+              where('roomCode', '==', cand)
+            )
+          );
+          for (const d of qSnap.docs) {
+            seen.set(d.id, {
+              subcollection: sub,
+              id: d.id,
+              roomCode:
+                typeof d.data().roomCode === 'string' ? d.data().roomCode : cand,
+            });
+          }
+        } catch {
+          // Candidate query denied; continue.
+        }
+      }
+      return Array.from(seen.values());
+    }
+  };
+
+  const subDocsNested = await Promise.all(
+    subcollections.map((sub) =>
+      deps?.listSubcollectionDocs
+        ? deps.listSubcollectionDocs(validRoomId, sub, candidateCodes)
+        : defaultListSub(sub)
+    )
+  );
+  const subDocsToSync = subDocsNested
+    .flat()
+    .filter((item) => item.roomCode !== targetCode);
+
+  const validRanks =
+    roomMeta?.ranks && roomMeta.ranks.length > 0
+      ? normalizeRanksList(roomMeta.ranks)
+      : [...DEFAULT_ROOM_RANKS];
+
+  const defaultBatcher = makeFirestoreBatchCommitter();
+  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+  const saveLocalSession = deps?.saveLocalCreatorSession ?? saveCreatorRoomSession;
+
+  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
+  const membersPath = `rooms/${validRoomId}/members`;
+
+  const creatorMember = allMembers.find((m) => m.isCreator) ?? null;
+  const resolvedRoomName =
+    roomMeta?.name?.trim() || userRoomMeta?.roomName?.trim() || validRoomId;
+
+  const coreGroup: RoomSettingsBatchOp[] = [];
+  if (roomMeta && roomMeta.code !== targetCode) {
+    const roomProofId = allocateDocId(proofsPath);
+    coreGroup.push(
+      {
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: roomProofId,
+        data: {
+          creatorToken,
+          action: 'update_room_settings',
+          targetId: validRoomId,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      },
+      {
+        kind: 'update',
+        collectionPath: 'rooms',
+        docId: validRoomId,
+        data: {
+          name: resolvedRoomName,
+          description: roomMeta.description
+            ? roomMeta.description
+            : '__DELETE_FIELD__',
+          code: targetCode,
+          ranks: validRanks,
+          proofId: roomProofId,
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      },
+      {
+        kind: 'update',
+        collectionPath: 'roomSearch',
+        docId: validRoomId,
+        data: {
+          name: resolvedRoomName,
+          description: roomMeta.description
+            ? roomMeta.description
+            : '__DELETE_FIELD__',
+          ranks: validRanks,
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      }
+    );
+  }
+
+  if (
+    !input.skipCallerRoomSync &&
+    targetUserRoomsUid &&
+    userRoomMeta?.exists !== false
+  ) {
+    coreGroup.push({
+      kind: 'set',
+      collectionPath: `users/${targetUserRoomsUid}/rooms`,
+      docId: validRoomId,
+      data: {
+        roomId: validRoomId,
+        roomName: resolvedRoomName,
+        role: 'creator',
+        roomCode: targetCode,
+        creatorToken,
+        ...(creatorMember?.id || userRoomMeta?.memberId
+          ? { memberId: creatorMember?.id || userRoomMeta?.memberId }
+          : {}),
+        memberName:
+          creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
+        rank: validRanks[0],
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    });
+  }
+
+  const membersNeedingSync = allMembers.filter(
+    (m) =>
+      m.roomCode !== targetCode ||
+      (roomMeta?.ranks && roomMeta.ranks.length > 0 && !validRanks.includes(m.rank))
+  );
+
+  const memberGroups: RoomSettingsBatchOp[][] = membersNeedingSync.map((m) => {
+    const proofId = allocateDocId(proofsPath);
+    const safeRank = validRanks.includes(m.rank)
+      ? m.rank
+      : validRanks[validRanks.length - 1];
+    return [
+      {
+        kind: 'set',
+        collectionPath: proofsPath,
+        docId: proofId,
+        data: {
+          creatorToken,
+          action: 'update_member_rank',
+          targetId: m.id,
+          ts: '__SERVER_TIMESTAMP__',
+        },
+      },
+      {
+        kind: 'update',
+        collectionPath: membersPath,
+        docId: m.id,
+        data: {
+          rank: safeRank,
+          roomCode: targetCode,
+          proofId,
+          updatedAt: '__SERVER_TIMESTAMP__',
+        },
+      },
+    ];
+  });
+
+  const primaryBatches = splitOpGroupsIntoBatches(
+    [coreGroup, ...memberGroups].filter((g) => g.length > 0)
+  );
+  for (const batchOps of primaryBatches) {
+    await commitBatchOps(batchOps);
+  }
+
+  for (let i = 0; i < subDocsToSync.length; i += 400) {
+    const chunk = subDocsToSync.slice(i, i + 400);
+    await commitBatchOps(
+      chunk.map((item) => ({
+        kind: 'update' as const,
+        collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
+        docId: item.id,
+        data: { roomCode: targetCode },
+      }))
+    );
+  }
+
+  if (!input.skipCallerRoomSync) {
+    saveLocalSession({
+      roomId: validRoomId,
+      roomName: resolvedRoomName,
+      code: targetCode,
+      creatorToken,
+      creatorMemberId:
+        creatorMember?.id || userRoomMeta?.memberId || '',
+      creatorName:
+        creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
+      ranks: validRanks,
+    });
+  }
+
+  return {
+    roomId: validRoomId,
+    code: targetCode,
+    updatedMembersCount: membersNeedingSync.length,
+    updatedRecordsCount: subDocsToSync.length,
+    totalMembersCount: allMembers.length,
+  };
 }
 
 export function sortMessagesChronologically(
@@ -1676,32 +2969,86 @@ export function sortMessagesChronologically(
 // Preserves full message history: never uses limit() and never deletes messages.
 export async function fetchRoomMessages(
   roomId: string,
-  roomCode: string
+  roomCode: string,
+  deps?: {
+    readRoomDoc?: (roomId: string) => Promise<{ code?: string } | null>;
+    queryMessagesByCode?: (
+      roomId: string,
+      code: string
+    ) => Promise<RoomMessageRecord[]>;
+  }
 ): Promise<RoomMessageRecord[]> {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   if (!code) {
-    throw new Error('يرجى إدخال رمز الدخول الصحيح.');
+    throw new Error('الرمز غير صحيح');
   }
+
+  try {
+    const roomDoc = deps?.readRoomDoc
+      ? await deps.readRoomDoc(validRoomId)
+      : await (async () => {
+          const snap = await getDoc(doc(db, 'rooms', validRoomId));
+          if (!snap.exists()) return null;
+          const data = snap.data();
+          return {
+            code: typeof data.code === 'string' ? data.code : '',
+          };
+        })();
+
+    if (!roomDoc) {
+      throw new Error('الغرفة غير موجودة.');
+    }
+    const liveCode =
+      typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
+    if (!liveCode || liveCode !== code) {
+      throw new Error('الرمز غير صحيح');
+    }
+  } catch (roomReadErr) {
+    if (
+      roomReadErr instanceof Error &&
+      (roomReadErr.message === 'الرمز غير صحيح' ||
+        roomReadErr.message === 'الغرفة غير موجودة.')
+    ) {
+      throw roomReadErr;
+    }
+    if (!isPermissionDeniedError(roomReadErr)) {
+      handleFirestoreError(
+        roomReadErr,
+        OperationType.GET,
+        `rooms/${validRoomId}`
+      );
+    }
+  }
+
   const path = `rooms/${validRoomId}/messages`;
 
   try {
-    const q = query(collection(db, path), where('roomCode', '==', code));
-    const snapshot = await getDocs(q);
-    const messages: RoomMessageRecord[] = snapshot.docs.map((docSnap) => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        senderName: typeof data.senderName === 'string' ? data.senderName : '',
-        senderRank:
-          typeof data.senderRank === 'string' ? data.senderRank : null,
-        memberId: typeof data.memberId === 'string' ? data.memberId : null,
-        text: typeof data.text === 'string' ? data.text : '',
-        ts: toDateOrNull(data.ts),
-      };
-    });
+    const messages = deps?.queryMessagesByCode
+      ? await deps.queryMessagesByCode(validRoomId, code)
+      : await (async () => {
+          const q = query(collection(db, path), where('roomCode', '==', code));
+          const snapshot = await getDocs(q);
+          return snapshot.docs.map((docSnap) => {
+            const data = docSnap.data();
+            return {
+              id: docSnap.id,
+              senderName:
+                typeof data.senderName === 'string' ? data.senderName : '',
+              senderRank:
+                typeof data.senderRank === 'string' ? data.senderRank : null,
+              memberId:
+                typeof data.memberId === 'string' ? data.memberId : null,
+              text: typeof data.text === 'string' ? data.text : '',
+              ts: toDateOrNull(data.ts),
+            };
+          });
+        })();
     return sortMessagesChronologically(messages);
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      throw new Error('الرمز غير صحيح');
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -1714,7 +3061,7 @@ export function subscribeRoomMessages(
   onError?: (error: Error) => void
 ): Unsubscribe {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   const path = `rooms/${validRoomId}/messages`;
 
   const q = query(collection(db, path), where('roomCode', '==', code));
@@ -1757,7 +3104,7 @@ export async function sendRoomMessage(
   input: SendMessageInput
 ): Promise<{ messageId: string }> {
   const validRoomId = assertValidRoomId(roomId);
-  const code = roomCode.trim();
+  const code = normalizeRoomCode(roomCode);
   const senderName = input.senderName.trim();
   const senderRank = input.senderRank.trim();
   const memberId = input.memberId.trim();

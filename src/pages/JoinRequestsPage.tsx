@@ -14,7 +14,12 @@ import {
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
-import type { AuthSessionState, UserRoomRecord } from '../services/auth';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import {
+  isSuspendedSession,
+  type AuthSessionState,
+  type UserRoomRecord,
+} from '../services/auth';
 import {
   addMemberByCreator,
   approveJoinRequest,
@@ -316,6 +321,25 @@ export function JoinRequestsPage({
           title="تسجيل الدخول لإدارة طلبات الدخول"
           subtitle="سجّل دخولك لعرض الغرف التي أنشأتها والموافقة على طلبات الانضمام وإدارة الأعضاء."
         />
+      </main>
+    );
+  }
+
+  if (isSuspendedSession(authSession)) {
+    return (
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+        <div>
+          <button
+            type="button"
+            onClick={onBackRooms}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+          >
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            <span>العودة إلى غرف الدردشة</span>
+          </button>
+        </div>
+
+        <SuspendedAccountNotice username={authSession.profile?.username} />
       </main>
     );
   }

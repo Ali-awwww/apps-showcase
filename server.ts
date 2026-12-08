@@ -4,8 +4,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ALLOWED_REPOS, getLatestReleases } from './functions/api/_lib/latest';
-import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
+import { ALLOWED_REPOS, getLatestReleases } from './functions/api/_lib/latest.ts';
+import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config.ts';
 // Cycle 8, (ح4) 328: the dev server used to mount /api/chat only, so
 // /api/releases answered 200 with the SPA page and /api/chat-session
 // 404'd locally — the two cycle-7 endpoints could only be tried live
@@ -15,14 +15,14 @@ import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 // and GET /api/chat (item 451, quota status) with it. Cycle 16, 488:
 // /api/readmes joins them (same story — the client fell back to the
 // direct GitHub fetch in dev until now).
-import { onRequestGet as releasesOnRequestGet } from './functions/api/releases';
-import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes';
-import { onRequestGet as latestOnRequestGet } from './functions/api/latest';
+import { onRequestGet as releasesOnRequestGet } from './functions/api/releases.ts';
+import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes.ts';
+import { onRequestGet as latestOnRequestGet } from './functions/api/latest.ts';
 import {
   buildSystemInstruction,
   onRequestGet as chatQuotaOnRequestGet,
-} from './functions/api/chat';
-import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session';
+} from './functions/api/chat.ts';
+import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

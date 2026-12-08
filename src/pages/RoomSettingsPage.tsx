@@ -9,10 +9,16 @@ import {
   Sparkles,
   Trash2,
   UserPlus,
+  Wrench,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
-import type { AuthSessionState, UserRoomRecord } from '../services/auth';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import {
+  isSuspendedSession,
+  type AuthSessionState,
+  type UserRoomRecord,
+} from '../services/auth';
 import {
   DEFAULT_ROOM_RANKS,
   generateRoomCode,
@@ -20,6 +26,8 @@ import {
   getRoomPublicInfo,
   mergeCreatorSessions,
   MESSAGE_CONSTRAINTS,
+  normalizeRoomCode,
+  repairRoomCodeSync,
   ROOM_CONSTRAINTS,
   updateRoomSettings,
   verifyRoomCodeAndFetchMembers,
@@ -59,7 +67,13 @@ export function RoomSettingsPage({
 
   const [name, setName] = useState(creatorSession?.roomName ?? '');
   const [description, setDescription] = useState('');
-  const [code, setCode] = useState(creatorSession?.code ?? '');
+  const [code, setCode] = useState(() =>
+    creatorSession?.code ? normalizeRoomCode(creatorSession.code) : ''
+  );
+  const [loadedOldCode, setLoadedOldCode] = useState(() =>
+    creatorSession?.code ? normalizeRoomCode(creatorSession.code) : ''
+  );
+  const [reloadTick, setReloadTick] = useState(0);
   const [ranks, setRanks] = useState<string[]>(
     creatorSession && creatorSession.ranks.length > 0
       ? [...creatorSession.ranks]
@@ -78,6 +92,11 @@ export function RoomSettingsPage({
 
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isRepairing, setIsRepairing] = useState(false);
+  const [repairNotice, setRepairNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!creatorSession) {
@@ -88,10 +107,11 @@ export function RoomSettingsPage({
     let active = true;
     setIsLoading(true);
     setLoadError(null);
+    const normalizedCreatorCode = normalizeRoomCode(creatorSession.code);
 
     Promise.all([
       getRoomPublicInfo(roomId),
-      verifyRoomCodeAndFetchMembers(roomId, creatorSession.code),
+      verifyRoomCodeAndFetchMembers(roomId, normalizedCreatorCode),
     ])
       .then(([info, members]) => {
         if (!active) return;
@@ -109,7 +129,8 @@ export function RoomSettingsPage({
 
         setName(info.name);
         setDescription(info.description ?? '');
-        setCode(creatorSession.code);
+        setCode(normalizedCreatorCode);
+        setLoadedOldCode(normalizedCreatorCode);
         setRanks(resolvedRanks);
         setMemberRankInput(resolvedRanks[resolvedRanks.length - 1]);
 
@@ -134,7 +155,7 @@ export function RoomSettingsPage({
     return () => {
       active = false;
     };
-  }, [roomId, creatorSession]);
+  }, [roomId, creatorSession, reloadTick]);
 
   if (!authSession.authReady) {
     return (
@@ -164,6 +185,25 @@ export function RoomSettingsPage({
           title="تسجيل الدخول لتعديل إعدادات الغرفة"
           subtitle="صفحة تعديل إعدادات الغرفة مخصصة لحساب منشئ الغرفة فقط."
         />
+      </main>
+    );
+  }
+
+  if (isSuspendedSession(authSession)) {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+        <div>
+          <button
+            type="button"
+            onClick={() => onBackRoom(roomId)}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+          >
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            <span>العودة إلى الغرفة</span>
+          </button>
+        </div>
+
+        <SuspendedAccountNotice username={authSession.profile?.username} />
       </main>
     );
   }
@@ -290,13 +330,47 @@ export function RoomSettingsPage({
     setAllowedMembers((prev) => prev.filter((m) => m.name !== memberName));
   };
 
+  const handleRepairRoomCode = async () => {
+    if (!creatorSession || isRepairing || isSaving) return;
+    setIsRepairing(true);
+    setRepairNotice(null);
+    setErrorMsg(null);
+    try {
+      const result = await repairRoomCodeSync({
+        roomId,
+        creatorToken: creatorSession.creatorToken,
+        fallbackCode: normalizeRoomCode(code || creatorSession.code),
+        extraCandidateCodes: [loadedOldCode, creatorSession.code, code],
+      });
+      setCode(result.code);
+      setLoadedOldCode(result.code);
+      setLoadError(null);
+      setRepairNotice({
+        kind: 'success',
+        text:
+          result.updatedMembersCount > 0 || result.updatedRecordsCount > 0
+            ? `تمت إعادة مزامنة الرمز (${result.code}) لـ ${result.updatedMembersCount} عضواً و${result.updatedRecordsCount} سجلاً.`
+            : `الرمز (${result.code}) متطابق بالفعل مع جميع الأعضاء (${result.totalMembersCount}).`,
+      });
+      setReloadTick((n) => n + 1);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر إصلاح مزامنة رمز الغرفة حالياً.';
+      setRepairNotice({ kind: 'error', text: msg });
+    } finally {
+      setIsRepairing(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
 
     const trimmedName = name.trim();
     const trimmedDesc = description.trim();
-    const trimmedCode = code.trim();
+    const normalizedCode = normalizeRoomCode(code);
 
     if (!trimmedName) {
       setErrorMsg('يرجى إدخال اسم الغرفة.');
@@ -314,11 +388,11 @@ export function RoomSettingsPage({
       );
       return;
     }
-    if (!trimmedCode) {
+    if (!normalizedCode) {
       setErrorMsg('يرجى إدخال رمز الدخول أو الضغط على «توليد رمز».');
       return;
     }
-    if (trimmedCode.length > ROOM_CONSTRAINTS.codeMaxLength) {
+    if (normalizedCode.length > ROOM_CONSTRAINTS.codeMaxLength) {
       setErrorMsg(
         `رمز الدخول يجب ألا يتجاوز ${ROOM_CONSTRAINTS.codeMaxLength} حرفاً.`
       );
@@ -331,15 +405,16 @@ export function RoomSettingsPage({
 
     setIsSaving(true);
     setErrorMsg(null);
+    setRepairNotice(null);
 
     try {
       await updateRoomSettings({
         roomId,
-        oldCode: creatorSession.code,
+        oldCode: loadedOldCode || normalizeRoomCode(creatorSession.code),
         creatorToken: creatorSession.creatorToken,
         name: trimmedName,
         description: trimmedDesc,
-        code: trimmedCode,
+        code: normalizedCode,
         ranks,
         allowedMembers,
       });
@@ -401,9 +476,41 @@ export function RoomSettingsPage({
         ) : loadError ? (
           <div
             role="alert"
-            className="rounded-xl p-4 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm text-center"
+            className="rounded-xl p-5 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm text-center space-y-4"
           >
-            {loadError}
+            <p>{loadError}</p>
+            {repairNotice && (
+              <p
+                className={
+                  repairNotice.kind === 'success'
+                    ? 'text-emerald-200'
+                    : 'text-rose-200'
+                }
+              >
+                {repairNotice.text}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handleRepairRoomCode()}
+                disabled={isRepairing}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-amber-400/45 bg-amber-950/50 hover:border-amber-300 text-amber-100 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+              >
+                <Wrench className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <span>
+                  {isRepairing ? 'جاري إصلاح المزامنة...' : 'إصلاح رمز الغرفة'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReloadTick((n) => n + 1)}
+                disabled={isRepairing}
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/35 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white font-semibold text-xs sm:text-sm transition-colors"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-6" noValidate>
@@ -489,6 +596,34 @@ export function RoomSettingsPage({
                   <span>توليد رمز</span>
                 </button>
               </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-xs text-slate-400">
+                  تُحوَّل الأرقام العربية إلى إنجليزية والحروف إلى كبيرة تلقائياً.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleRepairRoomCode()}
+                  disabled={isRepairing || isSaving}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-400/40 bg-amber-950/40 hover:border-amber-300 text-amber-100 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                  <span>
+                    {isRepairing ? 'جاري الإصلاح...' : 'إصلاح رمز الغرفة'}
+                  </span>
+                </button>
+              </div>
+              {repairNotice && (
+                <div
+                  role={repairNotice.kind === 'error' ? 'alert' : 'status'}
+                  className={`rounded-xl p-3 text-xs sm:text-sm border ${
+                    repairNotice.kind === 'success'
+                      ? 'bg-emerald-950/45 border-emerald-400/40 text-emerald-100'
+                      : 'bg-rose-950/50 border-rose-400/40 text-rose-100'
+                  }`}
+                >
+                  {repairNotice.text}
+                </div>
+              )}
             </div>
 
             {/* Ranks List */}

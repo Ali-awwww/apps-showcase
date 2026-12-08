@@ -10,6 +10,7 @@ import {
   CreateRoomPage,
   type CreatedRoomPayload,
 } from './pages/CreateRoomPage';
+import { DeveloperPage } from './pages/DeveloperPage';
 import { HomePage } from './pages/HomePage';
 import { JoinRequestsPage } from './pages/JoinRequestsPage';
 import { RoomPage } from './pages/RoomPage';
@@ -17,6 +18,8 @@ import { RoomSettingsPage } from './pages/RoomSettingsPage';
 import { RoomsPage } from './pages/RoomsPage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
 import {
+  isDeveloperSession,
+  isSuspendedSession,
   logoutAccount,
   subscribeAuthSession,
   subscribeUserRooms,
@@ -295,6 +298,9 @@ export function parseHashRoute(): string {
     if (normalizedHashRoute.toLowerCase() === '/account') {
       return '/account';
     }
+    if (normalizedHashRoute.toLowerCase() === '/developer') {
+      return '/developer';
+    }
     if (normalizedHashRoute.toLowerCase() === '/rooms') {
       return '/rooms';
     }
@@ -347,6 +353,9 @@ export function parseHashRoute(): string {
   const cleanPathname = pathname.replace(/^\/+/, '/').replace(/\/+$/, '');
   if (cleanPathname.toLowerCase() === '/account') {
     return '/account';
+  }
+  if (cleanPathname.toLowerCase() === '/developer') {
+    return '/developer';
   }
   if (cleanPathname.toLowerCase() === '/rooms') {
     return '/rooms';
@@ -486,14 +495,14 @@ export default function App() {
 
   useEffect(() => {
     const uid = authSession.user?.uid;
-    if (!uid) {
+    if (!uid || isSuspendedSession(authSession)) {
       setUserRooms([]);
       setCreatedRoom(null);
       setCreatorAccessRoomId(null);
       return;
     }
     return subscribeUserRooms(uid, setUserRooms);
-  }, [authSession.user?.uid]);
+  }, [authSession]);
 
   useEffect(() => {
     // Cycle 24, 547 (RESEARCH-24 approach (b), generalised): on first
@@ -631,6 +640,16 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (
+      authSession.authReady &&
+      route === '/developer' &&
+      !isDeveloperSession(authSession)
+    ) {
+      navigate('/');
+    }
+  }, [authSession, route, navigate]);
+
   const openDetails = useCallback(
     (repo: string) => {
       // Links use the clean slug ("AW", not "-AW"); the router accepts
@@ -672,6 +691,29 @@ export default function App() {
   }, [releases, readmes]);
 
   const renderPage = () => {
+    if (route === '/developer') {
+      if (isDeveloperSession(authSession)) {
+        return (
+          <DeveloperPage
+            authSession={authSession}
+            onBackRooms={() => navigate('/rooms')}
+            onBackHome={() => navigate('/')}
+          />
+        );
+      }
+      return (
+        <HomePage
+          releases={releases}
+          readmes={readmes}
+          isAnyLoading={statusSummary.isAnyLoading}
+          hasAnyError={statusSummary.hasAnyError}
+          errorBannerMessage={statusSummary.errorBannerMessage}
+          onRetry={loadAllData}
+          onOpenDetails={openDetails}
+        />
+      );
+    }
+
     if (route === '/account') {
       return (
         <AccountPage
@@ -685,6 +727,11 @@ export default function App() {
             setCreatorAccessRoomId(targetRoomId);
             navigate(`/room/${encodeURIComponent(targetRoomId)}`);
           }}
+          onOpenDeveloper={
+            isDeveloperSession(authSession)
+              ? () => navigate('/developer')
+              : undefined
+          }
         />
       );
     }

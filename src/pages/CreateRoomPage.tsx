@@ -10,12 +10,17 @@ import {
 } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
-import type { AuthSessionState } from '../services/auth';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import {
+  isSuspendedSession,
+  type AuthSessionState,
+} from '../services/auth';
 import {
   createRoom,
   DEFAULT_ROOM_RANKS,
   generateRoomCode,
   MESSAGE_CONSTRAINTS,
+  normalizeRoomCode,
   ROOM_CONSTRAINTS,
   type AllowedMemberDraft,
 } from '../services/rooms';
@@ -149,7 +154,7 @@ export function CreateRoomPage({
 
     const trimmedName = name.trim();
     const trimmedDesc = description.trim();
-    const trimmedCode = code.trim();
+    const normalizedCode = normalizeRoomCode(code);
     const trimmedCreator = creatorName.trim() || 'منشئ الغرفة';
 
     if (!trimmedName) {
@@ -168,11 +173,11 @@ export function CreateRoomPage({
       );
       return;
     }
-    if (!trimmedCode) {
+    if (!normalizedCode) {
       setErrorMsg('يرجى إدخال رمز الدخول أو الضغط على «توليد رمز».');
       return;
     }
-    if (trimmedCode.length > ROOM_CONSTRAINTS.codeMaxLength) {
+    if (normalizedCode.length > ROOM_CONSTRAINTS.codeMaxLength) {
       setErrorMsg(
         `رمز الدخول يجب ألا يتجاوز ${ROOM_CONSTRAINTS.codeMaxLength} حرفاً.`
       );
@@ -190,7 +195,7 @@ export function CreateRoomPage({
       const created = await createRoom({
         name: trimmedName,
         description: trimmedDesc || undefined,
-        code: trimmedCode,
+        code: normalizedCode,
         creatorName: trimmedCreator,
         ranks,
         allowedMembers,
@@ -199,7 +204,7 @@ export function CreateRoomPage({
         roomId: created.roomId,
         name: trimmedName,
         description: trimmedDesc || null,
-        code: trimmedCode,
+        code: normalizedCode,
         creatorToken: created.creatorToken,
         creatorMemberId: created.creatorMemberId,
         creatorName: created.creatorName,
@@ -250,6 +255,25 @@ export function CreateRoomPage({
           title="تسجيل الدخول لإنشاء غرفة"
           subtitle="يلزم تسجيل الدخول بحسابك لإنشاء غرفة جديدة وحفظ إدارتها معك عبر جميع أجهزتك."
         />
+      </main>
+    );
+  }
+
+  if (isSuspendedSession(authSession)) {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+        <div>
+          <button
+            type="button"
+            onClick={onBackRooms}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+          >
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            <span>العودة إلى غرف الدردشة</span>
+          </button>
+        </div>
+
+        <SuspendedAccountNotice username={authSession.profile?.username} />
       </main>
     );
   }

@@ -11,7 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import type { AuthSessionState, UserRoomRecord } from '../services/auth';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import {
+  isSuspendedSession,
+  type AuthSessionState,
+  type UserRoomRecord,
+} from '../services/auth';
 import {
   filterRoomsByName,
   searchRooms,
@@ -44,6 +49,8 @@ export function RoomsPage({
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const isSuspended = isSuspendedSession(authSession);
 
   const loadRooms = useCallback(async () => {
     setIsLoading(true);
@@ -81,6 +88,14 @@ export function RoomsPage({
       setIsLoggingOut(false);
     }
   };
+
+  if (isSuspended) {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+        <SuspendedAccountNotice username={authSession.profile?.username} />
+      </main>
+    );
+  }
 
   return (
     <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">

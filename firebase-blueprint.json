@@ -161,11 +161,11 @@
           "format": "date-time"
         }
       },
-      "required": ["name", "requestedRank", "roomCode", "createdAt"]
+      "required": ["name", "requestedRank", "roomCode", "uid", "createdAt"]
     },
     "JoinDecision": {
       "title": "JoinDecision",
-      "description": "Immutable creator decision (approved or rejected) for a join request.",
+      "description": "Immutable creator decision (approved or rejected) for a join request, scoped without storing roomCode.",
       "type": "object",
       "properties": {
         "requestId": {
@@ -192,10 +192,10 @@
           "type": "string",
           "enum": ["approved", "rejected"]
         },
-        "roomCode": {
+        "uid": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 128
         },
         "proofId": {
           "type": "string",
@@ -207,7 +207,7 @@
           "format": "date-time"
         }
       },
-      "required": ["requestId", "name", "rank", "status", "roomCode", "proofId", "ts"]
+      "required": ["requestId", "name", "rank", "status", "uid", "proofId", "ts"]
     },
     "RoomMember": {
       "title": "RoomMember",
@@ -357,7 +357,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated user profile storing unique username and display name (never password).",
+      "description": "Authenticated user profile storing unique username, display name, developer role flag, and account status (never password).",
       "type": "object",
       "properties": {
         "uid": {
@@ -380,6 +380,15 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "isDeveloper": {
+          "type": "boolean",
+          "description": "True only for the first account registered on the platform (Ali / Developer)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Account status controlled exclusively by the developer."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -390,6 +399,87 @@
         }
       },
       "required": ["uid", "username", "usernameLower", "displayName", "createdAt", "updatedAt"]
+    },
+    "PlatformDeveloperClaim": {
+      "title": "PlatformDeveloperClaim",
+      "description": "Immutable singleton lock assigning developer privilege exclusively to the very first registered user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "DeveloperLogEntry": {
+      "title": "DeveloperLogEntry",
+      "description": "Immutable audit log recording every administrative action performed from the Developer Control Room.",
+      "type": "object",
+      "properties": {
+        "developerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "developerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "delete_room",
+            "delete_message",
+            "suspend_user",
+            "reactivate_user",
+            "update_room_settings"
+          ]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["room", "message", "user"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "details": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "developerUid",
+        "developerUsername",
+        "action",
+        "targetType",
+        "targetId",
+        "targetLabel",
+        "ts"
+      ]
     },
     "UsernameClaim": {
       "title": "UsernameClaim",
@@ -471,29 +561,41 @@
     }
   },
   "firestore": {
+    "/platformConfig/{configId}": {
+      "schema": {
+        "$ref": "#/entities/PlatformDeveloperClaim"
+      },
+      "description": "Singleton immutable developer lock (document ID: developer) recording the first registered user UID."
+    },
+    "/developerLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/DeveloperLogEntry"
+      },
+      "description": "Immutable developer action audit log readable and creatable exclusively by the developer."
+    },
     "/users/{userId}": {
       "schema": {
         "$ref": "#/entities/UserProfile"
       },
-      "description": "Authenticated user account profile storing username and displayName (never password)."
+      "description": "Authenticated user account profile storing username, displayName, isDeveloper flag, and account status (never password)."
     },
     "/users/{userId}/rooms/{roomId}": {
       "schema": {
         "$ref": "#/entities/UserRoomEntry"
       },
-      "description": "Private user-scoped list of rooms created, joined, or requested by the user."
+      "description": "User-scoped list of rooms created, joined, or requested by the user (accessible to owner and developer)."
     },
     "/usernames/{usernameHash}": {
       "schema": {
         "$ref": "#/entities/UsernameClaim"
       },
-      "description": "Immutable uniqueness claim ensuring no duplicate usernames can exist."
+      "description": "Immutable uniqueness claim ensuring no duplicate usernames can exist; reads require authentication."
     },
     "/rooms/{roomId}": {
       "schema": {
         "$ref": "#/entities/Room"
       },
-      "description": "Private room records storing the room access code and creator token (never publicly readable)."
+      "description": "Private room records storing the room access code and creator token (readable only by creator or developer)."
     },
     "/roomSearch/{roomId}": {
       "schema": {
@@ -511,19 +613,19 @@
       "schema": {
         "$ref": "#/entities/JoinRequest"
       },
-      "description": "Append-only subcollection of visitor join requests."
+      "description": "Subcollection of visitor join requests, readable strictly by the requester, room creator, or developer."
     },
     "/rooms/{roomId}/decisions/{requestId}": {
       "schema": {
         "$ref": "#/entities/JoinDecision"
       },
-      "description": "Append-only subcollection of creator approval/rejection decisions."
+      "description": "Immutable subcollection of creator approval/rejection decisions without roomCode, readable strictly by the requester, room creator, or developer."
     },
     "/rooms/{roomId}/members/{memberId}": {
       "schema": {
         "$ref": "#/entities/RoomMember"
       },
-      "description": "Persistent room members and their ranks (updated only by creator; never deleted)."
+      "description": "Persistent room members storing userId and ranks, readable strictly by the member themselves, room creator, or developer."
     },
     "/rooms/{roomId}/memberHistory/{historyId}": {
       "schema": {
@@ -535,7 +637,7 @@
       "schema": {
         "$ref": "#/entities/RoomMessage"
       },
-      "description": "Append-only subcollection of all messages in a room; readable with roomCode and writable only by approved members."
+      "description": "Messages subcollection; readable with roomCode (or by developer), writable by approved active members, deletable only by developer."
     }
   }
 }

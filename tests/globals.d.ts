@@ -24,8 +24,10 @@ interface ExpectMatchers {
   toBeLessThanOrEqual(n: number): void;
   toMatch(pattern: string | RegExp): void;
   toHaveLength(n: number): void;
+  toThrow(expected?: string | RegExp): void;
 }
 
 declare function expect(actual: unknown): ExpectMatchers & {
   not: ExpectMatchers;
+  rejects: ExpectMatchers;
 };

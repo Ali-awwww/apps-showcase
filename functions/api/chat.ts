@@ -5,8 +5,8 @@ import {
   formatSizeBytes,
   getLatestReleases,
   type LatestSnapshot,
-} from './_lib/latest';
-import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config';
+} from './_lib/latest.ts';
+import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config.ts';
 
 // Daily per-visitor question quota, enforced with the VISITS_KV
 // namespace. IPv6 visitors are counted

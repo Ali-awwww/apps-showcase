@@ -12,10 +12,10 @@ import {
   doc,
   getDoc,
   onSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
-  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 
@@ -42,11 +42,15 @@ export type UserRoomRole =
   | 'rejected'
   | 'removed';
 
+export type UserAccountStatus = 'active' | 'suspended';
+
 export interface UserProfileRecord {
   uid: string;
   username: string;
   usernameLower: string;
   displayName: string;
+  isDeveloper: boolean;
+  status: UserAccountStatus;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -68,6 +72,27 @@ export interface AuthSessionState {
   authReady: boolean;
   user: User | null;
   profile: UserProfileRecord | null;
+}
+
+export function isDeveloperSession(
+  session?: AuthSessionState | null
+): boolean {
+  return Boolean(
+    session?.authReady &&
+      session.user &&
+      session.profile?.isDeveloper === true &&
+      session.profile?.status !== 'suspended'
+  );
+}
+
+export function isSuspendedSession(
+  session?: AuthSessionState | null
+): boolean {
+  return Boolean(
+    session?.authReady &&
+      session.user &&
+      session.profile?.status === 'suspended'
+  );
 }
 
 const CREATOR_ROOMS_STORAGE_KEY = 'apps_showcase_creator_rooms_v1';
@@ -225,6 +250,23 @@ export async function checkUsernameAvailable(username: string): Promise<boolean>
   }
 }
 
+function mapUserProfileDoc(
+  uid: string,
+  data: Record<string, unknown>
+): UserProfileRecord {
+  return {
+    uid: typeof data.uid === 'string' ? data.uid : uid,
+    username: typeof data.username === 'string' ? data.username : '',
+    usernameLower:
+      typeof data.usernameLower === 'string' ? data.usernameLower : '',
+    displayName: typeof data.displayName === 'string' ? data.displayName : '',
+    isDeveloper: data.isDeveloper === true,
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    createdAt: toDateOrNull(data.createdAt),
+    updatedAt: toDateOrNull(data.updatedAt),
+  };
+}
+
 export async function fetchUserProfile(
   uid: string
 ): Promise<UserProfileRecord | null> {
@@ -232,26 +274,59 @@ export async function fetchUserProfile(
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
-    const data = snap.data();
-    return {
-      uid: typeof data.uid === 'string' ? data.uid : uid,
-      username: typeof data.username === 'string' ? data.username : '',
-      usernameLower:
-        typeof data.usernameLower === 'string' ? data.usernameLower : '',
-      displayName: typeof data.displayName === 'string' ? data.displayName : '',
-      createdAt: toDateOrNull(data.createdAt),
-      updatedAt: toDateOrNull(data.updatedAt),
-    };
+    return mapUserProfileDoc(uid, snap.data() as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function registerAccount(input: {
-  username: string;
-  displayName: string;
-  password: string;
-}): Promise<UserProfileRecord> {
+export interface RegisterAccountTxContext {
+  usernameExists: (hashId: string) => Promise<boolean>;
+  developerClaimExists: () => Promise<boolean>;
+  setUsernameClaim: (
+    hashId: string,
+    data: { uid: string; username: string; createdAt: unknown }
+  ) => void;
+  setDeveloperClaim: (data: {
+    uid: string;
+    username: string;
+    createdAt: unknown;
+  }) => void;
+  setUserProfile: (
+    uid: string,
+    data: {
+      uid: string;
+      username: string;
+      usernameLower: string;
+      displayName: string;
+      isDeveloper: boolean;
+      status: UserAccountStatus;
+      createdAt: unknown;
+      updatedAt: unknown;
+    }
+  ) => void;
+}
+
+export interface RegisterAccountDeps {
+  createAuthUser?: (
+    internalEmail: string,
+    password: string,
+    displayName: string
+  ) => Promise<{ uid: string; deleteUser: () => Promise<void> }>;
+  runRegistrationTransaction?: <T>(
+    executor: (ctx: RegisterAccountTxContext) => Promise<T>
+  ) => Promise<T>;
+  clearLocalCaches?: () => void;
+}
+
+export async function registerAccount(
+  input: {
+    username: string;
+    displayName: string;
+    password: string;
+  },
+  deps?: RegisterAccountDeps
+): Promise<UserProfileRecord> {
   const validated = validateUsernameInput(input.username);
   if (!validated.valid) {
     throw new AuthOperationError(validated.error ?? 'المعرف غير صالح.');
@@ -280,68 +355,143 @@ export async function registerAccount(input: {
   const hashId = await usernameToHashId(validated.usernameLower);
   const internalEmail = hashToInternalEmail(hashId);
 
-  const available = await checkUsernameAvailable(validated.username);
-  if (!available) {
-    throw new AuthOperationError(
-      'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.'
-    );
+  let createdUid = '';
+  let deleteCreatedUser: () => Promise<void> = async () => {};
+
+  if (deps?.createAuthUser) {
+    try {
+      const created = await deps.createAuthUser(
+        internalEmail,
+        password,
+        displayName
+      );
+      createdUid = created.uid;
+      deleteCreatedUser = created.deleteUser;
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+    }
+  } else {
+    let createdUser: User;
+    try {
+      const cred = await createUserWithEmailAndPassword(
+        auth,
+        internalEmail,
+        password
+      );
+      createdUser = cred.user;
+    } catch (err) {
+      const mapped = mapFirebaseAuthError(err);
+      throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
+    }
+
+    try {
+      await updateProfile(createdUser, { displayName });
+    } catch {
+      // Non-fatal; Firestore profile is authoritative for displayName.
+    }
+
+    createdUid = createdUser.uid;
+    deleteCreatedUser = async () => {
+      await createdUser.delete();
+    };
   }
 
-  let createdUser: User | null = null;
-  try {
-    const cred = await createUserWithEmailAndPassword(
-      auth,
-      internalEmail,
-      password
-    );
-    createdUser = cred.user;
-  } catch (err) {
-    const mapped = mapFirebaseAuthError(err);
-    throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
-  }
+  const executeTransaction: <T>(
+    fn: (ctx: RegisterAccountTxContext) => Promise<T>
+  ) => Promise<T> = deps?.runRegistrationTransaction
+    ? deps.runRegistrationTransaction
+    : async (fn) =>
+        runTransaction(db, async (tx) => {
+          const ctx: RegisterAccountTxContext = {
+            usernameExists: async (id) => {
+              const snap = await tx.get(doc(db, 'usernames', id));
+              return snap.exists();
+            },
+            developerClaimExists: async () => {
+              const snap = await tx.get(doc(db, 'platformConfig', 'developer'));
+              return snap.exists();
+            },
+            setUsernameClaim: (id, data) => {
+              tx.set(doc(db, 'usernames', id), data);
+            },
+            setDeveloperClaim: (data) => {
+              tx.set(doc(db, 'platformConfig', 'developer'), data);
+            },
+            setUserProfile: (uid, data) => {
+              tx.set(doc(db, 'users', uid), data);
+            },
+          };
+          return fn(ctx);
+        });
 
   try {
-    await updateProfile(createdUser, { displayName });
-  } catch {
-    // Non-fatal; Firestore profile is authoritative for displayName.
-  }
+    if (deps?.clearLocalCaches) {
+      deps.clearLocalCaches();
+    } else {
+      clearRoomLocalStorageCaches();
+    }
 
-  try {
-    clearRoomLocalStorageCaches();
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
+    const finalIsDeveloper = await executeTransaction(async (ctx) => {
+      // Always perform all reads inside the transaction before any writes.
+      const usernameTaken = await ctx.usernameExists(hashId);
+      if (usernameTaken) {
+        throw new AuthOperationError(
+          'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.'
+        );
+      }
 
-    batch.set(doc(db, 'usernames', hashId), {
-      uid: createdUser.uid,
-      username: validated.username,
-      createdAt: ts,
+      const hasDeveloperClaim = await ctx.developerClaimExists();
+      const claimDeveloper = !hasDeveloperClaim;
+      const ts = deps?.runRegistrationTransaction ? new Date() : serverTimestamp();
+
+      ctx.setUsernameClaim(hashId, {
+        uid: createdUid,
+        username: validated.username,
+        createdAt: ts,
+      });
+
+      if (claimDeveloper) {
+        ctx.setDeveloperClaim({
+          uid: createdUid,
+          username: validated.username,
+          createdAt: ts,
+        });
+      }
+
+      ctx.setUserProfile(createdUid, {
+        uid: createdUid,
+        username: validated.username,
+        usernameLower: validated.usernameLower,
+        displayName,
+        isDeveloper: claimDeveloper,
+        status: 'active',
+        createdAt: ts,
+        updatedAt: ts,
+      });
+
+      return claimDeveloper;
     });
-
-    batch.set(doc(db, 'users', createdUser.uid), {
-      uid: createdUser.uid,
-      username: validated.username,
-      usernameLower: validated.usernameLower,
-      displayName,
-      createdAt: ts,
-      updatedAt: ts,
-    });
-
-    await batch.commit();
 
     return {
-      uid: createdUser.uid,
+      uid: createdUid,
       username: validated.username,
       usernameLower: validated.usernameLower,
       displayName,
+      isDeveloper: finalIsDeveloper,
+      status: 'active',
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-  } catch (error) {
-    // Roll back orphan auth user if username reservation collided.
+  } catch (err) {
+    // Roll back orphan auth user if atomic reservation failed or collided.
     try {
-      await createdUser.delete();
+      await deleteCreatedUser();
     } catch {
       // Ignore rollback failure.
+    }
+    if (err instanceof AuthOperationError) {
+      throw err;
     }
     throw new AuthOperationError(
       'تعذر إتمام إنشاء الحساب أو أن المعرف مستخدم بالفعل.'
@@ -349,10 +499,23 @@ export async function registerAccount(input: {
   }
 }
 
-export async function loginWithUsername(input: {
-  username: string;
-  password: string;
-}): Promise<UserProfileRecord> {
+export interface LoginAccountDeps {
+  signInAuthUser?: (
+    internalEmail: string,
+    password: string
+  ) => Promise<{ uid: string }>;
+  fetchProfile?: (uid: string) => Promise<UserProfileRecord | null>;
+  signOutUser?: () => Promise<void>;
+  clearLocalCaches?: () => void;
+}
+
+export async function loginWithUsername(
+  input: {
+    username: string;
+    password: string;
+  },
+  deps?: LoginAccountDeps
+): Promise<UserProfileRecord> {
   const validated = validateUsernameInput(input.username);
   if (!validated.valid) {
     throw new AuthOperationError(validated.error ?? 'المعرف غير صالح.');
@@ -364,46 +527,62 @@ export async function loginWithUsername(input: {
   const hashId = await usernameToHashId(validated.usernameLower);
   const internalEmail = hashToInternalEmail(hashId);
 
-  let signedInUser: User;
+  let signedInUid: string;
   try {
-    const cred = await signInWithEmailAndPassword(
-      auth,
-      internalEmail,
-      input.password
-    );
-    signedInUser = cred.user;
+    if (deps?.signInAuthUser) {
+      const res = await deps.signInAuthUser(internalEmail, input.password);
+      signedInUid = res.uid;
+    } else {
+      const cred = await signInWithEmailAndPassword(
+        auth,
+        internalEmail,
+        input.password
+      );
+      signedInUid = cred.user.uid;
+    }
   } catch (err) {
     const mapped = mapFirebaseAuthError(err);
     throw new AuthOperationError(mapped.message, mapped.isProviderDisabled);
   }
 
-  clearRoomLocalStorageCaches();
+  const clearCaches = deps?.clearLocalCaches ?? clearRoomLocalStorageCaches;
+  const performSignOut =
+    deps?.signOutUser ??
+    (async () => {
+      await signOut(auth);
+    });
 
-  const existingProfile = await fetchUserProfile(signedInUser.uid);
-  if (existingProfile) {
-    return existingProfile;
+  clearCaches();
+
+  const existingProfile = deps?.fetchProfile
+    ? await deps.fetchProfile(signedInUid)
+    : await fetchUserProfile(signedInUid);
+
+  if (!existingProfile) {
+    try {
+      await performSignOut();
+    } catch {
+      // Ignore signOut fallback errors.
+    }
+    clearCaches();
+    throw new AuthOperationError(
+      'بيانات هذا الحساب غير مكتملة أو لم يتم حجز المعرف الخاص به. يرجى إنشاء حساب جديد.'
+    );
   }
 
-  const fallbackDisplayName =
-    signedInUser.displayName?.trim() || validated.username;
-  const ts = serverTimestamp();
-  await setDoc(doc(db, 'users', signedInUser.uid), {
-    uid: signedInUser.uid,
-    username: validated.username,
-    usernameLower: validated.usernameLower,
-    displayName: fallbackDisplayName,
-    createdAt: ts,
-    updatedAt: ts,
-  });
+  if (existingProfile.status === 'suspended') {
+    try {
+      await performSignOut();
+    } catch {
+      // Ignore signOut fallback errors.
+    }
+    clearCaches();
+    throw new AuthOperationError(
+      'تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.'
+    );
+  }
 
-  return {
-    uid: signedInUser.uid,
-    username: validated.username,
-    usernameLower: validated.usernameLower,
-    displayName: fallbackDisplayName,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
+  return existingProfile;
 }
 
 export async function logoutAccount(): Promise<void> {
@@ -440,27 +619,24 @@ export function subscribeAuthSession(
               username: user.displayName || 'مستخدم',
               usernameLower: (user.displayName || 'user').toLowerCase(),
               displayName: user.displayName || 'مستخدم',
+              isDeveloper: false,
+              status: 'active',
               createdAt: null,
               updatedAt: null,
             },
           });
           return;
         }
-        const data = snap.data();
+        const data = snap.data() as Record<string, unknown>;
         callback({
           authReady: true,
           user,
           profile: {
-            uid: typeof data.uid === 'string' ? data.uid : user.uid,
-            username: typeof data.username === 'string' ? data.username : '',
-            usernameLower:
-              typeof data.usernameLower === 'string' ? data.usernameLower : '',
+            ...mapUserProfileDoc(user.uid, data),
             displayName:
               typeof data.displayName === 'string'
                 ? data.displayName
                 : user.displayName || '',
-            createdAt: toDateOrNull(data.createdAt),
-            updatedAt: toDateOrNull(data.updatedAt),
           },
         });
       },
@@ -473,6 +649,8 @@ export function subscribeAuthSession(
             username: user.displayName || '',
             usernameLower: '',
             displayName: user.displayName || 'مستخدم',
+            isDeveloper: false,
+            status: 'active',
             createdAt: null,
             updatedAt: null,
           },

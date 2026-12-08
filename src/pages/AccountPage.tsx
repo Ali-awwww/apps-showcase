@@ -4,12 +4,16 @@ import {
   LogOut,
   PlusCircle,
   Shield,
+  Terminal,
   User,
   UserCheck,
 } from 'lucide-react';
 import { useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
+  isDeveloperSession,
+  isSuspendedSession,
   logoutAccount,
   type AuthSessionState,
   type UserRoomRecord,
@@ -23,6 +27,7 @@ interface AccountPageProps {
   onOpenJoinRequests: () => void;
   onOpenRoom: (roomId: string) => void;
   onOpenRoomAsCreator: (roomId: string) => void;
+  onOpenDeveloper?: () => void;
 }
 
 function formatRoleLabel(role: UserRoomRecord['role']): string {
@@ -48,6 +53,7 @@ export function AccountPage({
   onOpenJoinRequests,
   onOpenRoom,
   onOpenRoomAsCreator,
+  onOpenDeveloper,
 }: AccountPageProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
@@ -71,6 +77,9 @@ export function AccountPage({
     );
   }
 
+  const isDeveloper = isDeveloperSession(authSession);
+  const isSuspended = isSuspendedSession(authSession);
+
   return (
     <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -89,6 +98,8 @@ export function AccountPage({
           title="حسابك في المنصة"
           subtitle="سجّل دخولك أو أنشئ حساباً جديداً بمعرف فريد وكلمة سر لتتمكن من إنشاء الغرف والانضمام إليها وحفظ غرفك معك أينما دخلت."
         />
+      ) : isSuspended ? (
+        <SuspendedAccountNotice username={authSession.profile?.username} />
       ) : (
         <>
           <section className="cyber-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
@@ -103,9 +114,16 @@ export function AccountPage({
                   <User className="w-6 h-6 text-[#00b4ff]" aria-hidden="true" />
                 </div>
                 <div className="space-y-1">
-                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                    {authSession.profile?.displayName || 'حسابي'}
-                  </h1>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                      {authSession.profile?.displayName || 'حسابي'}
+                    </h1>
+                    {isDeveloper && (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold">
+                        المطور
+                      </span>
+                    )}
+                  </div>
                   {authSession.profile?.username && (
                     <p
                       dir="ltr"
@@ -148,6 +166,17 @@ export function AccountPage({
                 <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
                 <span>طلبات الدخول</span>
               </button>
+
+              {isDeveloper && onOpenDeveloper && (
+                <button
+                  type="button"
+                  onClick={onOpenDeveloper}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-amber-400/45 bg-amber-950/35 hover:border-amber-300 text-amber-100 hover:text-white font-display font-bold text-sm inline-flex items-center gap-2 transition-colors"
+                >
+                  <Terminal className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                  <span>غرفة تحكم المطور</span>
+                </button>
+              )}
             </div>
           </section>
 

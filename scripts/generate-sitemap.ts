@@ -1,4 +1,4 @@
-// Generate public/sitemap.xml with <lastmod> per page (cycle 10, 458).
+// Generate dist/sitemap.xml with <lastmod> per page (cycle 10, 458).
 //
 // The cycle-9 sitemap (404) listed every page but no lastmod, while the
 // platform publishes near-daily — crawlers could not tell what renewed.
@@ -6,13 +6,13 @@
 // الجديد» page and the assistant read), takes each app's latest release
 // date as its <lastmod>, and the newest date across apps for the root
 // and #/new. It runs as `prebuild` (see package.json), so every build
-// refreshes the dates — never edit public/sitemap.xml by hand.
+// refreshes dist/sitemap.xml without modifying the tracked public/sitemap.xml.
 //
 // Fail-open ON PURPOSE: if the live endpoint cannot be reached (no
 // network in CI, production down), the script warns and exits 0,
-// leaving the last generated sitemap in place. A sitemap must never
-// fail a release build.
-import { writeFileSync } from 'node:fs';
+// leaving public/sitemap.xml untouched so Vite falls back to it. A
+// sitemap must never fail a release build.
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { getAppRouteSlug } from '../src/data/apps';
 
 const LATEST_URL = 'https://apps-showcase.pages.dev/api/latest';
@@ -86,15 +86,17 @@ async function main(): Promise<void> {
     apps = data.apps as LatestApp[];
   } catch (err) {
     console.warn(
-      '[sitemap] live /api/latest unreachable — keeping the existing public/sitemap.xml:',
+      '[sitemap] live /api/latest unreachable — leaving public/sitemap.xml untouched:',
       err instanceof Error ? err.message : err
     );
     return;
   }
   const xml = buildSitemap(apps);
-  writeFileSync(new URL('../public/sitemap.xml', import.meta.url), xml);
+  const distDir = new URL('../dist/', import.meta.url);
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(new URL('sitemap.xml', distDir), xml);
   console.info(
-    `[sitemap] wrote public/sitemap.xml (${apps.length} apps, newest ${datedNewest(apps) ?? 'unknown'})`
+    `[sitemap] wrote dist/sitemap.xml (${apps.length} apps, newest ${datedNewest(apps) ?? 'unknown'})`
   );
 }
 

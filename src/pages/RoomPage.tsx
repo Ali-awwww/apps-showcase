@@ -16,6 +16,7 @@ import {
   UserCheck,
   UserMinus,
   Users,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -28,8 +29,10 @@ import {
   useState,
 } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import { buildRoomShareUrl, copyText } from '../lib/share';
 import {
+  isSuspendedSession,
   upsertUserRoomEntry,
   type AuthSessionState,
   type UserRoomRecord,
@@ -42,7 +45,9 @@ import {
   getRoomMemberById,
   getVisitorSessionForRoom,
   MESSAGE_CONSTRAINTS,
+  normalizeRoomCode,
   removeMember,
+  repairRoomCodeSync,
   saveVisitorSessionForRoom,
   sendRoomMessage,
   submitJoinRequest,
@@ -119,7 +124,7 @@ export function RoomPage({
       return {
         roomId,
         roomName: syncedUserRoom.roomName || roomId,
-        code: syncedUserRoom.roomCode,
+        code: normalizeRoomCode(syncedUserRoom.roomCode),
         creatorToken: syncedUserRoom.creatorToken,
         creatorMemberId: syncedUserRoom.memberId ?? '',
         creatorName: syncedUserRoom.memberName || 'منشئ الغرفة',
@@ -142,6 +147,7 @@ export function RoomPage({
         name: initialRoom.creatorName,
         rank: initialRoom.ranks[0] ?? 'قائد',
         status: 'approved',
+        roomCode: normalizeRoomCode(initialRoom.code),
         preAllowed: true,
         isCreator: true,
         createdAt: null,
@@ -154,6 +160,7 @@ export function RoomPage({
         name: savedCreatorSession.creatorName,
         rank: savedCreatorSession.ranks[0] ?? 'قائد',
         status: 'approved',
+        roomCode: normalizeRoomCode(savedCreatorSession.code),
         preAllowed: true,
         isCreator: true,
         createdAt: null,
@@ -180,8 +187,10 @@ export function RoomPage({
   >(hasInitialMatch ? 'ready' : 'loading');
 
   const [verifiedCode, setVerifiedCode] = useState<string | null>(() => {
-    if (hasInitialMatch && initialRoom) return initialRoom.code;
-    if (forceCreatorAccess && savedCreatorSession) return savedCreatorSession.code;
+    if (hasInitialMatch && initialRoom) return normalizeRoomCode(initialRoom.code);
+    if (forceCreatorAccess && savedCreatorSession) {
+      return normalizeRoomCode(savedCreatorSession.code);
+    }
     return null;
   });
 
@@ -224,6 +233,11 @@ export function RoomPage({
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [isRepairingCode, setIsRepairingCode] = useState(false);
+  const [repairNotice, setRepairNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
 
@@ -288,15 +302,16 @@ export function RoomPage({
       forceCreatorAccess &&
       syncedUserRoom.creatorToken
     ) {
+      const normalizedSyncedCode = normalizeRoomCode(syncedUserRoom.roomCode);
       hydratedSyncedRoomRef.current = hydrateKey;
-      setVerifiedCode(syncedUserRoom.roomCode);
+      setVerifiedCode(normalizedSyncedCode);
       setIsCreatorActive(true);
       setActiveMember({
         id: syncedUserRoom.memberId ?? '',
         name: syncedUserRoom.memberName || 'منشئ الغرفة',
         rank: syncedUserRoom.rank || activeRanks[0] || 'قائد',
         status: 'approved',
-        roomCode: syncedUserRoom.roomCode,
+        roomCode: normalizedSyncedCode,
         preAllowed: true,
         isCreator: true,
         createdAt: null,
@@ -315,7 +330,9 @@ export function RoomPage({
       void getRoomMemberById(roomId, syncedUserRoom.memberId)
         .then((member) => {
           if (cancelled || !member) return;
-          const liveCode = member.roomCode || syncedUserRoom.roomCode;
+          const liveCode = normalizeRoomCode(
+            member.roomCode || syncedUserRoom.roomCode
+          );
           setVerifiedCode(liveCode);
           if (member.status === 'removed' && !member.isCreator) {
             setActiveMember(member);
@@ -341,16 +358,16 @@ export function RoomPage({
         });
     } else if (syncedUserRoom.role === 'pending' && syncedUserRoom.requestId) {
       hydratedSyncedRoomRef.current = hydrateKey;
-      setVerifiedCode(syncedUserRoom.roomCode);
+      setVerifiedCode(normalizeRoomCode(syncedUserRoom.roomCode));
       setPendingRequestId(syncedUserRoom.requestId);
       setGateStep('pending_approval');
     } else if (syncedUserRoom.role === 'rejected') {
       hydratedSyncedRoomRef.current = hydrateKey;
-      setVerifiedCode(syncedUserRoom.roomCode);
+      setVerifiedCode(normalizeRoomCode(syncedUserRoom.roomCode));
       setGateStep('rejected');
     } else if (syncedUserRoom.role === 'removed') {
       hydratedSyncedRoomRef.current = hydrateKey;
-      setVerifiedCode(syncedUserRoom.roomCode);
+      setVerifiedCode(normalizeRoomCode(syncedUserRoom.roomCode));
       setGateStep('removed');
     }
 
@@ -452,7 +469,7 @@ export function RoomPage({
       (decision) => {
         if (!decision) return;
         if (decision.status === 'approved' && decision.memberId) {
-          const latestCode = decision.roomCode || verifiedCode;
+          const latestCode = verifiedCode;
           const approvedMember: RoomMemberRecord = {
             id: decision.memberId,
             name: decision.name,
@@ -526,7 +543,12 @@ export function RoomPage({
 
   // Real-time messages, members, own member status, and pending requests count once unlocked.
   useEffect(() => {
-    if (gateStep !== 'unlocked' || !verifiedCode || !authSession.user) {
+    if (
+      gateStep !== 'unlocked' ||
+      !verifiedCode ||
+      !authSession.user ||
+      isSuspendedSession(authSession)
+    ) {
       return;
     }
 
@@ -548,9 +570,15 @@ export function RoomPage({
       }
     );
 
-    const unsubMembers = subscribeRoomMembers(roomId, verifiedCode, (list) => {
-      setMembers(list);
-    });
+    const unsubMembers = subscribeRoomMembers(
+      roomId,
+      verifiedCode,
+      (list) => {
+        setMembers(list);
+      },
+      undefined,
+      isCreatorActive ? undefined : { ownerUserId: uid }
+    );
 
     let unsubOwnMember: (() => void) | undefined;
     if (activeMember) {
@@ -666,16 +694,22 @@ export function RoomPage({
     return map;
   }, [members]);
 
-  const activeApprovedMembers = useMemo(
-    () => members.filter((m) => m.status === 'approved'),
-    [members]
-  );
+  const activeApprovedMembers = useMemo(() => {
+    const approved = members.filter((m) => m.status === 'approved');
+    if (approved.length > 0) {
+      return approved;
+    }
+    if (!isCreatorActive && activeMember && activeMember.status === 'approved') {
+      return [activeMember];
+    }
+    return approved;
+  }, [members, isCreatorActive, activeMember]);
 
   const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
     if (isVerifying) return;
 
-    const candidate = codeInput.trim();
+    const candidate = normalizeRoomCode(codeInput);
     if (!candidate) {
       setVerifyError('يرجى إدخال رمز الدخول.');
       return;
@@ -688,7 +722,21 @@ export function RoomPage({
       const hasRanks = Boolean(roomInfo && roomInfo.ranks.length > 0);
       let roomMembers: RoomMemberRecord[] = [];
       if (hasRanks) {
-        roomMembers = await verifyRoomCodeAndFetchMembers(roomId, candidate);
+        try {
+          roomMembers = await verifyRoomCodeAndFetchMembers(roomId, candidate);
+        } catch (verifyErr) {
+          const verifyMsg =
+            verifyErr instanceof Error ? verifyErr.message : '';
+          if (
+            verifyMsg !== 'الرمز غير صحيح' &&
+            !verifyMsg.includes('Missing or insufficient permissions') &&
+            !verifyMsg.includes('permission-denied')
+          ) {
+            throw verifyErr;
+          }
+          // Non-creator visitors cannot read other users' member docs; verify code against messages.
+          await fetchRoomMessages(roomId, candidate);
+        }
       } else {
         await fetchRoomMessages(roomId, candidate);
       }
@@ -698,7 +746,7 @@ export function RoomPage({
 
       if (
         syncedUserRoom &&
-        syncedUserRoom.roomCode === candidate &&
+        normalizeRoomCode(syncedUserRoom.roomCode) === candidate &&
         syncedUserRoom.role !== 'creator'
       ) {
         if (syncedUserRoom.role === 'rejected') {
@@ -725,7 +773,7 @@ export function RoomPage({
       }
 
       const savedVisitor = getVisitorSessionForRoom(roomId);
-      if (savedVisitor && savedVisitor.code === candidate) {
+      if (savedVisitor && normalizeRoomCode(savedVisitor.code) === candidate) {
         if (savedVisitor.status === 'rejected') {
           setGateStep('rejected');
           return;
@@ -753,10 +801,14 @@ export function RoomPage({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (
+        msg === 'الرمز غير صحيح' ||
+        msg.includes('الرمز غير صحيح') ||
         msg.includes('Missing or insufficient permissions') ||
         msg.includes('permission-denied')
       ) {
         setVerifyError('الرمز غير صحيح');
+      } else if (msg === 'الغرفة غير موجودة.') {
+        setVerifyError('الغرفة غير موجودة.');
       } else {
         setVerifyError('تعذر التحقق من رمز الدخول حالياً. يرجى المحاولة مرة أخرى.');
       }
@@ -767,7 +819,7 @@ export function RoomPage({
 
   const handleEnterAsCreator = () => {
     if (!savedCreatorSession) return;
-    setVerifiedCode(savedCreatorSession.code);
+    setVerifiedCode(normalizeRoomCode(savedCreatorSession.code));
     setIsCreatorActive(true);
     setActiveMember({
       id: savedCreatorSession.creatorMemberId,
@@ -938,6 +990,40 @@ export function RoomPage({
       setMemberActionError('تعذر إخراج العضو.');
     } finally {
       setMemberBusyId(null);
+    }
+  };
+
+  const handleRepairRoomCode = async () => {
+    if (!savedCreatorSession || isRepairingCode) return;
+    setIsRepairingCode(true);
+    setRepairNotice(null);
+    try {
+      const result = await repairRoomCodeSync({
+        roomId,
+        creatorToken: savedCreatorSession.creatorToken,
+        fallbackCode: normalizeRoomCode(verifiedCode || savedCreatorSession.code),
+        extraCandidateCodes: [
+          verifiedCode ?? '',
+          savedCreatorSession.code,
+          syncedUserRoom?.roomCode ?? '',
+        ],
+      });
+      setVerifiedCode(result.code);
+      setRepairNotice({
+        kind: 'success',
+        text:
+          result.updatedMembersCount > 0 || result.updatedRecordsCount > 0
+            ? `تمت إعادة مزامنة الرمز (${result.code}) لـ ${result.updatedMembersCount} عضواً و${result.updatedRecordsCount} سجلاً.`
+            : `رمز الغرفة (${result.code}) متطابق بالفعل مع جميع الأعضاء.`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر إصلاح مزامنة رمز الغرفة حالياً.';
+      setRepairNotice({ kind: 'error', text: msg });
+    } finally {
+      setIsRepairingCode(false);
     }
   };
 
@@ -1299,23 +1385,53 @@ export function RoomPage({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            className="cyber-btn-primary w-full min-h-[44px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2"
-          >
-            {copiedCode ? (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="cyber-btn-primary w-full min-h-[44px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2"
+            >
+              {copiedCode ? (
+                <>
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  <span>تم نسخ الرمز</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                  <span>نسخ الرمز</span>
+                </>
+              )}
+            </button>
+
+            {isCreatorActive && gateStep === 'unlocked' && savedCreatorSession && (
               <>
-                <Check className="w-4 h-4" aria-hidden="true" />
-                <span>تم نسخ الرمز</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4" aria-hidden="true" />
-                <span>نسخ الرمز</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRepairRoomCode()}
+                  disabled={isRepairingCode}
+                  className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-400/40 bg-amber-950/40 hover:border-amber-300 text-amber-100 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                >
+                  <Wrench className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                  <span>
+                    {isRepairingCode ? 'جاري إصلاح المزامنة...' : 'إصلاح رمز الغرفة'}
+                  </span>
+                </button>
+                {repairNotice && (
+                  <p
+                    role={repairNotice.kind === 'error' ? 'alert' : 'status'}
+                    className={`text-xs rounded-lg px-2.5 py-1.5 border ${
+                      repairNotice.kind === 'success'
+                        ? 'bg-emerald-950/45 border-emerald-400/40 text-emerald-100'
+                        : 'bg-rose-950/50 border-rose-400/40 text-rose-100'
+                    }`}
+                  >
+                    {repairNotice.text}
+                  </p>
+                )}
               </>
             )}
-          </button>
+          </div>
         </div>
 
         {/* 2. QR Code + Download PNG */}
@@ -1490,6 +1606,8 @@ export function RoomPage({
           title="تسجيل الدخول للانضمام إلى الغرفة"
           subtitle="يلزم تسجيل الدخول بحسابك قبل إدخال رمز الغرفة أو المشاركة في الدردشة."
         />
+      ) : isSuspendedSession(authSession) ? (
+        <SuspendedAccountNotice username={authSession.profile?.username} />
       ) : (
         <>
           {gateStep === 'code' && (
@@ -1627,7 +1745,10 @@ export function RoomPage({
                 </span>
               </button>
 
-              {savedCreatorSession && savedCreatorSession.code === verifiedCode && (
+              {savedCreatorSession &&
+                verifiedCode &&
+                normalizeRoomCode(savedCreatorSession.code) ===
+                  normalizeRoomCode(verifiedCode) && (
                 <button
                   type="button"
                   onClick={handleEnterAsCreator}
@@ -1655,7 +1776,10 @@ export function RoomPage({
             الغرفة في صفحة «طلبات الدخول».
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            {savedCreatorSession && savedCreatorSession.code === verifiedCode && (
+            {savedCreatorSession &&
+              verifiedCode &&
+              normalizeRoomCode(savedCreatorSession.code) ===
+                normalizeRoomCode(verifiedCode) && (
               <button
                 type="button"
                 onClick={() => onOpenJoinRequests(roomId)}

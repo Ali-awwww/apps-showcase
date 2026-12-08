@@ -40,7 +40,7 @@ export const RELEASES_DEFAULT_LIMIT = 10;
 export const RELEASES_MAX_LIMIT = 30;
 export const RELEASES_DEFAULT_PAGE = 1;
 
-import { getRepoReleases, resolveRepoParam } from './_lib/latest';
+import { getRepoReleases, resolveRepoParam } from './_lib/latest.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {

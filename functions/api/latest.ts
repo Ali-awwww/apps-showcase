@@ -12,7 +12,7 @@
 // endpoint itself is public and needs no quota. If GitHub cannot be
 // reached at all it still answers 200 with hasRelease:false items.
 
-import { getLatestReleases } from './_lib/latest';
+import { getLatestReleases } from './_lib/latest.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {

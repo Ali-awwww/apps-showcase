@@ -1,6 +1,6 @@
-import { ExternalLink, Lock, LogIn, User } from 'lucide-react';
+import { ExternalLink, Lock, LogIn, Terminal, User } from 'lucide-react';
 import { GITHUB_PROFILE_URL } from '../data/apps';
-import type { AuthSessionState } from '../services/auth';
+import { isDeveloperSession, type AuthSessionState } from '../services/auth';
 
 interface NavbarProps {
   currentPath: string;
@@ -22,6 +22,8 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
     currentPath.startsWith('/join-requests/') ||
     currentPath.startsWith('/room/');
   const isAccount = currentPath === '/account';
+  const isDeveloperRoute = currentPath === '/developer';
+  const isDeveloper = isDeveloperSession(authSession);
 
   return (
     <header className="sticky top-0 z-40 min-h-14 bg-[#030712]/90 backdrop-blur-md border-b border-sky-400/20">
@@ -99,6 +101,22 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isDeveloper && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/developer')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                isDeveloperRoute
+                  ? 'border-amber-300 text-white bg-amber-950/70'
+                  : 'text-amber-200 bg-amber-950/35 border-amber-400/40 hover:border-amber-300 hover:text-white'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+              <span className="hidden sm:inline">غرفة تحكم المطور</span>
+              <span className="sm:hidden">المطور</span>
+            </button>
+          )}
+
           {authSession?.authReady && (
             <button
               type="button"

@@ -6,7 +6,7 @@
 // The frontend parses the markdown with the same parser it used client-side;
 // on any failure it falls back to the direct GitHub fetch.
 
-import { APPS, GITHUB_OWNER, resolveRepoParam } from './_lib/latest';
+import { APPS, GITHUB_OWNER, resolveRepoParam } from './_lib/latest.ts';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
