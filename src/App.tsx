@@ -4,9 +4,25 @@ import { Footer } from './components/Footer';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { Navbar } from './components/Navbar';
 import { APPS_CATALOG, getAppRouteSlug } from './data/apps';
+import { AccountPage } from './pages/AccountPage';
 import { AppDetailPage } from './pages/AppDetailPage';
+import {
+  CreateRoomPage,
+  type CreatedRoomPayload,
+} from './pages/CreateRoomPage';
 import { HomePage } from './pages/HomePage';
+import { JoinRequestsPage } from './pages/JoinRequestsPage';
+import { RoomPage } from './pages/RoomPage';
+import { RoomSettingsPage } from './pages/RoomSettingsPage';
+import { RoomsPage } from './pages/RoomsPage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
+import {
+  logoutAccount,
+  subscribeAuthSession,
+  subscribeUserRooms,
+  type AuthSessionState,
+  type UserRoomRecord,
+} from './services/auth';
 import {
   createInitialLoadingState,
   fetchAllRepoReleases,
@@ -275,6 +291,38 @@ export function parseHashRoute(): string {
     if (/^\/app\/+$/i.test(decodePath(cleanPath).replace(/^\/+/, '/'))) {
       return '/';
     }
+    const normalizedHashRoute = cleanPath.replace(/^\/+/, '/').replace(/\/+$/, '');
+    if (normalizedHashRoute.toLowerCase() === '/account') {
+      return '/account';
+    }
+    if (normalizedHashRoute.toLowerCase() === '/rooms') {
+      return '/rooms';
+    }
+    if (normalizedHashRoute.toLowerCase() === '/create-room') {
+      return '/create-room';
+    }
+    if (normalizedHashRoute.toLowerCase() === '/join-requests') {
+      return '/join-requests';
+    }
+    if (normalizedHashRoute.toLowerCase().startsWith('/join-requests/')) {
+      const targetRoomId = normalizedHashRoute
+        .slice('/join-requests/'.length)
+        .split('/')[0];
+      return targetRoomId ? `/join-requests/${targetRoomId}` : '/join-requests';
+    }
+    if (normalizedHashRoute.toLowerCase().startsWith('/room/')) {
+      const segments = normalizedHashRoute
+        .slice('/room/'.length)
+        .split('/')
+        .filter((s) => s.length > 0);
+      const roomId = segments[0];
+      if (roomId) {
+        if (segments[1]?.toLowerCase() === 'settings') {
+          return `/room/${roomId}/settings`;
+        }
+        return `/room/${roomId}`;
+      }
+    }
     // Unchanged: any other hash path ('/tutorials', …) is returned
     // verbatim — renderPage() sends it home, as before.
     return cleanPath;
@@ -296,11 +344,51 @@ export function parseHashRoute(): string {
   if (appRoute) {
     return appRoute;
   }
+  const cleanPathname = pathname.replace(/^\/+/, '/').replace(/\/+$/, '');
+  if (cleanPathname.toLowerCase() === '/account') {
+    return '/account';
+  }
+  if (cleanPathname.toLowerCase() === '/rooms') {
+    return '/rooms';
+  }
+  if (cleanPathname.toLowerCase() === '/create-room') {
+    return '/create-room';
+  }
+  if (cleanPathname.toLowerCase() === '/join-requests') {
+    return '/join-requests';
+  }
+  if (cleanPathname.toLowerCase().startsWith('/join-requests/')) {
+    const targetRoomId = cleanPathname
+      .slice('/join-requests/'.length)
+      .split('/')[0];
+    return targetRoomId ? `/join-requests/${targetRoomId}` : '/join-requests';
+  }
+  if (cleanPathname.toLowerCase().startsWith('/room/')) {
+    const segments = cleanPathname
+      .slice('/room/'.length)
+      .split('/')
+      .filter((s) => s.length > 0);
+    const roomId = segments[0];
+    if (roomId) {
+      if (segments[1]?.toLowerCase() === 'settings') {
+        return `/room/${roomId}/settings`;
+      }
+      return `/room/${roomId}`;
+    }
+  }
   return '/';
 }
 
 export default function App() {
   const [route, setRoute] = useState<string>(parseHashRoute);
+  const [authSession, setAuthSession] = useState<AuthSessionState>({
+    authReady: false,
+    user: null,
+    profile: null,
+  });
+  const [userRooms, setUserRooms] = useState<UserRoomRecord[]>([]);
+  const [createdRoom, setCreatedRoom] = useState<CreatedRoomPayload | null>(null);
+  const [creatorAccessRoomId, setCreatorAccessRoomId] = useState<string | null>(null);
   const [releases, setReleases] = useState<ReleasesMap>(() =>
     createInitialLoadingState(APPS_CATALOG)
   );
@@ -393,6 +481,21 @@ export default function App() {
   }, [loadAllData]);
 
   useEffect(() => {
+    return subscribeAuthSession(setAuthSession);
+  }, []);
+
+  useEffect(() => {
+    const uid = authSession.user?.uid;
+    if (!uid) {
+      setUserRooms([]);
+      setCreatedRoom(null);
+      setCreatorAccessRoomId(null);
+      return;
+    }
+    return subscribeUserRooms(uid, setUserRooms);
+  }, [authSession.user?.uid]);
+
+  useEffect(() => {
     // Cycle 24, 547 (RESEARCH-24 approach (b), generalised): on first
     // load, replace the entry URL with the canonical form of the
     // resolved route — pathname '/' + the canonical hash — in a single
@@ -481,7 +584,12 @@ export default function App() {
         window.location.hash = appHash;
         return;
       }
-      setRoute(parseHashRoute());
+      const nextRoute = parseHashRoute();
+      if (!nextRoute.startsWith('/room/')) {
+        setCreatedRoom(null);
+        setCreatorAccessRoomId(null);
+      }
+      setRoute(nextRoute);
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
 
@@ -490,7 +598,12 @@ export default function App() {
   }, []);
 
   const navigate = useCallback((path: string) => {
-    const targetHash = `#${path.startsWith('/') ? path : `/${path}`}`;
+    const normalizedTarget = path.startsWith('/') ? path : `/${path}`;
+    if (!normalizedTarget.startsWith('/room/')) {
+      setCreatedRoom(null);
+      setCreatorAccessRoomId(null);
+    }
+    const targetHash = `#${normalizedTarget}`;
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     } else {
@@ -559,6 +672,143 @@ export default function App() {
   }, [releases, readmes]);
 
   const renderPage = () => {
+    if (route === '/account') {
+      return (
+        <AccountPage
+          authSession={authSession}
+          userRooms={userRooms}
+          onBackRooms={() => navigate('/rooms')}
+          onCreateRoom={() => navigate('/create-room')}
+          onOpenJoinRequests={() => navigate('/join-requests')}
+          onOpenRoom={(roomId) => navigate(`/room/${encodeURIComponent(roomId)}`)}
+          onOpenRoomAsCreator={(targetRoomId) => {
+            setCreatorAccessRoomId(targetRoomId);
+            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
+          }}
+        />
+      );
+    }
+
+    if (route === '/rooms') {
+      return (
+        <RoomsPage
+          authSession={authSession}
+          userRooms={userRooms}
+          onCreateRoom={() => navigate('/create-room')}
+          onOpenRoom={(roomId) => navigate(`/room/${encodeURIComponent(roomId)}`)}
+          onOpenRoomAsCreator={(targetRoomId) => {
+            setCreatorAccessRoomId(targetRoomId);
+            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
+          }}
+          onOpenJoinRequests={() => navigate('/join-requests')}
+          onOpenAccount={() => navigate('/account')}
+          onLogout={logoutAccount}
+        />
+      );
+    }
+
+    if (route === '/create-room') {
+      return (
+        <CreateRoomPage
+          authSession={authSession}
+          onBackHome={() => navigate('/')}
+          onBackRooms={() => navigate('/rooms')}
+          onRoomCreated={(room) => {
+            setCreatedRoom(room);
+            navigate(`/room/${encodeURIComponent(room.roomId)}`);
+          }}
+        />
+      );
+    }
+
+    if (
+      route === '/join-requests' ||
+      route.startsWith('/join-requests/')
+    ) {
+      const encodedTarget = route.startsWith('/join-requests/')
+        ? route.slice('/join-requests/'.length).split('/')[0] ?? ''
+        : '';
+      let decodedTarget: string | null = null;
+      if (encodedTarget) {
+        try {
+          decodedTarget = decodeURIComponent(encodedTarget);
+        } catch {
+          decodedTarget = encodedTarget;
+        }
+      }
+      return (
+        <JoinRequestsPage
+          key={decodedTarget ?? 'all'}
+          authSession={authSession}
+          userRooms={userRooms}
+          initialRoomId={decodedTarget}
+          onBackRooms={() => navigate('/rooms')}
+          onCreateRoom={() => navigate('/create-room')}
+          onOpenRoomAsCreator={(targetRoomId) => {
+            setCreatorAccessRoomId(targetRoomId);
+            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
+          }}
+        />
+      );
+    }
+
+    if (route.startsWith('/room/')) {
+      const routeSegments = route
+        .slice('/room/'.length)
+        .split('/')
+        .filter((s) => s.length > 0);
+      const encodedRoomId = routeSegments[0] ?? '';
+      let decodedRoomId = encodedRoomId;
+      try {
+        decodedRoomId = decodeURIComponent(encodedRoomId);
+      } catch {
+        decodedRoomId = encodedRoomId;
+      }
+
+      if (routeSegments[1]?.toLowerCase() === 'settings') {
+        return (
+          <RoomSettingsPage
+            key={`settings:${decodedRoomId}`}
+            roomId={decodedRoomId}
+            authSession={authSession}
+            userRooms={userRooms}
+            onBackRoom={(targetRoomId) => {
+              setCreatorAccessRoomId(targetRoomId);
+              navigate(`/room/${encodeURIComponent(targetRoomId)}`);
+            }}
+            onBackRooms={() => navigate('/rooms')}
+            onSaved={(targetRoomId) => {
+              setCreatedRoom(null);
+              setCreatorAccessRoomId(targetRoomId);
+              navigate(`/room/${encodeURIComponent(targetRoomId)}`);
+            }}
+          />
+        );
+      }
+
+      return (
+        <RoomPage
+          key={decodedRoomId}
+          roomId={decodedRoomId}
+          authSession={authSession}
+          userRooms={userRooms}
+          initialRoom={
+            createdRoom?.roomId === decodedRoomId ? createdRoom : null
+          }
+          forceCreatorAccess={creatorAccessRoomId === decodedRoomId}
+          onBackHome={() => navigate('/')}
+          onBackRooms={() => navigate('/rooms')}
+          onCreateAnother={() => navigate('/create-room')}
+          onOpenJoinRequests={(targetRoomId) =>
+            navigate(`/join-requests/${encodeURIComponent(targetRoomId)}`)
+          }
+          onOpenSettings={(targetRoomId) =>
+            navigate(`/room/${encodeURIComponent(targetRoomId)}/settings`)
+          }
+        />
+      );
+    }
+
     if (route === '/new') {
       return (
         <WhatsNewPage
@@ -636,7 +886,11 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col relative text-slate-100 pb-14 sm:pb-0">
       <CyberBackground />
-      <Navbar currentPath={route} onNavigate={navigate} />
+      <Navbar
+        currentPath={route}
+        authSession={authSession}
+        onNavigate={navigate}
+      />
       <div className="flex-1">{renderPage()}</div>
       <Footer />
       <GeminiChatbot releases={releases} readmes={readmes} route={route} />

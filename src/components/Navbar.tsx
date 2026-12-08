@@ -1,18 +1,27 @@
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, Lock, LogIn, User } from 'lucide-react';
 import { GITHUB_PROFILE_URL } from '../data/apps';
+import type { AuthSessionState } from '../services/auth';
 
 interface NavbarProps {
   currentPath: string;
+  authSession?: AuthSessionState;
   onNavigate: (hashPath: string) => void;
 }
 
-export function Navbar({ currentPath, onNavigate }: NavbarProps) {
+export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
   const isHome = currentPath === '/' || currentPath === '';
   // Cycle 23: the '/whats-new' disjunct was dead — currentPath is a
   // parseHashRoute() return value, and it maps '/whats-new' to '/new'
   // in both branches (pinned by the 489/497 tests) — so it can never
   // be '/whats-new'. Removed; zero rendered-output change.
   const isNew = currentPath === '/new';
+  const isRooms =
+    currentPath === '/rooms' ||
+    currentPath === '/create-room' ||
+    currentPath === '/join-requests' ||
+    currentPath.startsWith('/join-requests/') ||
+    currentPath.startsWith('/room/');
+  const isAccount = currentPath === '/account';
 
   return (
     <header className="sticky top-0 z-40 min-h-14 bg-[#030712]/90 backdrop-blur-md border-b border-sky-400/20">
@@ -72,9 +81,50 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           >
             ما الجديد
           </a>
+          <a
+            href="#/rooms"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/rooms');
+            }}
+            className={`inline-flex items-center gap-1.5 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              isRooms
+                ? 'border-[#00b4ff] text-sky-300'
+                : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>غرف الدردشة</span>
+          </a>
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {authSession?.authReady && (
+            <button
+              type="button"
+              onClick={() => onNavigate('/account')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                isAccount
+                  ? 'border-[#00b4ff] text-white bg-[#0a1c3f]'
+                  : 'text-sky-200 bg-[#081530] border-sky-400/35 hover:border-[#00b4ff] hover:text-white'
+              }`}
+            >
+              {authSession.user ? (
+                <>
+                  <User className="w-3.5 h-3.5 text-[#00b4ff]" aria-hidden="true" />
+                  <span className="max-w-[110px] truncate">
+                    {authSession.profile?.displayName || 'حسابي'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5 text-[#00b4ff]" aria-hidden="true" />
+                  <span>دخول</span>
+                </>
+              )}
+            </button>
+          )}
+
           <a
             href={GITHUB_PROFILE_URL}
             target="_blank"
@@ -89,3 +139,4 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     </header>
   );
 }
+

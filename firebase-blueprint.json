@@ -1,0 +1,541 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Private chat room containing the owner-defined access code, creator token, ranks, and creation metadata.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the room."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional short description of the room."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Access code created by the room owner, required to enter or query room data."
+        },
+        "creatorToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "description": "Secret token proving room creator ownership for approving requests and managing members."
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the room creator."
+        },
+        "ranks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ordered list of rank names defined by the room creator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room settings were last updated."
+        },
+        "proofId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "CreatorProof document ID authorizing settings updates."
+        }
+      },
+      "required": ["name", "code", "creatorToken", "ranks", "createdAt"]
+    },
+    "RoomSearchEntry": {
+      "title": "RoomSearchEntry",
+      "description": "Public searchable projection of a room containing name, optional description, ranks, and createdAt without code or creatorToken.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the room."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional short description of the room."
+        },
+        "ranks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of rank names available in the room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room settings were last updated."
+        }
+      },
+      "required": ["name", "ranks", "createdAt"]
+    },
+    "CreatorProof": {
+      "title": "CreatorProof",
+      "description": "Write-only atomic proof verifying creatorToken when performing creator-only mutations.",
+      "type": "object",
+      "properties": {
+        "creatorToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "approve_request",
+            "reject_request",
+            "add_member",
+            "update_member_rank",
+            "remove_member",
+            "update_room_settings"
+          ]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["creatorToken", "action", "targetId", "ts"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Immutable join request submitted by a visitor after verifying the room code.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "requestedRank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "requestedRank", "roomCode", "createdAt"]
+    },
+    "JoinDecision": {
+      "title": "JoinDecision",
+      "description": "Immutable creator decision (approved or rejected) for a join request.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["approved", "rejected"]
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "proofId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["requestId", "name", "rank", "status", "roomCode", "proofId", "ts"]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Persistent member record storing name, rank, and membership status (never deleted).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["approved", "removed"]
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "preAllowed": {
+          "type": "boolean"
+        },
+        "isCreator": {
+          "type": "boolean"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "proofId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "rank", "status", "roomCode", "preAllowed", "isCreator", "proofId", "createdAt", "updatedAt"]
+    },
+    "MemberHistoryEvent": {
+      "title": "MemberHistoryEvent",
+      "description": "Append-only audit trail of member additions, rank changes, and removals.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["joined", "rank_changed", "removed"]
+        },
+        "rank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "previousRank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "proofId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "memberName", "eventType", "rank", "roomCode", "proofId", "ts"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Immutable message inside a room's messages subcollection; full history is preserved permanently.",
+      "type": "object",
+      "properties": {
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the message sender."
+        },
+        "senderRank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Rank of the approved member sending the message."
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Approved member document ID."
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the message sender."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Message body text."
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was sent."
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Room access code verified against the parent room document by Firestore security rules."
+        }
+      },
+      "required": ["senderName", "senderRank", "memberId", "text", "ts", "roomCode"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile storing unique username and display name (never password).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "usernameLower", "displayName", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Immutable unique username reservation mapped by normalized username hash.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "UserRoomEntry": {
+      "title": "UserRoomEntry",
+      "description": "Per-user synced record of rooms the user created, joined, or requested so data travels across sessions.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "roomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["creator", "member", "pending", "rejected", "removed"]
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "creatorToken": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rank": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "roomName", "role", "roomCode", "memberName", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Authenticated user account profile storing username and displayName (never password)."
+    },
+    "/users/{userId}/rooms/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/UserRoomEntry"
+      },
+      "description": "Private user-scoped list of rooms created, joined, or requested by the user."
+    },
+    "/usernames/{usernameHash}": {
+      "schema": {
+        "$ref": "#/entities/UsernameClaim"
+      },
+      "description": "Immutable uniqueness claim ensuring no duplicate usernames can exist."
+    },
+    "/rooms/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/Room"
+      },
+      "description": "Private room records storing the room access code and creator token (never publicly readable)."
+    },
+    "/roomSearch/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/RoomSearchEntry"
+      },
+      "description": "Public search directory of rooms exposing name, optional description, ranks, and createdAt without code or creatorToken."
+    },
+    "/rooms/{roomId}/creatorProofs/{proofId}": {
+      "schema": {
+        "$ref": "#/entities/CreatorProof"
+      },
+      "description": "Write-only atomic proof documents validating creatorToken for creator-only actions."
+    },
+    "/rooms/{roomId}/joinRequests/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/JoinRequest"
+      },
+      "description": "Append-only subcollection of visitor join requests."
+    },
+    "/rooms/{roomId}/decisions/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/JoinDecision"
+      },
+      "description": "Append-only subcollection of creator approval/rejection decisions."
+    },
+    "/rooms/{roomId}/members/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/RoomMember"
+      },
+      "description": "Persistent room members and their ranks (updated only by creator; never deleted)."
+    },
+    "/rooms/{roomId}/memberHistory/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/MemberHistoryEvent"
+      },
+      "description": "Append-only subcollection recording every member join, rank change, and removal."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/RoomMessage"
+      },
+      "description": "Append-only subcollection of all messages in a room; readable with roomCode and writable only by approved members."
+    }
+  }
+}

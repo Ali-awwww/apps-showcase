@@ -13,6 +13,11 @@ export function buildAppShareUrl(repo: string): string {
   return `${base}#/app/${encodeURIComponent(repo)}`;
 }
 
+export function buildRoomShareUrl(roomId: string): string {
+  const base = `${window.location.origin}/`;
+  return `${base}#/room/${encodeURIComponent(roomId)}`;
+}
+
 export function buildPlatformShareUrl(): string {
   return `${window.location.origin}/`;
 }

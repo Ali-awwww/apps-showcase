@@ -1,0 +1,532 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidRanksList(ranks) {
+      return ranks is list
+        && ranks.size() >= 1
+        && ranks.size() <= 20
+        && ranks[0] is string
+        && ranks[0].size() >= 1
+        && ranks[0].size() <= 40;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
+        && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 32
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserRoomEntry(data) {
+      return data.keys().hasAll(['roomId', 'roomName', 'role', 'roomCode', 'memberName', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'roomName', 'role', 'roomCode', 'creatorToken', 'memberId', 'requestId', 'memberName', 'rank', 'updatedAt'])
+        && isValidId(data.roomId)
+        && data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 80
+        && data.role in ['creator', 'member', 'pending', 'rejected', 'removed']
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && (!('creatorToken' in data) || (data.creatorToken is string && data.creatorToken.size() >= 16 && data.creatorToken.size() <= 128))
+        && (!('memberId' in data) || isValidId(data.memberId))
+        && (!('requestId' in data) || isValidId(data.requestId))
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 60
+        && (!('rank' in data) || (data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['name', 'code', 'creatorToken', 'ranks', 'createdAt'])
+        && data.keys().hasOnly(['name', 'description', 'code', 'creatorToken', 'creatorUid', 'ranks', 'createdAt', 'updatedAt', 'proofId'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200))
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 64
+        && data.creatorToken is string && data.creatorToken.size() >= 16 && data.creatorToken.size() <= 128
+        && (!('creatorUid' in data) || (data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128))
+        && isValidRanksList(data.ranks)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && (!('proofId' in data) || isValidId(data.proofId));
+    }
+
+    function isValidRoomSearch(data) {
+      return data.keys().hasAll(['name', 'ranks', 'createdAt'])
+        && data.keys().hasOnly(['name', 'description', 'ranks', 'createdAt', 'updatedAt'])
+        && !('code' in data)
+        && !('creatorToken' in data)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200))
+        && isValidRanksList(data.ranks)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCreatorProof(data) {
+      return data.keys().hasAll(['creatorToken', 'action', 'targetId', 'ts'])
+        && data.keys().hasOnly(['creatorToken', 'action', 'targetId', 'ts'])
+        && data.creatorToken is string && data.creatorToken.size() >= 16 && data.creatorToken.size() <= 128
+        && data.action in ['approve_request', 'reject_request', 'add_member', 'update_member_rank', 'remove_member', 'update_room_settings']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.ts is timestamp
+        && data.ts == request.time;
+    }
+
+    function isValidJoinRequest(data) {
+      return data.keys().hasAll(['name', 'requestedRank', 'roomCode', 'createdAt'])
+        && data.keys().hasOnly(['name', 'requestedRank', 'roomCode', 'uid', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.requestedRank is string && data.requestedRank.size() >= 1 && data.requestedRank.size() <= 40
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDecision(data) {
+      return data.keys().hasAll(['requestId', 'name', 'rank', 'status', 'roomCode', 'proofId', 'ts'])
+        && data.keys().hasOnly(['requestId', 'memberId', 'name', 'rank', 'status', 'roomCode', 'proofId', 'ts'])
+        && isValidId(data.requestId)
+        && (!('memberId' in data) || isValidId(data.memberId))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40
+        && data.status in ['approved', 'rejected']
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && isValidId(data.proofId)
+        && data.ts is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'proofId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'userId', 'proofId', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40
+        && data.status in ['approved', 'removed']
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && data.preAllowed is bool
+        && data.isCreator is bool
+        && (!('userId' in data) || (data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128))
+        && isValidId(data.proofId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberHistory(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'eventType', 'rank', 'roomCode', 'proofId', 'ts'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'eventType', 'rank', 'previousRank', 'roomCode', 'proofId', 'ts'])
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 60
+        && data.eventType in ['joined', 'rank_changed', 'removed']
+        && data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40
+        && (!('previousRank' in data) || (data.previousRank is string && data.previousRank.size() >= 1 && data.previousRank.size() <= 40))
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && isValidId(data.proofId)
+        && data.ts is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'text', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'text', 'ts', 'roomCode'])
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40
+        && isValidId(data.memberId)
+        && (!('senderUid' in data) || (data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        && data.ts is timestamp;
+    }
+
+    // Authenticated user profiles (never store passwords).
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().username == existing().username
+        && incoming().usernameLower == existing().usernameLower
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+
+      // Cross-session user rooms directory (private to the user).
+      match /rooms/{roomId} {
+        allow get: if isValidId(userId) && isValidId(roomId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(roomId)
+          && isOwner(userId)
+          && isValidUserRoomEntry(incoming())
+          && incoming().roomId == roomId
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(roomId)
+          && isOwner(userId)
+          && isValidUserRoomEntry(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+    }
+
+    // Immutable username claims preventing duplicate usernames across accounts.
+    match /usernames/{usernameHash} {
+      allow get: if isValidId(usernameHash);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(usernameHash)
+        && isValidUsernameClaim(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(usernameHash));
+      allow update, delete: if false;
+    }
+
+    // Private room documents: requires authentication to create/update, never readable directly.
+    match /rooms/{roomId} {
+      allow read: if false;
+      allow create: if isSignedIn()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && 'creatorUid' in incoming()
+        && incoming().creatorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/roomSearch/$(roomId))
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.name == incoming().name
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.ranks == incoming().ranks
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.createdAt == incoming().createdAt
+        && (
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data))
+          || ('description' in incoming()
+              && 'description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.description == incoming().description)
+        );
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && (!('creatorUid' in existing()) || existing().creatorUid == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'code', 'ranks', 'proofId', 'updatedAt'])
+        && incoming().creatorToken == existing().creatorToken
+        && (!('creatorUid' in existing()) || incoming().creatorUid == existing().creatorUid)
+        && incoming().createdAt == existing().createdAt
+        && 'updatedAt' in incoming()
+        && incoming().updatedAt == request.time
+        && 'proofId' in incoming()
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == existing().creatorToken
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == roomId
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.action == 'update_room_settings'
+        && existsAfter(/databases/$(database)/documents/roomSearch/$(roomId))
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.name == incoming().name
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.ranks == incoming().ranks
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.createdAt == incoming().createdAt
+        && 'updatedAt' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+        && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.updatedAt == incoming().updatedAt
+        && (
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data))
+          || ('description' in incoming()
+              && 'description' in getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/roomSearch/$(roomId)).data.description == incoming().description)
+        );
+      allow delete: if false;
+
+      // Write-only creator proof documents for verifying creator-only mutations.
+      match /creatorProofs/{proofId} {
+        allow read: if false;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(proofId)
+          && isValidCreatorProof(incoming())
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken;
+        allow update, delete: if false;
+      }
+
+      // Immutable visitor join requests (requires authentication, valid room code, and rank).
+      match /joinRequests/{requestId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(requestId);
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(requestId)
+          && isValidJoinRequest(incoming())
+          && 'uid' in incoming()
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+          && incoming().requestedRank in get(/databases/$(database)/documents/rooms/$(roomId)).data.ranks;
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(requestId)
+          && isValidJoinRequest(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+          && incoming().name == existing().name
+          && incoming().requestedRank == existing().requestedRank
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow delete: if false;
+      }
+
+      // Immutable creator approval/rejection decisions.
+      match /decisions/{requestId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(requestId);
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(requestId)
+          && isValidDecision(incoming())
+          && incoming().ts == request.time
+          && incoming().requestId == requestId
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/joinRequests/$(requestId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+          && incoming().rank in get(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == requestId
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.action == (incoming().status == 'approved' ? 'approve_request' : 'reject_request');
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(requestId)
+          && isValidDecision(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+          && incoming().requestId == existing().requestId
+          && incoming().name == existing().name
+          && incoming().rank == existing().rank
+          && incoming().status == existing().status
+          && incoming().proofId == existing().proofId
+          && incoming().ts == existing().ts
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow delete: if false;
+      }
+
+      // Persistent room members and ranks (requires auth, never deleted).
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(memberId);
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().status == 'approved'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              !exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+            )
+            || (
+              exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == memberId
+            )
+          );
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidMember(incoming())
+          && (
+            (existing().isCreator == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'status', 'preAllowed', 'roomCode', 'userId', 'proofId', 'updatedAt']))
+            || (existing().isCreator == true
+              && incoming().status == 'approved'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'roomCode', 'proofId', 'updatedAt']))
+          )
+          && incoming().name == existing().name
+          && incoming().createdAt == existing().createdAt
+          && incoming().isCreator == existing().isCreator
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+          && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
+          && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == memberId;
+        allow delete: if false;
+      }
+
+      // Immutable history of member joins, rank updates, and removals.
+      match /memberHistory/{historyId} {
+        allow get: if false;
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(historyId)
+          && isValidMemberHistory(incoming())
+          && incoming().ts == request.time
+          && (
+            (
+              !exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+            )
+            || (
+              exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.code
+              && incoming().rank in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.creatorToken == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorToken
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)/creatorProofs/$(incoming().proofId)).data.targetId == incoming().memberId
+            )
+          );
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(historyId)
+          && isValidMemberHistory(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+          && incoming().memberId == existing().memberId
+          && incoming().memberName == existing().memberName
+          && incoming().eventType == existing().eventType
+          && incoming().rank == existing().rank
+          && incoming().proofId == existing().proofId
+          && incoming().ts == existing().ts
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow delete: if false;
+      }
+
+      // Messages subcollection: full history preserved (never deleted),
+      // readable by signed-in users with roomCode and writable only by approved members.
+      match /messages/{messageId} {
+        allow get: if false;
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && 'senderUid' in incoming()
+          && incoming().senderUid == request.auth.uid
+          && incoming().ts == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.status == 'approved'
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.name == incoming().senderName
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.rank == incoming().senderRank;
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+          && incoming().senderName == existing().senderName
+          && incoming().senderRank == existing().senderRank
+          && incoming().memberId == existing().memberId
+          && incoming().text == existing().text
+          && incoming().ts == existing().ts
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
+        allow delete: if false;
+      }
+    }
+
+    // Public room search directory (Split Collection): open without login, never contains code or creatorToken.
+    match /roomSearch/{roomId} {
+      allow get: if isValidId(roomId)
+        && (resource == null || (existing().name is string && !('code' in existing()) && !('creatorToken' in existing())));
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(roomId)
+        && isValidRoomSearch(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.name == incoming().name
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks == incoming().ranks
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdAt == incoming().createdAt
+        && (
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data))
+          || ('description' in incoming()
+              && 'description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.description == incoming().description)
+        );
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && isValidRoomSearch(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'ranks', 'updatedAt'])
+        && incoming().createdAt == existing().createdAt
+        && 'updatedAt' in incoming()
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.name == incoming().name
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ranks == incoming().ranks
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdAt == incoming().createdAt
+        && 'updatedAt' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
+        && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.updatedAt == incoming().updatedAt
+        && (
+          (!('description' in incoming()) && !('description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data))
+          || ('description' in incoming()
+              && 'description' in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.description == incoming().description)
+        );
+      allow delete: if false;
+    }
+  }
+}

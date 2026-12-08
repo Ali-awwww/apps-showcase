@@ -1,0 +1,363 @@
+import {
+  ArrowLeft,
+  LogIn,
+  LogOut,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  Shield,
+  User,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import type { AuthSessionState, UserRoomRecord } from '../services/auth';
+import {
+  filterRoomsByName,
+  searchRooms,
+  type RoomSearchResult,
+} from '../services/rooms';
+
+interface RoomsPageProps {
+  authSession: AuthSessionState;
+  userRooms: UserRoomRecord[];
+  onCreateRoom: () => void;
+  onOpenRoom: (roomId: string) => void;
+  onOpenRoomAsCreator: (roomId: string) => void;
+  onOpenJoinRequests: () => void;
+  onOpenAccount: () => void;
+  onLogout: () => Promise<void>;
+}
+
+export function RoomsPage({
+  authSession,
+  userRooms,
+  onCreateRoom,
+  onOpenRoom,
+  onOpenRoomAsCreator,
+  onOpenJoinRequests,
+  onOpenAccount,
+  onLogout,
+}: RoomsPageProps) {
+  const [rooms, setRooms] = useState<RoomSearchResult[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const loadRooms = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const list = await searchRooms('');
+      setRooms(list);
+    } catch {
+      setErrorMsg('تعذر تحميل قائمة الغرف حالياً. تحقق من الاتصال وأعد المحاولة.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRooms();
+  }, [loadRooms]);
+
+  const filteredRooms = useMemo(
+    () => filterRoomsByName(rooms, searchQuery),
+    [rooms, searchQuery]
+  );
+
+  const handleSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void loadRooms();
+  };
+
+  const handleLogoutClick = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await onLogout();
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
+
+  return (
+    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
+      <section className="cyber-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+        <div
+          className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
+          aria-hidden="true"
+        />
+
+        {authSession.authReady && (
+          <div className="mb-5 pb-4 border-b border-sky-400/15 flex flex-wrap items-center justify-between gap-3">
+            {authSession.user ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2 text-sm text-slate-200">
+                  <User className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                  <span>
+                    أهلاً،{' '}
+                    <strong className="text-white">
+                      {authSession.profile?.displayName || 'مستخدم'}
+                    </strong>
+                  </span>
+                  {authSession.profile?.username && (
+                    <span dir="ltr" className="text-xs font-mono-tabular text-sky-300">
+                      @{authSession.profile.username}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-sky-400/35 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-sm font-semibold transition-colors"
+                  >
+                    حسابي وغرفي
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogoutClick()}
+                    disabled={isLoggingOut}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-rose-400/35 bg-rose-950/35 hover:bg-rose-900/55 text-rose-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                  >
+                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>تسجيل الخروج</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs sm:text-sm text-slate-300">
+                  البحث عن الغرف متاح للجميع؛ يلزم تسجيل الدخول لإنشاء غرفة أو
+                  الانضمام إليها.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenAccount}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-sky-400/45 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-display font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <LogIn className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                  <span>تسجيل الدخول / إنشاء حساب</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
+          <div className="space-y-2 max-w-2xl">
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+              غرف الدردشة
+            </h1>
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+              ابحث عن غرفة بالاسم ثم أدخل رمزها وقدّم طلب دخول لتأكيد عضويتك، أو
+              أنشئ غرفة جديدة بنظام رتب خاص.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenJoinRequests}
+              className="min-h-[48px] px-4 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <UserCheck className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
+              <span>طلبات الدخول</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onCreateRoom}
+              className="cyber-btn-primary min-h-[48px] px-5 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <PlusCircle className="w-5 h-5" aria-hidden="true" />
+              <span>إنشاء غرفة</span>
+            </button>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleSearchSubmit}
+          className="mt-6 flex flex-col sm:flex-row gap-3"
+        >
+          <div className="relative flex-1">
+            <Search
+              className="w-4 h-4 text-sky-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <label htmlFor="rooms-search-input" className="sr-only">
+              ابحث عن غرفة بالاسم
+            </label>
+            <input
+              id="rooms-search-input"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ابحث عن غرفة بالاسم..."
+              className="w-full min-h-[48px] pr-10 pl-10 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="مسح البحث"
+                className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white transition-colors"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="min-h-[48px] px-5 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>بحث</span>
+          </button>
+        </form>
+      </section>
+
+      {authSession.user && userRooms.length > 0 && (
+        <section
+          aria-label="غرفي المحفوظة"
+          className="cyber-card rounded-2xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-400/15">
+            <h2 className="font-display text-lg font-bold text-white">غرفي</h2>
+            <span className="text-xs text-slate-400 font-mono-tabular">
+              {userRooms.length} غرفة مرتبطة بحسابك
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {userRooms.map((item) => (
+              <button
+                key={item.roomId}
+                type="button"
+                onClick={() =>
+                  item.role === 'creator'
+                    ? onOpenRoomAsCreator(item.roomId)
+                    : onOpenRoom(item.roomId)
+                }
+                className="rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="space-y-1 min-w-0">
+                  <p className="font-display font-bold text-sm sm:text-base text-white group-hover:text-sky-300 truncate">
+                    {item.roomName || item.roomId}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+                    <Shield className="w-3.5 h-3.5 text-[#00b4ff]" aria-hidden="true" />
+                    <span>
+                      {item.role === 'creator'
+                        ? 'منشئ الغرفة'
+                        : item.role === 'member'
+                          ? 'عضو'
+                          : item.role === 'pending'
+                            ? 'بانتظار الموافقة'
+                            : item.role === 'rejected'
+                              ? 'مرفوض'
+                              : 'مُخرَج'}
+                    </span>
+                    {item.rank && (
+                      <>
+                        <span className="text-slate-500" aria-hidden="true">·</span>
+                        <span className="text-amber-300">{item.rank}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <ArrowLeft
+                  className="w-4 h-4 text-sky-400 shrink-0"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {isLoading && rooms.length === 0 ? (
+        <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">
+          جاري تحميل غرف الدردشة...
+        </section>
+      ) : errorMsg ? (
+        <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
+          <p className="text-rose-200 text-sm sm:text-base">{errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => void loadRooms()}
+            className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm"
+          >
+            إعادة المحاولة
+          </button>
+        </section>
+      ) : rooms.length === 0 ? (
+        <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
+          <p className="text-slate-200 font-semibold text-base">
+            لا توجد غرف متاحة حالياً
+          </p>
+          <p className="text-sm text-slate-400">
+            يمكنك إنشاء أول غرفة دردشة الآن ومشاركتها مع الآخرين.
+          </p>
+          <button
+            type="button"
+            onClick={onCreateRoom}
+            className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm inline-flex items-center gap-2"
+          >
+            <PlusCircle className="w-4 h-4" aria-hidden="true" />
+            <span>إنشاء غرفة</span>
+          </button>
+        </section>
+      ) : filteredRooms.length === 0 ? (
+        <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
+          <p className="text-slate-200 font-semibold text-base">
+            لا توجد غرف مطابقة للاسم «{searchQuery.trim()}»
+          </p>
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="min-h-[44px] px-5 py-2 rounded-xl border border-sky-400/35 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white font-semibold text-sm transition-colors"
+          >
+            عرض جميع الغرف
+          </button>
+        </section>
+      ) : (
+        <section aria-label="نتائج الغرف" className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {filteredRooms.map((room) => (
+            <button
+              key={room.id}
+              type="button"
+              onClick={() => onOpenRoom(room.id)}
+              className="cyber-card rounded-2xl p-5 sm:p-6 text-right flex flex-col justify-between gap-4 group cursor-pointer"
+            >
+              <div className="space-y-2">
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white group-hover:text-sky-300 transition-colors">
+                  {room.name}
+                </h2>
+                {room.description && (
+                  <p className="text-sm text-slate-300 leading-relaxed line-clamp-3">
+                    {room.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-1.5 text-xs sm:text-sm font-semibold text-sky-300 group-hover:text-[#00b4ff] transition-colors pt-2 border-t border-sky-400/10">
+                <span>دخول الغرفة</span>
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+    </main>
+  );
+}
+

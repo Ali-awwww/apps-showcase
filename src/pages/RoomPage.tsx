@@ -1,0 +1,1764 @@
+import {
+  ArrowRight,
+  Check,
+  Clock,
+  Copy,
+  Download,
+  KeyRound,
+  Link2,
+  Lock,
+  MessageSquare,
+  QrCode,
+  Send,
+  Settings,
+  Shield,
+  ShieldCheck,
+  UserCheck,
+  UserMinus,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import {
+  FormEvent,
+  KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { AuthGatePanel } from '../components/AuthGatePanel';
+import { buildRoomShareUrl, copyText } from '../lib/share';
+import {
+  upsertUserRoomEntry,
+  type AuthSessionState,
+  type UserRoomRecord,
+} from '../services/auth';
+import {
+  clearVisitorSessionForRoom,
+  DEFAULT_ROOM_RANKS,
+  fetchRoomMessages,
+  getCreatorSessionForRoom,
+  getRoomMemberById,
+  getVisitorSessionForRoom,
+  MESSAGE_CONSTRAINTS,
+  removeMember,
+  saveVisitorSessionForRoom,
+  sendRoomMessage,
+  submitJoinRequest,
+  subscribeCreatorRoomState,
+  subscribeJoinDecision,
+  subscribeRoomMember,
+  subscribeRoomMembers,
+  subscribeRoomMessages,
+  subscribeRoomPublicInfo,
+  updateMemberRank,
+  verifyRoomCodeAndFetchMembers,
+  type CreatorRoomSession,
+  type RoomMemberRecord,
+  type RoomMessageRecord,
+  type RoomSearchResult,
+} from '../services/rooms';
+import type { CreatedRoomPayload } from './CreateRoomPage';
+
+function formatMessageTime(date: Date | null): string {
+  if (!date) return 'الآن';
+  try {
+    return new Intl.DateTimeFormat('ar-SA', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
+}
+
+type GateStep =
+  | 'code'
+  | 'join_request'
+  | 'pending_approval'
+  | 'rejected'
+  | 'removed'
+  | 'unlocked';
+
+interface RoomPageProps {
+  roomId: string;
+  authSession: AuthSessionState;
+  userRooms: UserRoomRecord[];
+  initialRoom?: CreatedRoomPayload | null;
+  forceCreatorAccess?: boolean;
+  onBackHome: () => void;
+  onBackRooms: () => void;
+  onCreateAnother: () => void;
+  onOpenJoinRequests: (roomId: string) => void;
+  onOpenSettings: (roomId: string) => void;
+}
+
+export function RoomPage({
+  roomId,
+  authSession,
+  userRooms,
+  initialRoom,
+  forceCreatorAccess = false,
+  onBackHome,
+  onBackRooms,
+  onCreateAnother,
+  onOpenJoinRequests,
+  onOpenSettings,
+}: RoomPageProps) {
+  const hasInitialMatch =
+    Boolean(initialRoom) && initialRoom?.roomId === roomId;
+
+  const syncedUserRoom = useMemo<UserRoomRecord | null>(
+    () => userRooms.find((item) => item.roomId === roomId) ?? null,
+    [userRooms, roomId]
+  );
+
+  const savedCreatorSession = useMemo<CreatorRoomSession | null>(() => {
+    if (syncedUserRoom?.role === 'creator' && syncedUserRoom.creatorToken) {
+      return {
+        roomId,
+        roomName: syncedUserRoom.roomName || roomId,
+        code: syncedUserRoom.roomCode,
+        creatorToken: syncedUserRoom.creatorToken,
+        creatorMemberId: syncedUserRoom.memberId ?? '',
+        creatorName: syncedUserRoom.memberName || 'منشئ الغرفة',
+        ranks: [
+          syncedUserRoom.rank || DEFAULT_ROOM_RANKS[0],
+          ...DEFAULT_ROOM_RANKS.slice(1).filter((d) => d !== syncedUserRoom.rank),
+        ],
+      };
+    }
+    return getCreatorSessionForRoom(roomId);
+  }, [roomId, syncedUserRoom]);
+
+  const shouldEnterDirectlyAsCreator =
+    hasInitialMatch || (forceCreatorAccess && Boolean(savedCreatorSession));
+
+  const initialCreatorMember: RoomMemberRecord | null = useMemo(() => {
+    if (hasInitialMatch && initialRoom) {
+      return {
+        id: initialRoom.creatorMemberId,
+        name: initialRoom.creatorName,
+        rank: initialRoom.ranks[0] ?? 'قائد',
+        status: 'approved',
+        preAllowed: true,
+        isCreator: true,
+        createdAt: null,
+        updatedAt: null,
+      };
+    }
+    if (forceCreatorAccess && savedCreatorSession) {
+      return {
+        id: savedCreatorSession.creatorMemberId,
+        name: savedCreatorSession.creatorName,
+        rank: savedCreatorSession.ranks[0] ?? 'قائد',
+        status: 'approved',
+        preAllowed: true,
+        isCreator: true,
+        createdAt: null,
+        updatedAt: null,
+      };
+    }
+    return null;
+  }, [hasInitialMatch, initialRoom, forceCreatorAccess, savedCreatorSession]);
+
+  const [roomInfo, setRoomInfo] = useState<RoomSearchResult | null>(() => {
+    if (hasInitialMatch && initialRoom) {
+      return {
+        id: initialRoom.roomId,
+        name: initialRoom.name,
+        description: initialRoom.description,
+        ranks: initialRoom.ranks,
+        createdAt: new Date(),
+      };
+    }
+    return null;
+  });
+  const [infoStatus, setInfoStatus] = useState<
+    'loading' | 'ready' | 'not_found' | 'error'
+  >(hasInitialMatch ? 'ready' : 'loading');
+
+  const [verifiedCode, setVerifiedCode] = useState<string | null>(() => {
+    if (hasInitialMatch && initialRoom) return initialRoom.code;
+    if (forceCreatorAccess && savedCreatorSession) return savedCreatorSession.code;
+    return null;
+  });
+
+  const [gateStep, setGateStep] = useState<GateStep>(() =>
+    shouldEnterDirectlyAsCreator ? 'unlocked' : 'code'
+  );
+  const [activeMember, setActiveMember] = useState<RoomMemberRecord | null>(
+    () => initialCreatorMember
+  );
+  const [isCreatorActive, setIsCreatorActive] = useState<boolean>(
+    shouldEnterDirectlyAsCreator
+  );
+  const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
+
+  const [codeInput, setCodeInput] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+
+  const [visitorName, setVisitorName] = useState(
+    () => authSession.profile?.displayName ?? ''
+  );
+  const [visitorNameEdited, setVisitorNameEdited] = useState(false);
+  const [requestedRank, setRequestedRank] = useState('');
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const hydratedSyncedRoomRef = useRef<string | null>(null);
+
+  const [members, setMembers] = useState<RoomMemberRecord[]>([]);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
+  const [memberActionError, setMemberActionError] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<RoomMessageRecord[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+
+  const [messageText, setMessageText] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrError, setQrError] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const prevMessageCountRef = useRef<number>(0);
+
+  const roomUrl = useMemo(() => buildRoomShareUrl(roomId), [roomId]);
+
+  const activeRanks = useMemo(() => {
+    if (roomInfo && roomInfo.ranks.length > 0) return roomInfo.ranks;
+    if (savedCreatorSession && savedCreatorSession.ranks.length > 0) {
+      return savedCreatorSession.ranks;
+    }
+    return ['قائد', 'نائب', 'مشرف', 'عضو'];
+  }, [roomInfo, savedCreatorSession]);
+
+  useEffect(() => {
+    if (!requestedRank && activeRanks.length > 0) {
+      setRequestedRank(activeRanks[activeRanks.length - 1]);
+    }
+  }, [activeRanks, requestedRank]);
+
+  useEffect(() => {
+    if (!visitorNameEdited && authSession.profile?.displayName) {
+      setVisitorName(authSession.profile.displayName);
+    }
+  }, [authSession.profile?.displayName, visitorNameEdited]);
+
+  // Reset room gate state if the user signs out.
+  useEffect(() => {
+    if (authSession.authReady && !authSession.user) {
+      hydratedSyncedRoomRef.current = null;
+      if (!hasInitialMatch) {
+        setVerifiedCode(null);
+        setActiveMember(null);
+        setIsCreatorActive(false);
+        setPendingRequestId(null);
+        setGateStep('code');
+      }
+    }
+  }, [authSession.authReady, authSession.user, hasInitialMatch]);
+
+  // Hydrate room state across sessions/devices from synced Firestore userRooms.
+  useEffect(() => {
+    if (
+      !authSession.user ||
+      hasInitialMatch ||
+      !syncedUserRoom
+    ) {
+      return;
+    }
+
+    const hydrateKey = `${authSession.user.uid}:${roomId}:${syncedUserRoom.role}:${syncedUserRoom.memberId ?? ''}:${syncedUserRoom.requestId ?? ''}`;
+    if (hydratedSyncedRoomRef.current === hydrateKey) {
+      return;
+    }
+
+    let cancelled = false;
+
+    if (
+      syncedUserRoom.role === 'creator' &&
+      forceCreatorAccess &&
+      syncedUserRoom.creatorToken
+    ) {
+      hydratedSyncedRoomRef.current = hydrateKey;
+      setVerifiedCode(syncedUserRoom.roomCode);
+      setIsCreatorActive(true);
+      setActiveMember({
+        id: syncedUserRoom.memberId ?? '',
+        name: syncedUserRoom.memberName || 'منشئ الغرفة',
+        rank: syncedUserRoom.rank || activeRanks[0] || 'قائد',
+        status: 'approved',
+        roomCode: syncedUserRoom.roomCode,
+        preAllowed: true,
+        isCreator: true,
+        createdAt: null,
+        updatedAt: null,
+      });
+      setGateStep('unlocked');
+      return;
+    }
+
+    if (gateStep !== 'code') {
+      return;
+    }
+
+    if (syncedUserRoom.role === 'member' && syncedUserRoom.memberId) {
+      hydratedSyncedRoomRef.current = hydrateKey;
+      void getRoomMemberById(roomId, syncedUserRoom.memberId)
+        .then((member) => {
+          if (cancelled || !member) return;
+          const liveCode = member.roomCode || syncedUserRoom.roomCode;
+          setVerifiedCode(liveCode);
+          if (member.status === 'removed' && !member.isCreator) {
+            setActiveMember(member);
+            setGateStep('removed');
+            if (authSession.user) {
+              void upsertUserRoomEntry(authSession.user.uid, {
+                roomId,
+                roomName: roomInfo?.name || syncedUserRoom.roomName || roomId,
+                role: 'removed',
+                roomCode: liveCode,
+                memberId: member.id,
+                memberName: member.name,
+                rank: member.rank,
+              });
+            }
+          } else {
+            setActiveMember(member);
+            setGateStep('unlocked');
+          }
+        })
+        .catch(() => {
+          // Allow user to proceed manually via room code.
+        });
+    } else if (syncedUserRoom.role === 'pending' && syncedUserRoom.requestId) {
+      hydratedSyncedRoomRef.current = hydrateKey;
+      setVerifiedCode(syncedUserRoom.roomCode);
+      setPendingRequestId(syncedUserRoom.requestId);
+      setGateStep('pending_approval');
+    } else if (syncedUserRoom.role === 'rejected') {
+      hydratedSyncedRoomRef.current = hydrateKey;
+      setVerifiedCode(syncedUserRoom.roomCode);
+      setGateStep('rejected');
+    } else if (syncedUserRoom.role === 'removed') {
+      hydratedSyncedRoomRef.current = hydrateKey;
+      setVerifiedCode(syncedUserRoom.roomCode);
+      setGateStep('removed');
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authSession.user,
+    hasInitialMatch,
+    syncedUserRoom,
+    roomId,
+    forceCreatorAccess,
+    gateStep,
+    activeRanks,
+    roomInfo?.name,
+  ]);
+
+  useEffect(() => {
+    let active = true;
+    if (!hasInitialMatch) {
+      setInfoStatus('loading');
+    }
+    const unsubInfo = subscribeRoomPublicInfo(
+      roomId,
+      (info) => {
+        if (!active) return;
+        if (!info) {
+          if (!hasInitialMatch) {
+            setRoomInfo(null);
+            setInfoStatus('not_found');
+          }
+        } else {
+          setRoomInfo(info);
+          setInfoStatus('ready');
+        }
+      },
+      () => {
+        if (!active) return;
+        if (!hasInitialMatch) {
+          setInfoStatus('error');
+        }
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubInfo();
+    };
+  }, [roomId, hasInitialMatch]);
+
+  useEffect(() => {
+    if (gateStep !== 'unlocked' || !verifiedCode) {
+      return;
+    }
+    let active = true;
+    setQrDataUrl(null);
+    setQrError(false);
+
+    QRCode.toDataURL(roomUrl, {
+      width: 256,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#030712',
+        light: '#ffffff',
+      },
+    })
+      .then((url) => {
+        if (active) {
+          setQrDataUrl(url);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setQrError(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [roomUrl, gateStep, verifiedCode]);
+
+  // Listen in real time to creator decision when visitor is waiting for approval.
+  useEffect(() => {
+    if (
+      !authSession.user ||
+      gateStep !== 'pending_approval' ||
+      !pendingRequestId ||
+      !verifiedCode
+    ) {
+      return;
+    }
+
+    const uid = authSession.user.uid;
+    const unsubscribe = subscribeJoinDecision(
+      roomId,
+      pendingRequestId,
+      (decision) => {
+        if (!decision) return;
+        if (decision.status === 'approved' && decision.memberId) {
+          const latestCode = decision.roomCode || verifiedCode;
+          const approvedMember: RoomMemberRecord = {
+            id: decision.memberId,
+            name: decision.name,
+            rank: decision.rank,
+            status: 'approved',
+            roomCode: latestCode,
+            preAllowed: false,
+            isCreator: false,
+            createdAt: null,
+            updatedAt: null,
+          };
+          saveVisitorSessionForRoom({
+            roomId,
+            code: latestCode,
+            requestId: pendingRequestId,
+            memberId: decision.memberId,
+            memberName: decision.name,
+            rank: decision.rank,
+            status: 'approved',
+          });
+          void upsertUserRoomEntry(uid, {
+            roomId,
+            roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+            role: 'member',
+            roomCode: latestCode,
+            memberId: decision.memberId,
+            requestId: pendingRequestId,
+            memberName: decision.name,
+            rank: decision.rank,
+          });
+          if (latestCode !== verifiedCode) {
+            setVerifiedCode(latestCode);
+          }
+          setActiveMember(approvedMember);
+          setGateStep('unlocked');
+        } else if (decision.status === 'rejected') {
+          saveVisitorSessionForRoom({
+            roomId,
+            code: verifiedCode,
+            requestId: pendingRequestId,
+            memberName: decision.name,
+            rank: decision.rank,
+            status: 'rejected',
+          });
+          void upsertUserRoomEntry(uid, {
+            roomId,
+            roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+            role: 'rejected',
+            roomCode: verifiedCode,
+            requestId: pendingRequestId,
+            memberName: decision.name,
+            rank: decision.rank,
+          });
+          setGateStep('rejected');
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    authSession.user,
+    roomId,
+    gateStep,
+    pendingRequestId,
+    verifiedCode,
+    roomInfo?.name,
+    syncedUserRoom?.roomName,
+  ]);
+
+  // Real-time messages, members, own member status, and pending requests count once unlocked.
+  useEffect(() => {
+    if (gateStep !== 'unlocked' || !verifiedCode || !authSession.user) {
+      return;
+    }
+
+    const uid = authSession.user.uid;
+    setMessagesLoading(true);
+    setMessagesError(null);
+
+    const unsubMessages = subscribeRoomMessages(
+      roomId,
+      verifiedCode,
+      (nextMessages) => {
+        setMessages(nextMessages);
+        setMessagesLoading(false);
+        setMessagesError(null);
+      },
+      () => {
+        setMessagesLoading(false);
+        setMessagesError('تعذر تحديث سجل الرسائل تلقائياً. حاول تحديث الصفحة.');
+      }
+    );
+
+    const unsubMembers = subscribeRoomMembers(roomId, verifiedCode, (list) => {
+      setMembers(list);
+    });
+
+    let unsubOwnMember: (() => void) | undefined;
+    if (activeMember) {
+      unsubOwnMember = subscribeRoomMember(
+        roomId,
+        activeMember.id,
+        (updated) => {
+          if (!updated) return;
+          const nextCode = updated.roomCode || verifiedCode;
+          if (nextCode !== verifiedCode) {
+            setVerifiedCode(nextCode);
+          }
+          if (updated.status === 'removed' && !updated.isCreator) {
+            saveVisitorSessionForRoom({
+              roomId,
+              code: nextCode,
+              memberId: updated.id,
+              memberName: updated.name,
+              rank: updated.rank,
+              status: 'removed',
+            });
+            void upsertUserRoomEntry(uid, {
+              roomId,
+              roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+              role: 'removed',
+              roomCode: nextCode,
+              memberId: updated.id,
+              memberName: updated.name,
+              rank: updated.rank,
+            });
+            setActiveMember(updated);
+            setGateStep('removed');
+          } else {
+            if (!updated.isCreator) {
+              saveVisitorSessionForRoom({
+                roomId,
+                code: nextCode,
+                memberId: updated.id,
+                memberName: updated.name,
+                rank: updated.rank,
+                status: 'approved',
+              });
+              if (
+                updated.rank !== activeMember.rank ||
+                nextCode !== verifiedCode
+              ) {
+                void upsertUserRoomEntry(uid, {
+                  roomId,
+                  roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+                  role: 'member',
+                  roomCode: nextCode,
+                  memberId: updated.id,
+                  memberName: updated.name,
+                  rank: updated.rank,
+                });
+              }
+            }
+            setActiveMember(updated);
+          }
+        }
+      );
+    }
+
+    let unsubCreatorState: (() => void) | undefined;
+    if (isCreatorActive) {
+      unsubCreatorState = subscribeCreatorRoomState(
+        roomId,
+        verifiedCode,
+        (state) => {
+          const pending = state.requests.filter((r) => r.decision === null).length;
+          setPendingRequestsCount(pending);
+        }
+      );
+    }
+
+    return () => {
+      unsubMessages();
+      unsubMembers();
+      unsubOwnMember?.();
+      unsubCreatorState?.();
+    };
+  }, [
+    authSession.user,
+    roomId,
+    gateStep,
+    verifiedCode,
+    activeMember?.id,
+    activeMember?.isCreator,
+    activeMember?.rank,
+    isCreatorActive,
+    roomInfo?.name,
+    syncedUserRoom?.roomName,
+  ]);
+
+  useEffect(() => {
+    if (
+      prevMessageCountRef.current > 0 &&
+      messages.length > prevMessageCountRef.current
+    ) {
+      messagesEndRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }
+    prevMessageCountRef.current = messages.length;
+  }, [messages.length]);
+
+  const membersById = useMemo(() => {
+    const map = new Map<string, RoomMemberRecord>();
+    for (const m of members) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [members]);
+
+  const activeApprovedMembers = useMemo(
+    () => members.filter((m) => m.status === 'approved'),
+    [members]
+  );
+
+  const handleVerifyCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (isVerifying) return;
+
+    const candidate = codeInput.trim();
+    if (!candidate) {
+      setVerifyError('يرجى إدخال رمز الدخول.');
+      return;
+    }
+
+    setIsVerifying(true);
+    setVerifyError(null);
+
+    try {
+      const hasRanks = Boolean(roomInfo && roomInfo.ranks.length > 0);
+      let roomMembers: RoomMemberRecord[] = [];
+      if (hasRanks) {
+        roomMembers = await verifyRoomCodeAndFetchMembers(roomId, candidate);
+      } else {
+        await fetchRoomMessages(roomId, candidate);
+      }
+
+      setVerifiedCode(candidate);
+      setCodeInput('');
+
+      if (
+        syncedUserRoom &&
+        syncedUserRoom.roomCode === candidate &&
+        syncedUserRoom.role !== 'creator'
+      ) {
+        if (syncedUserRoom.role === 'rejected') {
+          setGateStep('rejected');
+          return;
+        }
+        if (syncedUserRoom.memberId) {
+          const found = roomMembers.find((m) => m.id === syncedUserRoom.memberId);
+          if (found && found.status === 'approved') {
+            setActiveMember(found);
+            setGateStep('unlocked');
+            return;
+          }
+          if (found && found.status === 'removed') {
+            setGateStep('removed');
+            return;
+          }
+        }
+        if (syncedUserRoom.role === 'pending' && syncedUserRoom.requestId) {
+          setPendingRequestId(syncedUserRoom.requestId);
+          setGateStep('pending_approval');
+          return;
+        }
+      }
+
+      const savedVisitor = getVisitorSessionForRoom(roomId);
+      if (savedVisitor && savedVisitor.code === candidate) {
+        if (savedVisitor.status === 'rejected') {
+          setGateStep('rejected');
+          return;
+        }
+        if (savedVisitor.memberId) {
+          const found = roomMembers.find((m) => m.id === savedVisitor.memberId);
+          if (found && found.status === 'approved') {
+            setActiveMember(found);
+            setGateStep('unlocked');
+            return;
+          }
+          if (found && found.status === 'removed') {
+            setGateStep('removed');
+            return;
+          }
+        }
+        if (savedVisitor.status === 'pending' && savedVisitor.requestId) {
+          setPendingRequestId(savedVisitor.requestId);
+          setGateStep('pending_approval');
+          return;
+        }
+      }
+
+      setGateStep('join_request');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('Missing or insufficient permissions') ||
+        msg.includes('permission-denied')
+      ) {
+        setVerifyError('الرمز غير صحيح');
+      } else {
+        setVerifyError('تعذر التحقق من رمز الدخول حالياً. يرجى المحاولة مرة أخرى.');
+      }
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const handleEnterAsCreator = () => {
+    if (!savedCreatorSession) return;
+    setVerifiedCode(savedCreatorSession.code);
+    setIsCreatorActive(true);
+    setActiveMember({
+      id: savedCreatorSession.creatorMemberId,
+      name: savedCreatorSession.creatorName,
+      rank: savedCreatorSession.ranks[0] ?? 'قائد',
+      status: 'approved',
+      preAllowed: true,
+      isCreator: true,
+      createdAt: null,
+      updatedAt: null,
+    });
+    setGateStep('unlocked');
+  };
+
+  const handleSubmitJoinRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!verifiedCode || isSubmittingRequest) return;
+
+    const trimmedName = visitorName.trim();
+    const chosenRank = requestedRank || activeRanks[activeRanks.length - 1];
+
+    if (!trimmedName) {
+      setRequestError('يرجى إدخال اسمك.');
+      return;
+    }
+    if (trimmedName.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
+      setRequestError(
+        `الاسم يجب ألا يتجاوز ${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
+      );
+      return;
+    }
+
+    setIsSubmittingRequest(true);
+    setRequestError(null);
+
+    try {
+      const result = await submitJoinRequest(
+        roomId,
+        verifiedCode,
+        trimmedName,
+        chosenRank,
+        roomInfo?.name
+      );
+      if (result.kind === 'pre_approved') {
+        saveVisitorSessionForRoom({
+          roomId,
+          code: verifiedCode,
+          memberId: result.member.id,
+          memberName: result.member.name,
+          rank: result.member.rank,
+          status: 'approved',
+        });
+        setActiveMember(result.member);
+        setGateStep('unlocked');
+      } else {
+        saveVisitorSessionForRoom({
+          roomId,
+          code: verifiedCode,
+          requestId: result.requestId,
+          memberName: trimmedName,
+          rank: chosenRank,
+          status: 'pending',
+        });
+        setPendingRequestId(result.requestId);
+        setGateStep('pending_approval');
+      }
+    } catch {
+      setRequestError('تعذر إرسال طلب الدخول حالياً. يرجى المحاولة مرة أخرى.');
+    } finally {
+      setIsSubmittingRequest(false);
+    }
+  };
+
+  const handleResetVisitorRequest = () => {
+    clearVisitorSessionForRoom(roomId);
+    setPendingRequestId(null);
+    setActiveMember(null);
+    setGateStep(verifiedCode ? 'join_request' : 'code');
+  };
+
+  const submitMessage = async () => {
+    if (!verifiedCode || !activeMember || isSending) return;
+
+    const trimmedText = messageText.trim();
+    if (!trimmedText) {
+      setSendError('يرجى كتابة نص الرسالة.');
+      return;
+    }
+    if (trimmedText.length > MESSAGE_CONSTRAINTS.textMaxLength) {
+      setSendError(
+        `الرسالة يجب ألا تتجاوز ${MESSAGE_CONSTRAINTS.textMaxLength} حرفاً.`
+      );
+      return;
+    }
+
+    setIsSending(true);
+    setSendError(null);
+
+    try {
+      await sendRoomMessage(roomId, verifiedCode, {
+        senderName: activeMember.name,
+        senderRank: activeMember.rank,
+        memberId: activeMember.id,
+        text: trimmedText,
+      });
+      setMessageText('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('Missing or insufficient permissions') ||
+        msg.includes('permission-denied')
+      ) {
+        setSendError('تعذر الإرسال: انتهت صلاحية عضويتك أو تم تغيير رتبتك.');
+      } else {
+        setSendError('تعذر إرسال الرسالة حالياً. يرجى المحاولة مرة أخرى.');
+      }
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleSendSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitMessage();
+  };
+
+  const handleMessageKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void submitMessage();
+    }
+  };
+
+  const handleCreatorChangeRank = async (
+    member: RoomMemberRecord,
+    nextRank: string
+  ) => {
+    if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
+    setMemberBusyId(member.id);
+    setMemberActionError(null);
+    try {
+      await updateMemberRank(
+        roomId,
+        verifiedCode,
+        savedCreatorSession.creatorToken,
+        member,
+        nextRank
+      );
+    } catch {
+      setMemberActionError('تعذر تحديث رتبة العضو.');
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
+
+  const handleCreatorRemoveMember = async (member: RoomMemberRecord) => {
+    if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
+    setMemberBusyId(member.id);
+    setMemberActionError(null);
+    try {
+      await removeMember(
+        roomId,
+        verifiedCode,
+        savedCreatorSession.creatorToken,
+        member
+      );
+    } catch {
+      setMemberActionError('تعذر إخراج العضو.');
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    if (!verifiedCode) return;
+    const ok = await copyText(verifiedCode);
+    if (ok) {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    }
+  };
+
+  const handleCopyLink = async () => {
+    const ok = await copyText(roomUrl);
+    if (ok) {
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    }
+  };
+
+  const handleDownloadQr = () => {
+    if (!qrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = qrDataUrl;
+    link.download = `room-${roomId}-qr.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  if (infoStatus === 'loading') {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <div className="cyber-card rounded-2xl p-8 text-center text-slate-300">
+          جاري تحميل بيانات الغرفة...
+        </div>
+      </main>
+    );
+  }
+
+  if (infoStatus === 'not_found') {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <div className="cyber-card rounded-2xl p-8 text-center space-y-5">
+          <h1 className="font-display text-2xl font-bold text-white">
+            الغرفة غير موجودة
+          </h1>
+          <p className="text-sm sm:text-base text-slate-300">
+            تعذر العثور على الغرفة المطلوبة. تأكد من صحة الرابط أو أنشئ غرفة جديدة.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onBackRooms}
+              className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-bold text-sm"
+            >
+              تصفح غرف الدردشة
+            </button>
+            <button
+              type="button"
+              onClick={onCreateAnother}
+              className="min-h-[46px] px-5 py-2.5 rounded-xl border border-sky-400/30 bg-[#071127] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              إنشاء غرفة جديدة
+            </button>
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="min-h-[46px] px-5 py-2.5 rounded-xl border border-sky-400/30 bg-[#071127] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              العودة إلى الرئيسية
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (infoStatus === 'error') {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <div className="cyber-card rounded-2xl p-8 text-center space-y-4">
+          <h1 className="font-display text-xl font-bold text-white">
+            تعذر تحميل بيانات الغرفة
+          </h1>
+          <p className="text-sm text-slate-300">
+            تحقق من اتصال الإنترنت ثم أعد المحاولة.
+          </p>
+          <button
+            type="button"
+            onClick={onBackRooms}
+            className="cyber-btn-primary min-h-[44px] px-5 py-2.5 rounded-xl font-bold text-sm"
+          >
+            العودة إلى غرف الدردشة
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  const chatSection = (
+    <section
+      aria-label="المحادثة"
+      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-400/15">
+        <div className="flex items-center gap-2 text-white font-display font-bold text-lg sm:text-xl">
+          <MessageSquare className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
+          <h2>المحادثة</h2>
+        </div>
+        <div className="text-xs text-slate-400 font-mono-tabular">
+          {messages.length > 0
+            ? `${messages.length} رسالة · من الأقدم إلى الأحدث`
+            : 'من الأقدم إلى الأحدث'}
+        </div>
+      </div>
+
+      {messagesError && (
+        <div
+          role="alert"
+          className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+        >
+          {messagesError}
+        </div>
+      )}
+
+      <div className="space-y-3" aria-live="polite">
+        {messagesLoading && messages.length === 0 ? (
+          <div className="rounded-xl bg-[#050d20]/70 border border-sky-400/15 p-8 text-center text-sm text-slate-300">
+            جاري تحميل الرسائل...
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="rounded-xl bg-[#050d20]/70 border border-sky-400/15 p-8 text-center text-base font-medium text-slate-300">
+            لا رسائل بعد — ابدأ النقاش
+          </div>
+        ) : (
+          <ol className="space-y-3">
+            {messages.map((msg) => {
+              const liveMember = msg.memberId
+                ? membersById.get(msg.memberId)
+                : undefined;
+              const displayRank = liveMember?.rank ?? msg.senderRank;
+              return (
+                <li
+                  key={msg.id}
+                  className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="font-display font-bold text-sm text-sky-300">
+                        {msg.senderName}
+                      </span>
+                      {displayRank && (
+                        <>
+                          <span className="text-slate-500" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-xs font-semibold text-amber-300">
+                            {displayRank}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <time className="text-slate-400 font-mono-tabular">
+                      {formatMessageTime(msg.ts)}
+                    </time>
+                  </div>
+                  <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                    {msg.text}
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      <form
+        onSubmit={handleSendSubmit}
+        className="pt-4 border-t border-sky-400/15 space-y-3"
+        noValidate
+      >
+        {activeMember && (
+          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
+            <span>المرسل:</span>
+            <strong className="text-white">{activeMember.name}</strong>
+            <span className="text-slate-500" aria-hidden="true">·</span>
+            <span className="text-amber-300 font-semibold">
+              {activeMember.rank}
+            </span>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="chat-message-text"
+            className="block text-xs sm:text-sm font-semibold text-slate-200"
+          >
+            الرسالة
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch">
+            <textarea
+              id="chat-message-text"
+              value={messageText}
+              onChange={(e) => {
+                setMessageText(e.target.value);
+                if (sendError) setSendError(null);
+              }}
+              onKeyDown={handleMessageKeyDown}
+              maxLength={MESSAGE_CONSTRAINTS.textMaxLength}
+              rows={2}
+              placeholder="اكتب رسالتك هنا..."
+              required
+              className="flex-1 min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
+            />
+            <button
+              type="submit"
+              disabled={isSending}
+              className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <Send className="w-4 h-4" aria-hidden="true" />
+              <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>
+            </button>
+          </div>
+        </div>
+
+        {sendError && (
+          <div
+            role="alert"
+            className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+          >
+            {sendError}
+          </div>
+        )}
+      </form>
+    </section>
+  );
+
+  const membersSection = (
+    <section
+      aria-label="الأعضاء والرتب"
+      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-400/15">
+        <div className="flex items-center gap-2 font-display font-bold text-lg text-white">
+          <Users className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
+          <h2>قائمة الأعضاء ورتبهم</h2>
+        </div>
+
+        {isCreatorActive && (
+          <button
+            type="button"
+            onClick={() => onOpenJoinRequests(roomId)}
+            className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+          >
+            <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+            <span>
+              طلبات الدخول{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {memberActionError && (
+        <div
+          role="alert"
+          className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+        >
+          {memberActionError}
+        </div>
+      )}
+
+      {activeApprovedMembers.length === 0 ? (
+        <p className="text-sm text-slate-400">لا يوجد أعضاء مسجلون حالياً.</p>
+      ) : (
+        <ul className="space-y-2">
+          {activeApprovedMembers.map((member) => {
+            const isBusy = memberBusyId === member.id;
+            return (
+              <li
+                key={member.id}
+                className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Shield className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                  <span className="font-display font-bold text-white">
+                    {member.name}
+                  </span>
+                  <span className="text-slate-500" aria-hidden="true">·</span>
+                  <span className="text-amber-300 font-semibold">{member.rank}</span>
+                  {member.isCreator && (
+                    <>
+                      <span className="text-slate-500" aria-hidden="true">·</span>
+                      <span className="text-xs text-emerald-300">منشئ الغرفة</span>
+                    </>
+                  )}
+                </div>
+
+                {isCreatorActive && !member.isCreator && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={`تغيير رتبة ${member.name}`}
+                      value={member.rank}
+                      onChange={(e) =>
+                        void handleCreatorChangeRank(member, e.target.value)
+                      }
+                      disabled={isBusy}
+                      className="min-h-[38px] px-3 py-1 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
+                    >
+                      {activeRanks.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCreatorRemoveMember(member)}
+                      disabled={isBusy}
+                      className="min-h-[38px] px-3 py-1 rounded-xl border border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/60 text-rose-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                    >
+                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>إخراج</span>
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+
+  const shareSection = (
+    <section className="space-y-4">
+      <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+        طرق مشاركة الغرفة
+      </h2>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* 1. Room Code + Copy */}
+        <div className="cyber-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sky-300 font-display font-bold text-base">
+              <KeyRound className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>1. رمز الغرفة</span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-300">
+              شارك هذا الرمز مع من تريد السماح له بدخول الغرفة.
+            </p>
+            <div
+              dir="ltr"
+              className="px-3.5 py-3 rounded-xl bg-[#050d20] border border-sky-400/25 font-mono-tabular text-lg font-semibold text-white text-center select-all break-all"
+            >
+              {verifiedCode}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="cyber-btn-primary w-full min-h-[44px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2"
+          >
+            {copiedCode ? (
+              <>
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>تم نسخ الرمز</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-4 h-4" aria-hidden="true" />
+                <span>نسخ الرمز</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* 2. QR Code + Download PNG */}
+        <div className="cyber-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sky-300 font-display font-bold text-base">
+              <QrCode className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>2. باركود QR للرابط</span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-300">
+              امسح الباركود لفتح رابط الغرفة مباشرة، ثم أدخل الرمز.
+            </p>
+
+            <div className="flex justify-center">
+              <div className="w-[152px] h-[152px] bg-white rounded-xl p-2 flex items-center justify-center overflow-hidden">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`باركود QR لغرفة ${roomInfo?.name ?? roomId}`}
+                    className="w-full h-full object-contain"
+                  />
+                ) : qrError ? (
+                  <span className="text-xs text-rose-600 text-center">
+                    تعذر توليد الباركود
+                  </span>
+                ) : (
+                  <span className="text-xs text-slate-600 font-medium">
+                    جاري التوليد...
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadQr}
+            disabled={!qrDataUrl}
+            className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <Download className="w-4 h-4" aria-hidden="true" />
+            <span>تحميل الصورة</span>
+          </button>
+        </div>
+
+        {/* 3. Room Link + Copy */}
+        <div className="cyber-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sky-300 font-display font-bold text-base">
+              <Link2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>3. رابط الغرفة</span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-300">
+              يحتوي الرابط معرّف الغرفة فقط، والدخول به يطلب الرمز أولاً.
+            </p>
+            <div
+              dir="ltr"
+              className="px-3.5 py-3 rounded-xl bg-[#050d20] border border-sky-400/25 font-mono-tabular text-xs text-sky-100 text-left break-all select-all"
+            >
+              {roomUrl}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className="cyber-btn-primary w-full min-h-[44px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>تم نسخ الرابط</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-4 h-4" aria-hidden="true" />
+                <span>نسخ الرابط</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+
+  return (
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBackRooms}
+          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+        >
+          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          <span>العودة إلى غرف الدردشة</span>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isCreatorActive && gateStep === 'unlocked' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenSettings(roomId)}
+                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors"
+              >
+                <Settings className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                <span>الإعدادات</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenJoinRequests(roomId)}
+                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors"
+              >
+                <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                <span>
+                  طلبات الدخول{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
+                </span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onCreateAnother}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+          >
+            <span>إنشاء غرفة أخرى</span>
+          </button>
+        </div>
+      </div>
+
+      <section className="cyber-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+        <div
+          className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
+          aria-hidden="true"
+        />
+
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-300">
+              {gateStep === 'unlocked' ? (
+                <>
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                  <span>تم فتح الغرفة</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                  <span>غرفة محمية برمز دخول</span>
+                </>
+              )}
+            </div>
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+              {roomInfo?.name}
+            </h1>
+            {roomInfo?.description && (
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                {roomInfo.description}
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {!authSession.authReady ? (
+        <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">
+          جاري التحقق من الحساب...
+        </section>
+      ) : !authSession.user ? (
+        <AuthGatePanel
+          title="تسجيل الدخول للانضمام إلى الغرفة"
+          subtitle="يلزم تسجيل الدخول بحسابك قبل إدخال رمز الغرفة أو المشاركة في الدردشة."
+        />
+      ) : (
+        <>
+          {gateStep === 'code' && (
+        <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5">
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">
+              أدخل رمز الغرفة للدخول
+            </h2>
+            <p className="text-sm text-slate-300">
+              يتطلب الدخول إلى هذه الغرفة إدخال رمزها الصحيح أولاً.
+            </p>
+          </div>
+
+          <form onSubmit={handleVerifyCode} className="space-y-4 max-w-md">
+            <div className="relative">
+              <KeyRound
+                className="w-4 h-4 text-sky-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                id="enter-room-code-input"
+                type="text"
+                dir="ltr"
+                value={codeInput}
+                onChange={(e) => {
+                  setCodeInput(e.target.value);
+                  if (verifyError) setVerifyError(null);
+                }}
+                placeholder="أدخل رمز الدخول..."
+                aria-label="رمز الدخول"
+                className="w-full min-h-[48px] pr-10 pl-4 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 font-mono-tabular text-sm sm:text-base text-left focus:border-[#00b4ff] focus:outline-none"
+              />
+            </div>
+
+            {verifyError && (
+              <div
+                role="alert"
+                className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+              >
+                {verifyError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isVerifying}
+              className="cyber-btn-primary min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <Lock className="w-4 h-4" aria-hidden="true" />
+              <span>{isVerifying ? 'جاري التحقق...' : 'تحقق من الرمز'}</span>
+            </button>
+          </form>
+        </section>
+      )}
+
+      {gateStep === 'join_request' && (
+        <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5">
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">
+              تقديم طلب دخول إلى الغرفة
+            </h2>
+            <p className="text-sm text-slate-300">
+              أدخل اسمك واختر رتبتك لإرسال طلب الانضمام إلى منشئ الغرفة (أو ادخل
+              مباشرة إن كان اسمك ضمن قائمة الأعضاء المسموح لهم).
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleSubmitJoinRequest}
+            className="space-y-4 max-w-md"
+            noValidate
+          >
+            <div className="space-y-1.5">
+              <label
+                htmlFor="join-visitor-name"
+                className="block text-sm font-semibold text-slate-100"
+              >
+                الاسم <span className="text-[#00b4ff]">*</span>
+              </label>
+              <input
+                id="join-visitor-name"
+                type="text"
+                value={visitorName}
+                onChange={(e) => {
+                  setVisitorName(e.target.value);
+                  setVisitorNameEdited(true);
+                  if (requestError) setRequestError(null);
+                }}
+                maxLength={MESSAGE_CONSTRAINTS.senderNameMaxLength}
+                placeholder="أدخل اسمك..."
+                required
+                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="join-visitor-rank"
+                className="block text-sm font-semibold text-slate-100"
+              >
+                الرتبة المطلوبة <span className="text-[#00b4ff]">*</span>
+              </label>
+              <select
+                id="join-visitor-rank"
+                value={requestedRank}
+                onChange={(e) => setRequestedRank(e.target.value)}
+                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none"
+              >
+                {activeRanks.map((rank) => (
+                  <option key={rank} value={rank}>
+                    {rank}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {requestError && (
+              <div
+                role="alert"
+                className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+              >
+                {requestError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={isSubmittingRequest}
+                className="cyber-btn-primary min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <UserCheck className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {isSubmittingRequest ? 'جاري الإرسال...' : 'تقديم طلب الدخول'}
+                </span>
+              </button>
+
+              {savedCreatorSession && savedCreatorSession.code === verifiedCode && (
+                <button
+                  type="button"
+                  onClick={handleEnterAsCreator}
+                  className="min-h-[48px] px-4 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold transition-colors"
+                >
+                  الدخول بصفتك منشئ الغرفة
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
+      )}
+
+      {gateStep === 'pending_approval' && (
+        <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
+          <Clock
+            className="w-10 h-10 text-[#00b4ff] mx-auto"
+            aria-hidden="true"
+          />
+          <h2 className="font-display text-xl font-bold text-white">
+            بانتظار موافقة منشئ الغرفة
+          </h2>
+          <p className="text-sm sm:text-base text-slate-300 max-w-md mx-auto">
+            تم إرسال طلب دخولك بنجاح. ستُفتح الغرفة تلقائياً فور موافقة منشئ
+            الغرفة في صفحة «طلبات الدخول».
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {savedCreatorSession && savedCreatorSession.code === verifiedCode && (
+              <button
+                type="button"
+                onClick={() => onOpenJoinRequests(roomId)}
+                className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm"
+              >
+                فتح صفحة طلبات الدخول
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleResetVisitorRequest}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/30 bg-[#081530] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              تغيير الاسم أو الطلب
+            </button>
+          </div>
+        </section>
+      )}
+
+      {gateStep === 'rejected' && (
+        <section
+          role="alert"
+          className="cyber-card rounded-2xl p-8 text-center space-y-4 border-rose-400/40"
+        >
+          <XCircle
+            className="w-10 h-10 text-rose-400 mx-auto"
+            aria-hidden="true"
+          />
+          <h2 className="font-display text-2xl font-bold text-rose-200">
+            رُفض طلبك
+          </h2>
+          <p className="text-sm sm:text-base text-slate-300">
+            تم رفض طلب دخولك إلى هذه الغرفة من قِبل منشئ الغرفة.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onBackRooms}
+              className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm"
+            >
+              العودة إلى غرف الدردشة
+            </button>
+            <button
+              type="button"
+              onClick={handleResetVisitorRequest}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/30 bg-[#081530] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              تقديم طلب جديد
+            </button>
+          </div>
+        </section>
+      )}
+
+      {gateStep === 'removed' && (
+        <section
+          role="alert"
+          className="cyber-card rounded-2xl p-8 text-center space-y-4 border-rose-400/40"
+        >
+          <UserMinus
+            className="w-10 h-10 text-rose-400 mx-auto"
+            aria-hidden="true"
+          />
+          <h2 className="font-display text-2xl font-bold text-rose-200">
+            تم إخراجك من الغرفة
+          </h2>
+          <p className="text-sm sm:text-base text-slate-300">
+            قام منشئ الغرفة بإخراجك من قائمة الأعضاء النشطين.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onBackRooms}
+              className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm"
+            >
+              العودة إلى غرف الدردشة
+            </button>
+            <button
+              type="button"
+              onClick={handleResetVisitorRequest}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/30 bg-[#081530] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              تقديم طلب دخول جديد
+            </button>
+          </div>
+        </section>
+      )}
+
+      {gateStep === 'unlocked' &&
+        (hasInitialMatch ? (
+          <>
+            {shareSection}
+            {chatSection}
+            {membersSection}
+          </>
+        ) : (
+          <>
+            {chatSection}
+            {membersSection}
+            {shareSection}
+          </>
+        ))}
+        </>
+      )}
+    </main>
+  );
+}

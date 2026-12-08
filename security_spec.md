@@ -1,0 +1,10 @@
+# Security Specification — Accounts, Rooms, Members, Ranks, Join Requests & Messages
+
+## Data Invariants
+1. **Firebase Auth accounts without passwords in Firestore**: Users register and sign in with a unique `username` + password via Firebase Auth. `users/{userId}` stores only `uid`, `username`, `usernameLower`, `displayName`, `createdAt`, and `updatedAt` — passwords are NEVER stored in Firestore. `usernames/{usernameHash}` enforces unique usernames atomically (`allow update, delete: if false;`).
+2. **Public search, auth-gated room creation and joining**: `roomSearch/{roomId}` remains publicly readable (`get`/`list`) without login, exposing only `name`, `description`, `ranks`, and `createdAt` (never `code` or `creatorToken`). Creating a room, submitting a join request, entering a room, reading room members/messages, or managing requests/settings requires an authenticated Firebase user (`request.auth != null`).
+3. **Secret isolation**: `rooms/{roomId}` and `rooms/{roomId}/creatorProofs/{proofId}` never allow reads (`allow read: if false;`). `users/{userId}` and `users/{userId}/rooms/{roomId}` are readable and writable only by the owning user (`request.auth.uid == userId`).
+4. **Code-gated requests & reads**: Submitting a join request or listing room members/messages requires being signed in AND supplying the exact `roomCode` matching `rooms/{roomId}.data.code`.
+5. **Creator-only approvals, rejections, rank changes, removals, and settings updates**: Creating `decisions`, modifying `members`, or updating `rooms`/`roomSearch` requires authentication, matching `creatorUid` (when recorded), and an atomic `creatorProofs/{proofId}` write whose `creatorToken` matches `rooms/{roomId}.data.creatorToken`.
+6. **Approved-member-only chat writes**: Writing a message requires authentication and an active `members/{memberId}` document with `status == 'approved'`, matching `senderName` and `senderRank`.
+7. **Immutable full history**: No collection allows `delete`. Requests, decisions, member history events, username claims, and messages preserve their content and timestamps permanently.

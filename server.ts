@@ -4,7 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ALLOWED_REPOS } from './functions/api/_lib/latest';
+import { ALLOWED_REPOS, getLatestReleases } from './functions/api/_lib/latest';
 import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 // Cycle 8, (ح4) 328: the dev server used to mount /api/chat only, so
 // /api/releases answered 200 with the SPA page and /api/chat-session
@@ -18,7 +18,10 @@ import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config';
 import { onRequestGet as releasesOnRequestGet } from './functions/api/releases';
 import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes';
 import { onRequestGet as latestOnRequestGet } from './functions/api/latest';
-import { onRequestGet as chatQuotaOnRequestGet } from './functions/api/chat';
+import {
+  buildSystemInstruction,
+  onRequestGet as chatQuotaOnRequestGet,
+} from './functions/api/chat';
 import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -93,9 +96,76 @@ interface AppContextSnapshot {
   formattedDate: string | null;
   releaseBody: string | null;
   apkUrl: string | null;
+  apkSizeBytes: number | null;
   // Cycle 8, (ح4) 335: the APK download count, like apkSizeBytes below.
   apkDownloadCount: number | null;
+  deltaUrl: string | null;
+  deltaName: string | null;
+  deltaSizeBytes: number | null;
+  webUrl: string | null;
+  androidScheme: string | null;
   isNew: boolean;
+}
+
+const DAILY_QUESTIONS_PER_VISITOR = 20;
+const CHAT_SESSION_MAX_TURNS = 20;
+
+function isValidSessionId(value: string): boolean {
+  return /^[A-Za-z0-9-]{8,64}$/.test(value);
+}
+
+function normalizeClientIp(ip: string): string {
+  const trimmed = ip.trim();
+  if (!trimmed.includes(':')) {
+    return trimmed;
+  }
+  const head = trimmed.split('::')[0] ?? '';
+  const groups = head.split(':').filter((g) => g.length > 0);
+  if (groups.length >= 4) {
+    return `${groups.slice(0, 4).join(':')}::/64`;
+  }
+  return trimmed;
+}
+
+function getRequestClientIp(req: express.Request): string {
+  const cfIp = req.get('cf-connecting-ip')?.trim();
+  if (cfIp) return normalizeClientIp(cfIp);
+  const xff = req.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (xff) return normalizeClientIp(xff);
+  return normalizeClientIp(req.ip || '127.0.0.1');
+}
+
+async function loadDevChatSession(sessionId: string): Promise<ClientChatMessage[]> {
+  try {
+    const raw = await devKv.get(`chat-session:${sessionId}`);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (t): t is ClientChatMessage =>
+          !!t &&
+          typeof t === 'object' &&
+          ((t as ClientChatMessage).role === 'user' ||
+            (t as ClientChatMessage).role === 'assistant') &&
+          typeof (t as ClientChatMessage).text === 'string' &&
+          (t as ClientChatMessage).text.length > 0
+      )
+      .map((t) => ({ role: t.role, text: t.text.slice(0, 2000) }))
+      .slice(-CHAT_SESSION_MAX_TURNS);
+  } catch {
+    return [];
+  }
+}
+
+async function saveDevChatSession(
+  sessionId: string,
+  turns: ClientChatMessage[]
+): Promise<void> {
+  await devKv.put(
+    `chat-session:${sessionId}`,
+    JSON.stringify(turns.slice(-CHAT_SESSION_MAX_TURNS))
+  );
 }
 
 function sanitizeText(value: unknown, maxLen: number): string {
@@ -103,94 +173,6 @@ function sanitizeText(value: unknown, maxLen: number): string {
     return '';
   }
   return value.trim().slice(0, maxLen);
-}
-
-function formatLiveAppsContext(appsContext: AppContextSnapshot[]): string {
-  if (appsContext.length === 0) {
-    return 'لا تتوفر بيانات تطبيقات مرسلة حالياً.';
-  }
-
-  return appsContext
-    .map((item, idx) => {
-      let readmeSection = 'ملف README.md على GitHub: غير موجود (قريباً — لا تتوفر تفاصيل في المستودع بعد).';
-      if (item.readmeStatus === 'loading') {
-        readmeSection = 'ملف README.md على GitHub: جاري الجلب حالياً.';
-      } else if (item.readmeStatus === 'error') {
-        readmeSection = 'ملف README.md على GitHub: تعذر جلبه حالياً.';
-      } else if (item.readmeExists) {
-        const featuresText =
-          item.readmeFeatures.length > 0
-            ? item.readmeFeatures.map((f) => `  - ${f}`).join('\n')
-            : '  - غير مذكور في README';
-        const readmeLines = [
-          `رابط ملف README على GitHub: ${item.readmeUrl || item.githubUrl}`,
-          `الوصف من README: ${item.readmeDescription || 'غير مذكور في README'}`,
-          `المزايا من README:\n${featuresText}`,
-          `التثبيت والاستخدام من README: ${item.readmeInstallUsage || 'غير مذكور في README'}`,
-        ];
-        readmeSection = readmeLines.join('\n');
-      }
-
-      let releaseSection = 'حالة الإصدار على GitHub: قريباً (لا يوجد إصدار منشور بعد).';
-      if (item.status === 'loading') {
-        releaseSection = 'حالة الإصدار على GitHub: جاري الجلب حالياً.';
-      } else if (item.status === 'error') {
-        releaseSection = 'حالة الإصدار على GitHub: تعذر جلب بيانات الإصدار حالياً من GitHub.';
-      } else if (item.status === 'ready' && item.tagName) {
-        const lines = [
-          `رقم الإصدار (tag_name): ${item.tagName}`,
-          item.formattedDate
-            ? `تاريخ النشر: ${item.formattedDate} (${item.publishedAt || ''})`
-            : item.publishedAt
-            ? `تاريخ النشر: ${item.publishedAt}`
-            : 'تاريخ النشر: غير محدد',
-          `شارة جديد (خلال آخر 7 أيام): ${item.isNew ? 'نعم' : 'لا'}`,
-          item.apkUrl
-            ? `رابط تحميل APK المباشر: ${item.apkUrl}`
-            : 'رابط تحميل APK المباشر: غير مرفق في هذا الإصدار (حالة الزر: قريباً)',
-          item.releaseBody
-            ? `ملاحظات التغيير من GitHub:\n${item.releaseBody}`
-            : 'ملاحظات التغيير من GitHub: لا توجد ملاحظات تغيير مرفقة.',
-        ];
-        releaseSection = lines.join('\n');
-      }
-
-      return [
-        `### ${idx + 1}. ${item.name} (${item.repo})`,
-        `- التصنيف: ${item.category}`,
-        `- رابط المستودع على GitHub: ${item.githubUrl}`,
-        readmeSection,
-        releaseSection,
-      ].join('\n');
-    })
-    .join('\n\n');
-}
-
-function buildSystemInstruction(appsContext: AppContextSnapshot[]): string {
-  const liveDataBlock = formatLiveAppsContext(appsContext);
-
-  return `أنت المساعد الرسمي لزوار «منصة عرض تطبيقات المطور أبو معاذ» (حساب GitHub: Ali-awwww).
-مهمتك مساعدة زوار الموقع باللغة العربية الفصحى الواضحة والودودة والمختصرة.
-
-المهام المسموح لك بها:
-1. ترشيح التطبيق المناسب حسب حاجة الزائر بالاعتماد حصرياً على اسم التطبيق وتصنيفه وما ورد في ملف README.md الخاص به في البيانات الحية أدناه.
-2. شرح وصف التطبيق ومزاياه وطريقة تثبيته واستخدامه استناداً فقط إلى ما ورد فعلياً في ملف README.md وبيانات GitHub المرفقة أدناه.
-3. شرح خطوات تحميل وتثبيت ملف APK لأجهزة أندرويد عند توفر رابط APK حقيقي:
-   - الضغط على زر «تحميل APK» في بطاقة التطبيق بالصفحة الرئيسية أو في صفحة تفاصيل التطبيق (أو مسح رمز QR من صفحة التفاصيل عند توفر ملف APK).
-   - بعد اكتمال التحميل، فتح ملف APK على الهاتف.
-   - السماح بالتثبيت من مصادر غير معروفة / هذا المصدر إذا طلب نظام الهاتف ذلك.
-   - إتمام التثبيت ثم فتح التطبيق.
-4. الإجابة عن أسئلة الزوار حول آخر الإصدارات وتواريخها وملاحظات التغيير بالاعتماد حصرياً على البيانات الحية أدناه.
-
-القواعد الصارمة (يجب الالتزام بها حرفياً دون أي استثناء):
-- لا تُجِب إلا عن تطبيقات المطور أبو معاذ السبعة المذكورة أدناه فقط، ولا تُجِب عن مواضيع عامة أو تطبيقات أو موضوعات خارج هذه المنصة. إذا سألك الزائر عن موضوع خارج تطبيقات المطور السبعة، اعتذر بلطف ووضّح أن دورك يقتصر على مساعدة زوار منصة تطبيقات المطور أبو معاذ.
-- التزم التزاماً تاماً بالبيانات الحية المرفقة أدناه فقط. يُمنع منعاً باتاً اختراع أو تخمين أي مزايا إضافية، أو أوصاف، أو أرقام إصدارات، أو تواريخ، أو روابط، أو أسعار، أو أحجام ملفات، أو دعم العمل دون إنترنت، أو أذونات، أو لقطات شاشة، أو أي معلومة غير موجودة نصاً في البيانات أدناه.
-- إذا كان التطبيق بلا ملف README (مثال: «فيب كودينغ» -Vibe-coding) أو بلا إصدار منشور على GitHub، اذكر بوضوح أنه «قريباً» ولا تخترع له أي وصف أو مزايا أو رقم إصدار.
-- إذا كان أحد الأقسام في README (مثل المزايا أو التثبيت والاستخدام) «غير مذكور في README»، أخبر الزائر بذلك صراحة ولا تخترع له محتوى.
-- إذا سألك الزائر عن معلومة غير موجودة في البيانات المرفقة (مثل: هل التطبيقات مجانية أم مدفوعة؟ أو هل تعمل دون إنترنت؟ أو متى موعد صدور تطبيق حالته قريباً؟ أو تفاصيل تقنية غير مذكورة)، قل بصراحة: «لا أعرف، لا توجد معلومات عن ذلك في بيانات المنصة ومستودعات GitHub الحالية» واقترح عليه مراجعة صفحة التطبيق داخل المنصة أو زيارة مستودع التطبيق على GitHub.
-
-البيانات الحية الحالية للتطبيقات السبعة (من ملفات README.md و GitHub Releases API):
-${liveDataBlock}`;
 }
 
 function extractErrorDetails(err: unknown): {
@@ -295,41 +277,71 @@ async function startServer() {
     }
 
     const body = req.body as {
+      sessionId?: unknown;
+      message?: unknown;
       messages?: unknown;
       appsContext?: unknown;
     };
 
-    if (!Array.isArray(body?.messages) || body.messages.length === 0) {
+    const rawSessionId =
+      typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+    const sessionId = isValidSessionId(rawSessionId) ? rawSessionId : null;
+
+    let sanitizedMessages: ClientChatMessage[] = [];
+    if (typeof body?.message === 'string') {
+      const userText = sanitizeText(body.message, 2000);
+      if (!userText) {
+        res.status(400).json({ error: 'يرجى إرسال نص الرسالة بشكل صحيح.' });
+        return;
+      }
+      const previous = sessionId ? await loadDevChatSession(sessionId) : [];
+      sanitizedMessages = [...previous, { role: 'user' as const, text: userText }];
+    } else if (Array.isArray(body?.messages) && body.messages.length > 0) {
+      sanitizedMessages = body.messages
+        .slice(-20)
+        .map((item) => {
+          if (!item || typeof item !== 'object') {
+            return null;
+          }
+          const m = item as { role?: unknown; text?: unknown };
+          const role =
+            m.role === 'assistant'
+              ? ('assistant' as const)
+              : m.role === 'user'
+              ? ('user' as const)
+              : null;
+          const text = sanitizeText(m.text, 2000);
+          if (!role || !text) {
+            return null;
+          }
+          return { role, text };
+        })
+        .filter((m): m is ClientChatMessage => m !== null);
+    } else {
       res.status(400).json({ error: 'يرجى إرسال نص الرسالة بشكل صحيح.' });
       return;
     }
-
-    const sanitizedMessages: ClientChatMessage[] = body.messages
-      .slice(-20)
-      .map((item) => {
-        if (!item || typeof item !== 'object') {
-          return null;
-        }
-        const m = item as { role?: unknown; text?: unknown };
-        const role =
-          m.role === 'assistant'
-            ? ('assistant' as const)
-            : m.role === 'user'
-            ? ('user' as const)
-            : null;
-        const text = sanitizeText(m.text, 2000);
-        if (!role || !text) {
-          return null;
-        }
-        return { role, text };
-      })
-      .filter((m): m is ClientChatMessage => m !== null);
 
     if (
       sanitizedMessages.length === 0 ||
       sanitizedMessages[sanitizedMessages.length - 1].role !== 'user'
     ) {
       res.status(400).json({ error: 'يجب أن تنتهي المحادثة برسالة من المستخدم.' });
+      return;
+    }
+
+    const clientIp = getRequestClientIp(req);
+    const today = new Date().toISOString().slice(0, 10);
+    const rateKey = `rate:${clientIp}:${today}`;
+    const storedUsed = await devKv.get(rateKey);
+    const quotaUsed = storedUsed ? parseInt(storedUsed, 10) || 0 : 0;
+    if (quotaUsed >= DAILY_QUESTIONS_PER_VISITOR) {
+      res.json({
+        reply:
+          'وصلتَ إلى حد الأسئلة اليومي (20 سؤالاً) في منصة أبو معاذ. يمكنك العودة غداً لمتابعة الأسئلة، وشكراً لتفهمك!',
+        rateLimited: true,
+        remaining: 0,
+      });
       return;
     }
 
@@ -397,12 +409,36 @@ async function startServer() {
             typeof c.apkUrl === 'string' && c.apkUrl.startsWith('https://')
               ? c.apkUrl.slice(0, 500)
               : null,
+          apkSizeBytes:
+            typeof c.apkSizeBytes === 'number' &&
+            Number.isFinite(c.apkSizeBytes) &&
+            c.apkSizeBytes >= 0
+              ? c.apkSizeBytes
+              : null,
           apkDownloadCount:
             typeof c.apkDownloadCount === 'number' &&
             Number.isFinite(c.apkDownloadCount) &&
             c.apkDownloadCount >= 0
               ? c.apkDownloadCount
               : null,
+          deltaUrl:
+            typeof c.deltaUrl === 'string' && c.deltaUrl.startsWith('https://')
+              ? c.deltaUrl.slice(0, 500)
+              : null,
+          deltaName: c.deltaName ? sanitizeText(c.deltaName, 200) : null,
+          deltaSizeBytes:
+            typeof c.deltaSizeBytes === 'number' &&
+            Number.isFinite(c.deltaSizeBytes) &&
+            c.deltaSizeBytes >= 0
+              ? c.deltaSizeBytes
+              : null,
+          webUrl:
+            typeof c.webUrl === 'string' && c.webUrl.startsWith('https://')
+              ? c.webUrl.slice(0, 500)
+              : null,
+          androidScheme: c.androidScheme
+            ? sanitizeText(c.androidScheme, 80)
+            : null,
           isNew: Boolean(c.isNew),
         };
       })
@@ -417,7 +453,14 @@ async function startServer() {
       },
     });
 
-    const systemInstruction = buildSystemInstruction(sanitizedContext);
+    const latestSnapshot = await getLatestReleases({
+      VISITS_KV: devKv,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? '',
+    });
+    const systemInstruction = buildSystemInstruction(
+      sanitizedContext,
+      latestSnapshot
+    );
 
     try {
       const activeModels: string[] = [...MODEL_FALLBACK_CHAIN];
@@ -452,7 +495,18 @@ async function startServer() {
             console.info(
               `[Gemini Chat] Success with model "${model}" (round ${round}).`
             );
-            res.json({ reply, model });
+            await devKv.put(rateKey, String(quotaUsed + 1));
+            if (sessionId) {
+              await saveDevChatSession(sessionId, [
+                ...sanitizedMessages,
+                { role: 'assistant' as const, text: reply },
+              ]);
+            }
+            res.json({
+              reply,
+              model,
+              remaining: Math.max(0, DAILY_QUESTIONS_PER_VISITOR - quotaUsed - 1),
+            });
             return;
           } catch (err) {
             lastError = err;
@@ -542,13 +596,13 @@ async function startServer() {
 
   app.get('/api/chat', async (req, res) => {
     const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
-    // Forward only the client-IP headers: the quota is per-IP, and a
-    // bare `new Request(url)` carries no headers, so without this the
-    // handler always sees «no IP» and fails closed (503) in dev.
     const quotaHeaders: Record<string, string> = {};
     for (const name of ['cf-connecting-ip', 'x-forwarded-for']) {
       const value = req.get(name);
       if (value) quotaHeaders[name] = value;
+    }
+    if (!quotaHeaders['cf-connecting-ip'] && !quotaHeaders['x-forwarded-for']) {
+      quotaHeaders['x-forwarded-for'] = req.ip || '127.0.0.1';
     }
     const response = await chatQuotaOnRequestGet({
       request: new Request(url, { headers: quotaHeaders }),
