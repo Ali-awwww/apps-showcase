@@ -80,10 +80,10 @@ const QUICK_SUGGESTIONS = [
   'كيف أفتح نسخة الويب لسوق قرية أبو جرين؟',
   'ما آخر إصدار؟',
   'ما الفرق بين AW ومشخّص الكراش؟',
-  // Cycle 41, F2: the prayer question returns — الرفيق is a prayer
-  // app, so it is answerable again (recommend الرفيق from its live
-  // README: prayer times, adhan alerts). Retired in cycle 15 with
-  // the four Rafeeq-source apps; re-added, not invented.
+  // Cycle 41, F2: the prayer question returns — صديق المسلم is a
+  // prayer/Quran app, so it is answerable again (recommend صديق المسلم
+  // from its live README: Quran reading, prayer times). Retired in
+  // cycle 15 with the Rafeeq-source apps; restored 2026-12-09.
   'ما أفضل تطبيق للصلاة؟',
 ];
 

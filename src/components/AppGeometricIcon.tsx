@@ -220,14 +220,9 @@ export function AppGeometricIcon({
           </>
         );
 
-      case 'al-rafeeq':
-        // Cycle 41 — teal crescent + gold mosque dome in the standard
-        // hexagon frame: the app's own motif from its launcher
-        // foreground vector (ic_launcher_foreground.xml: crescent
-        // #00F5D4 + dome #E8C547 on #050816), simplified to geometric
-        // primitives. Crescent: outer semicircle (r 8) + inner arc
-        // (r 10.2), horns pointing right; dome: two quadratics + base
-        // + finial line. Verified by a PIL render (see BUILD-41).
+      case 'sadiq-al-muslim':
+        // Open book (Mushaf) in the standard hexagon frame,
+        // geometric primitives only.
         return (
           <>
             <polygon
@@ -236,23 +231,61 @@ export function AppGeometricIcon({
               stroke="#38bdf8"
               strokeWidth="1.6"
             />
-            {/* Crescent inner arc flags 0 0 1: large-arc 0 = minor arc = the crescent cut; large-arc 1 selects the 257° major arc and spills outside the hexagon — do not "fix" it back. */}
-            <path
-              d="M25 7 A8 8 0 1 0 25 23 A10.2 10.2 0 0 1 25 7 Z"
-              fill="#00F5D4"
+            <polygon
+              points="12,15 24,11 24,33 12,37"
+              fill="none"
+              stroke="#00b4ff"
+              strokeWidth="1.5"
             />
-            <path
-              d="M18 35 Q18 27 24 27 Q30 27 30 35 Z"
-              fill="#E8C547"
+            <polygon
+              points="36,15 24,11 24,33 36,37"
+              fill="none"
+              stroke="#00b4ff"
+              strokeWidth="1.5"
             />
-            <rect x="17" y="35" width="14" height="2" fill="#E8C547" />
             <line
               x1="24"
-              y1="27"
+              y1="11"
               x2="24"
-              y2="24.5"
-              stroke="#E8C547"
-              strokeWidth="1.4"
+              y2="33"
+              stroke="#38bdf8"
+              strokeWidth="1.8"
+            />
+            <line
+              x1="15"
+              y1="19"
+              x2="21"
+              y2="17"
+              stroke="#38bdf8"
+              strokeWidth="1.2"
+              strokeOpacity="0.65"
+            />
+            <line
+              x1="15"
+              y1="24"
+              x2="21"
+              y2="22"
+              stroke="#38bdf8"
+              strokeWidth="1.2"
+              strokeOpacity="0.65"
+            />
+            <line
+              x1="27"
+              y1="17"
+              x2="33"
+              y2="19"
+              stroke="#38bdf8"
+              strokeWidth="1.2"
+              strokeOpacity="0.65"
+            />
+            <line
+              x1="27"
+              y1="22"
+              x2="33"
+              y2="24"
+              stroke="#38bdf8"
+              strokeWidth="1.2"
+              strokeOpacity="0.65"
             />
           </>
         );

@@ -568,10 +568,11 @@ const USER_THING_STEMS = new Set([
   'قنوات',
   // Cycle 41 (RESEARCH-41 §8.3 #13): the 10 Islamic-content stems
   // the L484-486 comment prescribed re-adding «only if Rafeeq is
-  // ever listed» — الرفيق is listed now, so they return, singular +
-  // plural per the set's convention. 100 → 110 stems. A «قمنا
-  // بترحيل حديث…» bullet is user data (a migrated hadith), not a
-  // dev-facing migration note, so it stays visible.
+  // ever listed» — صديق المسلم is listed now (restored 2026-12-09),
+  // so they return, singular + plural per the set's convention.
+  // 100 → 110 stems. A «قمنا بترحيل حديث…» bullet is user data
+  // (a migrated hadith), not a dev-facing migration note, so it
+  // stays visible.
   'آية',
   'آيات',
   'سورة',
