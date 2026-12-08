@@ -2191,7 +2191,7 @@ export function RoomPage({
               ) : (
                 <>
                   <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                  <span>غرفة محمية برمز دخول</span>
+                  <span>غرفة برمز دخول</span>
                 </>
               )}
             </div>
