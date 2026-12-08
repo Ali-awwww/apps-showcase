@@ -45,9 +45,18 @@ export function AuthGatePanel({
   const [isBusy, setIsBusy] = useState(false);
   const [isDeletingIncomplete, setIsDeletingIncomplete] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [providerDisabled, setProviderDisabled] = useState(false);
   const [incompleteAccount, setIncompleteAccount] = useState(false);
+
+  // The code + probe-detail lines clear exactly like the plain message.
+  const clearErrorState = () => {
+    setErrorMsg(null);
+    setErrorCode(null);
+    setErrorDetail(null);
+  };
 
   const activeOrphanSession = isOrphanSession(authSession);
   const showIncompleteAccountAlert = incompleteAccount || activeOrphanSession;
@@ -58,7 +67,7 @@ export function AuthGatePanel({
 
   const switchMode = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
-    setErrorMsg(null);
+    clearErrorState();
     setNoticeMsg(null);
     setProviderDisabled(false);
     setIncompleteAccount(false);
@@ -67,7 +76,7 @@ export function AuthGatePanel({
   const handleDeleteIncompleteAccount = async () => {
     if (isBusy || isDeletingIncomplete) return;
     setIsDeletingIncomplete(true);
-    setErrorMsg(null);
+    clearErrorState();
     setNoticeMsg(null);
 
     try {
@@ -84,12 +93,18 @@ export function AuthGatePanel({
     } catch (err) {
       if (err instanceof AuthOperationError) {
         setErrorMsg(err.message);
+        setErrorCode(err.code ?? null);
+        setErrorDetail(err.detail ?? null);
         setProviderDisabled(err.isProviderDisabled);
         setIncompleteAccount(err.isIncompleteAccount);
       } else if (err instanceof Error && err.message) {
         setErrorMsg(err.message);
+        setErrorCode(null);
+        setErrorDetail(null);
       } else {
         setErrorMsg('تعذر حذف الحساب غير المكتمل حالياً. يرجى المحاولة مرة أخرى.');
+        setErrorCode(null);
+        setErrorDetail(null);
       }
     } finally {
       setIsDeletingIncomplete(false);
@@ -103,6 +118,8 @@ export function AuthGatePanel({
     const validated = validateUsernameInput(username);
     if (!validated.valid) {
       setErrorMsg(validated.error ?? 'المعرف غير صالح.');
+      setErrorCode(null);
+      setErrorDetail(null);
       setIncompleteAccount(false);
       return;
     }
@@ -116,6 +133,8 @@ export function AuthGatePanel({
         setErrorMsg(
           `اسم العرض يجب أن يكون بين ${DISPLAY_NAME_CONSTRAINTS.minLength} و${DISPLAY_NAME_CONSTRAINTS.maxLength} حرفاً.`
         );
+        setErrorCode(null);
+        setErrorDetail(null);
         setIncompleteAccount(false);
         return;
       }
@@ -126,17 +145,21 @@ export function AuthGatePanel({
         setErrorMsg(
           `كلمة السر يجب أن تكون ${PASSWORD_CONSTRAINTS.minLength} أحرف على الأقل.`
         );
+        setErrorCode(null);
+        setErrorDetail(null);
         setIncompleteAccount(false);
         return;
       }
     } else if (!password) {
       setErrorMsg('يرجى إدخال كلمة السر.');
+      setErrorCode(null);
+      setErrorDetail(null);
       setIncompleteAccount(false);
       return;
     }
 
     setIsBusy(true);
-    setErrorMsg(null);
+    clearErrorState();
     setNoticeMsg(null);
     setProviderDisabled(false);
     setIncompleteAccount(false);
@@ -157,6 +180,8 @@ export function AuthGatePanel({
     } catch (err) {
       if (err instanceof AuthOperationError) {
         setErrorMsg(err.message);
+        setErrorCode(err.code ?? null);
+        setErrorDetail(err.detail ?? null);
         setProviderDisabled(err.isProviderDisabled);
         setIncompleteAccount(
           err.isIncompleteAccount ||
@@ -164,11 +189,15 @@ export function AuthGatePanel({
         );
       } else if (err instanceof Error && err.message) {
         setErrorMsg(err.message);
+        setErrorCode(null);
+        setErrorDetail(null);
         setIncompleteAccount(
           err.message.includes('بيانات هذا الحساب غير مكتملة')
         );
       } else {
         setErrorMsg('تعذر إتمام العملية حالياً. يرجى المحاولة مرة أخرى.');
+        setErrorCode(null);
+        setErrorDetail(null);
       }
     } finally {
       setIsBusy(false);
@@ -295,7 +324,7 @@ export function AuthGatePanel({
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
-                if (errorMsg) setErrorMsg(null);
+                if (errorMsg) clearErrorState();
               }}
               maxLength={USERNAME_CONSTRAINTS.maxLength}
               placeholder="مثال: ahmad_dev"
@@ -325,7 +354,7 @@ export function AuthGatePanel({
               value={displayName}
               onChange={(e) => {
                 setDisplayName(e.target.value);
-                if (errorMsg) setErrorMsg(null);
+                if (errorMsg) clearErrorState();
               }}
               maxLength={DISPLAY_NAME_CONSTRAINTS.maxLength}
               placeholder="مثال: أحمد العلي"
@@ -356,7 +385,7 @@ export function AuthGatePanel({
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
-                if (errorMsg) setErrorMsg(null);
+                if (errorMsg) clearErrorState();
               }}
               maxLength={PASSWORD_CONSTRAINTS.maxLength}
               placeholder={
@@ -374,6 +403,19 @@ export function AuthGatePanel({
             className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm space-y-1.5"
           >
             <p>{errorMsg}</p>
+            {errorCode && (
+              <p
+                dir="ltr"
+                className="text-xs text-rose-200/90 leading-relaxed text-left"
+              >
+                رمز الخطأ: {errorCode}
+              </p>
+            )}
+            {errorDetail && (
+              <p className="text-xs text-rose-200/90 leading-relaxed">
+                {errorDetail}
+              </p>
+            )}
             {providerDisabled && (
               <p className="text-xs text-rose-200/90 leading-relaxed">
                 للتفعيل: افتح Firebase Console → Authentication → Sign-in method
