@@ -34,4 +34,10 @@ describe('Unified build and package toolchain (Prompt 18)', () => {
     expect(readme).toContain('bun install --frozen-lockfile');
     expect(readme).toContain('bun test');
   });
+
+  test('documents npm as unsupported and forbids package-lock.json returning', () => {
+    const readme = readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+    expect(readme).toContain('npm غير مدعوم');
+    expect(existsSync(path.join(rootDir, 'package-lock.json'))).toBe(false);
+  });
 });
