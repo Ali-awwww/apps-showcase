@@ -739,7 +739,7 @@ export function AppDetailPage({
                 {/* "افتح التطبيق" is Android-only: on desktop the button
                     never appears, which kept generating false defect
                     reports. Say so explicitly (apps with a custom scheme
-                    only: phone-agent — the only live app with one,
+                    only: phone-agent, sadiq-al-muslim — the only live apps with one,
                     cycle 25, item 264). */}
                 {!isAndroid() && app.androidPackage && app.androidScheme && (
                   <p className="text-xs sm:text-sm text-slate-400">
