@@ -181,19 +181,19 @@ describe('267 — the 4th suggestion is not the forbidden question', () => {
     expect(new Set(suggestions).size).toBe(5);
   });
 
-  test('the 5th suggestion is the prayer question, naming الرفيق (cycle 41, F2)', () => {
+  test('the 5th suggestion is the prayer question, naming صديق المسلم (restored 2026-12-09)', () => {
     const suggestions = extractSuggestions(CHATBOT_SOURCE);
     expect(suggestions[4]).toBe(PRAYER_QUESTION);
-    // It names exactly one live app — الرفيق, the only prayer app —
-    // so the assistant can answer it by recommending that app from
-    // its live README, not by guessing.
+    // It names exactly one live app — صديق المسلم, the prayer/Quran
+    // app — so the assistant can answer it by recommending that app
+    // from its live README, not by guessing.
     const liveNames = APPS_CATALOG.map((a) => a.name);
     const namedCount = (s: string) =>
       liveNames.filter((n) => s.includes(n)).length;
-    expect(namedCount(suggestions[4])).toBe(0); // the question names no app; the ANSWER is الرفيق
-    expect(APPS_CATALOG.some((a) => a.name === 'الرفيق')).toBe(true);
+    expect(namedCount(suggestions[4])).toBe(0); // the question names no app; the ANSWER is صديق المسلم
+    expect(APPS_CATALOG.some((a) => a.name === 'صديق المسلم')).toBe(true);
     expect(
-      APPS_CATALOG.filter((a) => a.name === 'الرفيق')[0].category
+      APPS_CATALOG.filter((a) => a.name === 'صديق المسلم')[0].category
     ).toBe('أدوات');
   });
 

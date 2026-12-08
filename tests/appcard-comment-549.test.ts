@@ -4,9 +4,11 @@
 // (phone-agent, sadiq, sibaq)»). In reality only phone-agent has a live
 // androidScheme (src/data/apps.ts:20); the detail-page twin was already
 // fixed in cycle 25 (item 264) to «only: phone-agent». These tests pin
-// the fix: the AppCard comment names phone-agent only, the stale
+// the fix: the AppCard comment names the live scheme apps, the stale
 // enumeration is gone, the detail-page twin stays fixed, and the
-// catalog ground truth (only phone-agent declares a scheme) still holds.
+// catalog ground truth still holds. Restored 2026-12-09: sadiq-al-muslim
+// is live again with its own scheme, so the inventory is two apps now
+// (phone-agent, sadiq-al-muslim) — sibaq stays retired.
 // Written RED-first: every assertion below fails on the cycle-34 base
 // (the stale tuple is still in AppCard.tsx:602 there) and passes only
 // after the one-line comment fix lands.
@@ -43,22 +45,24 @@ describe('549 — the AppCard custom-scheme comment names only live apps', () =>
     );
   });
 
-  test('the comment names phone-agent only — no retired name inside it', () => {
+  test('the comment names the two live scheme apps — no retired name inside it', () => {
     const comment = customSchemeComment();
     expect(comment.includes('phone-agent')).toBe(true);
-    expect(comment.includes('sadiq')).toBe(false);
+    expect(comment.includes('sadiq-al-muslim')).toBe(true);
     expect(comment.includes('sibaq')).toBe(false);
-    expect(comment.includes('(phone-agent only)')).toBe(true);
+    expect(comment.includes('(phone-agent, sadiq-al-muslim)')).toBe(true);
   });
 
-  test('the detail-page twin stays fixed (only: phone-agent)', () => {
-    expect(DETAIL_SOURCE.includes('only: phone-agent')).toBe(true);
+  test('the detail-page twin stays fixed (only: phone-agent, sadiq-al-muslim)', () => {
+    expect(
+      DETAIL_SOURCE.includes('only: phone-agent, sadiq-al-muslim')
+    ).toBe(true);
   });
 
-  test('ground truth: only phone-agent in the catalog declares a scheme', () => {
+  test('ground truth: phone-agent and sadiq-al-muslim declare a scheme', () => {
     const withScheme = APPS_CATALOG.filter((a) => a.androidScheme).map(
       (a) => a.repo
     );
-    expect(withScheme).toEqual(['phone-agent']);
+    expect(withScheme).toEqual(['phone-agent', 'sadiq-al-muslim']);
   });
 });

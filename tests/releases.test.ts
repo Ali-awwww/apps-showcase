@@ -481,13 +481,14 @@ describe('535 — resolveRepoParam (cycle 18)', () => {
     expect(resolveRepoParam('-Vibe-coding')).toBe('-Vibe-coding');
     expect(resolveRepoParam('crash-diagnoser')).toBe('crash-diagnoser');
     expect(resolveRepoParam('Crash-Diagnoser')).toBe('crash-diagnoser');
-    expect(resolveRepoParam('al-rafeeq')).toBe('al-rafeeq');
-    expect(resolveRepoParam('AL-RAFEEQ')).toBe('al-rafeeq');
-    expect(resolveRepoParam('Al-Rafeeq')).toBe('al-rafeeq');
+    expect(resolveRepoParam('sadiq-al-muslim')).toBe('sadiq-al-muslim');
+    expect(resolveRepoParam('SADIQ-AL-MUSLIM')).toBe('sadiq-al-muslim');
+    expect(resolveRepoParam('Sadiq-Al-Muslim')).toBe('sadiq-al-muslim');
     expect(resolveRepoParam('abu-jrin-market')).toBe('abu-jrin-market');
     expect(resolveRepoParam('  AW  ')).toBe('-AW');
     expect(resolveRepoParam('muslim-assistant')).toBeNull();
     expect(resolveRepoParam('Muslim-Assistant')).toBeNull();
+    expect(resolveRepoParam('al-rafeeq')).toBeNull();
     expect(resolveRepoParam('not-a-repo')).toBeNull();
     expect(resolveRepoParam('')).toBeNull();
     expect(resolveRepoParam('   ')).toBeNull();
@@ -1165,7 +1166,7 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
         '-AW',
         'crash-diagnoser',
         'family-games',
-        'al-rafeeq',
+        'sadiq-al-muslim',
       ]);
       for (const app of body.apps) {
         expect(app.status).toBe('ready');
@@ -1220,7 +1221,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       '-AW',
       'crash-diagnoser',
       'family-games',
-      'al-rafeeq',
+      'sadiq-al-muslim',
     ]);
   });
 

@@ -202,7 +202,7 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
         '-AW',
         'crash-diagnoser',
         'family-games',
-        'al-rafeeq',
+        'sadiq-al-muslim',
       ].map((repo) => ({ repo, publishedAt: '2026-12-04T00:00:00Z' }))
     );
     for (const slug of [
@@ -212,14 +212,14 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
       'AW',
       'crash-diagnoser',
       'family-games',
-      'al-rafeeq',
+      'sadiq-al-muslim',
     ]) {
       expect(xml.includes(`#/app/${slug}`)).toBe(true);
     }
     for (const slug of [
       'muslim-assistant',
       'adhan-reminder',
-      'sadiq-al-muslim',
+      'al-rafeeq',
       'sibaq-al-maalumat',
     ]) {
       expect(xml.includes(`#/app/${slug}`)).toBe(false);

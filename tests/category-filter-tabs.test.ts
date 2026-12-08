@@ -182,7 +182,7 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
         '-AW',
         '-Vibe-coding',
         'abu-jrin-market',
-        'al-rafeeq',
+        'sadiq-al-muslim',
         'crash-diagnoser',
         'family-games',
         'phone-agent',
@@ -190,12 +190,12 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
     );
   });
 
-  test('«أدوات» shows exactly the four tools (cycle 41: al-rafeeq joins it)', () => {
-    // Cycle 41, RESEARCH-41 §3: no new «ديني»/«إسلامي» category —
-    // الرفيق is a daily utility, so it lands in «أدوات» with the
-    // other three tools. Mirrors the «ألعاب» isolation test above.
+  test('«أدوات» shows exactly the four tools (restored 2026-12-09: sadiq-al-muslim takes al-rafeeq’s place)', () => {
+    // No new «ديني»/«إسلامي» category — صديق المسلم is a daily
+    // utility, so it lands in «أدوات» with the other three tools.
+    // Mirrors the «ألعاب» isolation test above.
     expect(filterBy('أدوات').map((a) => a.repo).sort()).toEqual(
-      ['-AW', 'al-rafeeq', 'crash-diagnoser', 'phone-agent'].sort()
+      ['-AW', 'sadiq-al-muslim', 'crash-diagnoser', 'phone-agent'].sort()
     );
   });
 

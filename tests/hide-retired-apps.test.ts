@@ -1,8 +1,11 @@
-// Cycle 15, item 482 (HIGH) — the four retired Rafeeq-source apps are
+// Cycle 15, item 482 (HIGH) — three retired Rafeeq-source apps are
 // hidden from the showcase entirely (Ali's direct order, 2026-12-04
-// ~20:17): muslim-assistant, adhan-reminder, sadiq-al-muslim,
-// sibaq-al-maalumat. The GitHub repos themselves are NOT touched —
-// only the showcase stops listing them. These tests pin the removal:
+// ~20:17): muslim-assistant, adhan-reminder, sibaq-al-maalumat.
+// sadiq-al-muslim was the fourth, but Ali restored it 2026-12-09
+// («صديق المسلم اعد فتح التطوير المستمر والتحسين» + «واظهره في
+// المعرض»), so it is back in the catalog and out of RETIRED_REPOS.
+// The GitHub repos themselves are NOT touched — only the showcase
+// stops listing them. These tests pin the removal:
 // catalog + server mirror + unions + chat prompt + suggestions +
 // icon cases + cache keys + the behaviour of old links and old API
 // calls. Written RED-first: every assertion below fails on the
@@ -29,7 +32,6 @@ import type { ReleasesMap, ReadmesMap } from '../src/types/app';
 const RETIRED_REPOS = [
   'muslim-assistant',
   'adhan-reminder',
-  'sadiq-al-muslim',
   'sibaq-al-maalumat',
 ] as const;
 
@@ -40,7 +42,7 @@ const KEPT_REPOS = [
   '-AW',
   'crash-diagnoser',
   'family-games',
-  'al-rafeeq',
+  'sadiq-al-muslim',
 ] as const;
 
 const CHAT_SOURCE = readFileSync(
@@ -79,7 +81,7 @@ const EMPTY_SNAPSHOT: LatestSnapshot = {
   partialFailure: false,
 };
 
-describe('482 — the four retired apps are gone from the catalog', () => {
+describe('482 — the three retired apps are gone from the catalog', () => {
   test('APPS_CATALOG has exactly the seven remaining apps', () => {
     expect(APPS_CATALOG.length).toBe(7);
     expect(APPS_CATALOG.map((a) => a.repo).sort()).toEqual(
@@ -133,7 +135,7 @@ describe('482 — the server mirror narrows with the catalog', () => {
   });
 
   test('the KV cache keys were bumped (no stale 5-minute window)', () => {
-    // A pre-deploy KV entry would serve the four for up to 5 min —
+    // A pre-deploy KV entry would serve the three for up to 5 min —
     // buildSnapshot does not filter by APPS — so the keys move.
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v2'")).toBe(true);
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v1'")).toBe(false);
@@ -142,7 +144,7 @@ describe('482 — the server mirror narrows with the catalog', () => {
   });
 });
 
-describe('482 — the chat no longer knows the four apps', () => {
+describe('482 — the chat no longer knows the three apps', () => {
   test('the system prompt says «السبعة» and lists only the seven', () => {
     const prompt = buildSystemInstruction([], EMPTY_SNAPSHOT);
     expect(prompt.includes('السبعة')).toBe(true);
@@ -156,14 +158,14 @@ describe('482 — the chat no longer knows the four apps', () => {
       'AW',
       'مشخّص الكراش',
       'تحدي العائلة',
-      'الرفيق',
+      'صديق المسلم',
     ]) {
       expect(prompt.includes(name)).toBe(true);
     }
     for (const name of [
       'مساعد المسلم',
       'مذكر الأذان',
-      'صديق المسلم',
+      'الرفيق',
       'سباق المعلومات',
     ]) {
       expect(prompt.includes(name)).toBe(false);
@@ -172,10 +174,11 @@ describe('482 — the chat no longer knows the four apps', () => {
 
   test('the quick suggestions ask about remaining apps only', () => {
     // Cycle 41, F2 (BUILD-41): 'ما أفضل تطبيق للصلاة؟' is LIVE again
-    // — a prayer app IS listed now (الرفيق), so the dead suggestion
-    // was re-added to QUICK_SUGGESTIONS instead of keeping this
-    // assertion's old premise. Only the removed-app question stays
-    // dead: 'كيف أحمّل مساعد المسلم؟' (removed app).
+    // — a religious app IS listed now (صديق المسلم, restored
+    // 2026-12-09), so the dead suggestion was re-added to
+    // QUICK_SUGGESTIONS instead of keeping this assertion's old
+    // premise. Only the removed-app question stays dead:
+    // 'كيف أحمّل مساعد المسلم؟' (removed app).
     expect(CHATBOT_SOURCE.includes('للصلاة')).toBe(true);
     expect(CHATBOT_SOURCE.includes('مساعد المسلم')).toBe(false);
     expect(CHATBOT_SOURCE.includes('وكيل الهاتف')).toBe(true);
@@ -199,9 +202,9 @@ describe('482 — dead types, icons and comments are gone', () => {
     expect(ICON_SOURCE.includes("case 'phone-agent'")).toBe(true);
     // Cycle 40, 564: the new game has its own geometric case.
     expect(ICON_SOURCE.includes("case 'family-games'")).toBe(true);
-    // Cycle 41: الرفيق has its own geometric case (teal crescent +
-    // gold dome) — a union member without a case renders an empty tile.
-    expect(ICON_SOURCE.includes("case 'al-rafeeq'")).toBe(true);
+    // Restored 2026-12-09: صديق المسلم has its own geometric case
+    // (open book) — a union member without a case renders an empty tile.
+    expect(ICON_SOURCE.includes("case 'sadiq-al-muslim'")).toBe(true);
   });
 
   test('no «nine / التسعة» header comment survives in the API', () => {
