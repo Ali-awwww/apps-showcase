@@ -102,7 +102,7 @@ service cloud.firestore {
 
     function isValidUserRoomEntry(data) {
       return data.keys().hasAll(['roomId', 'roomName', 'role', 'roomCode', 'memberName', 'updatedAt'])
-        && data.keys().hasOnly(['roomId', 'roomName', 'role', 'roomCode', 'creatorToken', 'memberId', 'requestId', 'memberName', 'rank', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'roomName', 'role', 'roomCode', 'creatorToken', 'memberId', 'requestId', 'memberName', 'rank', 'lastReadAt', 'updatedAt'])
         && isValidId(data.roomId)
         && data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 80
         && data.role in ['creator', 'member', 'pending', 'rejected', 'removed']
@@ -112,6 +112,8 @@ service cloud.firestore {
         && (!('requestId' in data) || isValidId(data.requestId))
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 60
         && (!('rank' in data) || (data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40))
+        // SPEC-CHATAPI-1.0.0 §9 F3: last-read marker for the mention badge.
+        && (!('lastReadAt' in data) || data.lastReadAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -209,9 +211,36 @@ service cloud.firestore {
         && data.ts is timestamp;
     }
 
+    // SPEC-CHATAPI-1.0.0 §9 F3: mentions — at most 10, each a valid user id.
+    // Rules cannot loop, so each position is guarded by a size check.
+    function isValidMentions(mentions) {
+      return mentions is list
+        && mentions.size() <= 10
+        && (mentions.size() <= 0 || isValidId(mentions[0]))
+        && (mentions.size() <= 1 || isValidId(mentions[1]))
+        && (mentions.size() <= 2 || isValidId(mentions[2]))
+        && (mentions.size() <= 3 || isValidId(mentions[3]))
+        && (mentions.size() <= 4 || isValidId(mentions[4]))
+        && (mentions.size() <= 5 || isValidId(mentions[5]))
+        && (mentions.size() <= 6 || isValidId(mentions[6]))
+        && (mentions.size() <= 7 || isValidId(mentions[7]))
+        && (mentions.size() <= 8 || isValidId(mentions[8]))
+        && (mentions.size() <= 9 || isValidId(mentions[9]));
+    }
+
+    // SPEC-CHATAPI-1.0.0 §9 F5: a per-room icon claim — the doc id IS the
+    // icon id; the claim names the member who holds it.
+    function isValidIconClaim(data) {
+      return data.keys().hasAll(['memberId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'userId', 'createdAt'])
+        && isValidId(data.memberId)
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
     function isValidMessage(data) {
       return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'ts', 'roomCode'])
-        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'replyToMessageId', 'edited', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'replyToMessageId', 'edited', 'mentions', 'ts', 'roomCode'])
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40
         && isValidId(data.memberId)
@@ -229,6 +258,8 @@ service cloud.firestore {
         // SPEC-ROOMUX R3.2: edit marker (bool) and reply target (valid id).
         && (!('edited' in data) || data.edited is bool)
         && (!('replyToMessageId' in data) || isValidId(data.replyToMessageId))
+        // SPEC-CHATAPI-1.0.0 §9 F3: optional mentions list (max 10 valid ids).
+        && (!('mentions' in data) || isValidMentions(data.mentions))
         && data.ts is timestamp;
     }
 
@@ -253,6 +284,21 @@ service cloud.firestore {
       allow get: if configId == 'developer' && isSignedIn();
       allow list: if false;
       allow create, update, delete: if false;
+    }
+
+    // SPEC-CHATAPI-1.0.0 §8 — server-only collections. The bot-token
+    // hashes and webhook secrets are written and read ONLY by the
+    // Cloudflare functions through the service account (which bypasses
+    // rules); no client — not even the developer — may read or write
+    // them. The chatapi kill-switch flags live under platformConfig
+    // and are already covered by the match above (get only for
+    // 'developer'), so they stay server-only too.
+    match /botTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /webhookSecrets/{webhookId} {
+      allow read, write: if false;
     }
 
     // Immutable developer audit logs (readable and appendable strictly by developer).
@@ -330,6 +376,24 @@ service cloud.firestore {
           && incoming().roomId == existing().roomId
           && incoming().updatedAt == request.time;
         allow delete: if isValidId(userId) && isValidId(roomId) && isDeveloper();
+      }
+
+      // SPEC-CHATAPI-1.0.0 §8 — the caller's own static read tokens.
+      // Owner read-only: the /api/bot-tokens endpoints (service
+      // account) create and revoke them; the client only lists them.
+      match /botTokens/{tokenId} {
+        allow get: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+
+      // SPEC-CHATAPI-1.0.0 §8 — the caller's own webhooks. Owner
+      // read-only: the /api/webhooks endpoints (service account)
+      // register and revoke them; the client only lists them.
+      match /webhooks/{webhookId} {
+        allow get: if isValidId(userId) && isValidId(webhookId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
       }
     }
 
@@ -663,6 +727,21 @@ service cloud.firestore {
               && 'userId' in existing()
               && existing().userId == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarType', 'avatarIcon', 'avatarUrl', 'updatedAt'])
+              // SPEC-CHATAPI-1.0.0 §9 F5: changing to a PRESET icon needs
+              // a claim for the NEW icon in this member's name. Keeping
+              // the current icon needs no claim (grandfathers the
+              // duplicates that predate the feature), and uploaded
+              // images are outside reservation entirely.
+              && (
+                !('avatarType' in incoming())
+                || incoming().avatarType != 'icon'
+                || !('avatarIcon' in incoming())
+                || incoming().avatarIcon == existing().avatarIcon
+                || (
+                  exists(/databases/$(database)/documents/rooms/$(roomId)/iconClaims/$(incoming().avatarIcon))
+                  && get(/databases/$(database)/documents/rooms/$(roomId)/iconClaims/$(incoming().avatarIcon)).data.memberId == memberId
+                )
+              )
               && 'userId' in incoming()
               && incoming().userId == existing().userId
               && incoming().rank == existing().rank
@@ -678,6 +757,43 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidId(roomId) && isValidId(memberId) && isDeveloper();
+      }
+
+      // SPEC-CHATAPI-1.0.0 §9 F5 — per-room icon claims. NO client read
+      // (used icons come from the loaded member list). Create: an
+      // approved member claims a free icon for their own member doc.
+      // Update: never (a change is delete + create, never one batch).
+      // Delete: the claim owner, the developer, or any member when the
+      // claim is stale (its member is gone or no longer approved).
+      match /iconClaims/{iconId} {
+        allow get, list: if false;
+        allow create: if isSignedIn()
+          && isNotSuspended()
+          && isValidId(roomId)
+          && isValidId(iconId)
+          && isValidIconClaim(incoming())
+          && incoming().createdAt == request.time
+          && incoming().userId == request.auth.uid
+          && !exists(/databases/$(database)/documents/rooms/$(roomId)/iconClaims/$(iconId))
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.userId == request.auth.uid
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.status == 'approved';
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(iconId)
+          && (
+            isDeveloper()
+            || (resource != null && 'userId' in existing() && existing().userId == request.auth.uid)
+            || (
+              resource != null
+              && 'memberId' in existing()
+              && (
+                !exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(existing().memberId))
+                || get(/databases/$(database)/documents/rooms/$(roomId)/members/$(existing().memberId)).data.status != 'approved'
+              )
+            )
+          );
       }
 
       // Immutable history of member joins, rank updates, and removals (readable strictly by creator or developer).
@@ -767,7 +883,7 @@ service cloud.firestore {
             (
               'senderUid' in existing()
               && existing().senderUid == request.auth.uid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'mentions'])
               && incoming().edited == true
               && incoming().senderName == existing().senderName
               && incoming().senderRank == existing().senderRank
