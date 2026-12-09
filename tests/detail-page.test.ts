@@ -311,7 +311,12 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
       'utf8'
     );
     expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(7);
-    expect(checkedIn).toContain('GENERATED at build time');
+    // SECFIX-1 FIX-4: the internal comment block is gone from the
+    // emitted XML (and from this checked-in file) — the file is plain
+    // data now. The old assertion pinned 'GENERATED at build time';
+    // the spec mandates its removal, so the absence is pinned instead.
+    expect(checkedIn.includes('GENERATED at build time')).toBe(false);
+    expect(checkedIn.includes('<!--')).toBe(false);
     for (const slug of [
       'AW',
       'phone-agent',

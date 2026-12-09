@@ -92,11 +92,11 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
 
   test('updateRoomSettings rejects stale oldCode after re-reading live creator/room record and leaves room unsplit', async () => {
     const dbState = {
-      roomCode: 'LIVE99',
-      userRoomCode: 'LIVE99',
+      roomCode: 'LIVE9999',
+      userRoomCode: 'LIVE9999',
       memberCodes: new Map<string, string>([
-        ['creator-1', 'LIVE99'],
-        ['member-2', 'LIVE99'],
+        ['creator-1', 'LIVE9999'],
+        ['member-2', 'LIVE9999'],
       ]),
     };
     const committedBatches: RoomSettingsBatchOp[][] = [];
@@ -106,10 +106,10 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
       updateRoomSettings(
         {
           roomId: 'room-99',
-          oldCode: 'STALE11',
+          oldCode: 'STALE111',
           creatorToken: 'TOKEN_1234567890123456',
           name: 'غرفة الاختبار',
-          code: 'NEW77',
+          code: 'NEW77777',
           ranks: ['قائد', 'عضو'],
           allowedMembers: [{ id: 'member-2', name: 'خالد', rank: 'عضو' }],
         },
@@ -131,13 +131,13 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
               name: 'أبو معاذ',
               rank: 'قائد',
               isCreator: true,
-              roomCode: 'LIVE99',
+              roomCode: 'LIVE9999',
             }),
             makeMember({
               id: 'member-2',
               name: 'خالد',
               rank: 'عضو',
-              roomCode: 'LIVE99',
+              roomCode: 'LIVE9999',
             }),
           ],
           allocateDocId: () => `doc-${++idSeq}`,
@@ -152,21 +152,21 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
     ).rejects.toThrow();
 
     expect(committedBatches).toHaveLength(0);
-    expect(dbState.roomCode).toBe('LIVE99');
-    expect(dbState.userRoomCode).toBe('LIVE99');
-    expect(dbState.memberCodes.get('creator-1')).toBe('LIVE99');
-    expect(dbState.memberCodes.get('member-2')).toBe('LIVE99');
+    expect(dbState.roomCode).toBe('LIVE9999');
+    expect(dbState.userRoomCode).toBe('LIVE9999');
+    expect(dbState.memberCodes.get('creator-1')).toBe('LIVE9999');
+    expect(dbState.memberCodes.get('member-2')).toBe('LIVE9999');
   });
 
   test('updateRoomSettings commits member sync in the same batch and rolls back to oldCode if follow-up sync fails', async () => {
     const dbState = {
-      roomCode: 'OLD11',
-      userRoomCode: 'OLD11',
+      roomCode: 'OLD11111',
+      userRoomCode: 'OLD11111',
       memberCodes: new Map<string, string>([
-        ['creator-1', 'OLD11'],
-        ['member-2', 'OLD11'],
+        ['creator-1', 'OLD11111'],
+        ['member-2', 'OLD11111'],
       ]),
-      messageCodes: new Map<string, string>([['msg-1', 'OLD11']]),
+      messageCodes: new Map<string, string>([['msg-1', 'OLD11111']]),
     };
 
     const applyOps = (ops: RoomSettingsBatchOp[]) => {
@@ -194,19 +194,19 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
       updateRoomSettings(
         {
           roomId: 'room-99',
-          oldCode: 'OLD11',
+          oldCode: 'OLD11111',
           creatorToken: 'TOKEN_1234567890123456',
           name: 'غرفة ٩٩',
-          code: ' ٩٩ ',
+          code: ' ٩٩٩٩٩٩٩٩ ',
           ranks: ['قائد', 'عضو'],
           allowedMembers: [{ id: 'member-2', name: 'خالد', rank: 'عضو' }],
         },
         {
           getCallerUid: () => 'uid-creator',
-          readCreatorUserRoom: async () => ({ exists: true, roomCode: 'OLD11' }),
+          readCreatorUserRoom: async () => ({ exists: true, roomCode: 'OLD11111' }),
           readRoomDoc: async () => ({
             name: 'غرفة ٩٩',
-            code: 'OLD11',
+            code: 'OLD11111',
             ranks: ['قائد', 'عضو'],
             creatorUid: 'uid-creator',
           }),
@@ -216,18 +216,18 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
               name: 'أبو معاذ',
               rank: 'قائد',
               isCreator: true,
-              roomCode: 'OLD11',
+              roomCode: 'OLD11111',
             }),
             makeMember({
               id: 'member-2',
               name: 'خالد',
               rank: 'عضو',
-              roomCode: 'OLD11',
+              roomCode: 'OLD11111',
             }),
           ],
           collectSubcollectionCodeDocs: async (_roomId, sub) =>
             sub === 'messages'
-              ? [{ subcollection: 'messages', id: 'msg-1', roomCode: 'OLD11' }]
+              ? [{ subcollection: 'messages', id: 'msg-1', roomCode: 'OLD11111' }]
               : [],
           allocateDocId: () => `doc-${++idSeq}`,
           commitBatchOps: async (ops) => {
@@ -246,24 +246,24 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
       )
     ).rejects.toThrow('تمت استعادة الرمز القديم');
 
-    expect(dbState.roomCode).toBe('OLD11');
-    expect(dbState.userRoomCode).toBe('OLD11');
-    expect(dbState.memberCodes.get('creator-1')).toBe('OLD11');
-    expect(dbState.memberCodes.get('member-2')).toBe('OLD11');
-    expect(dbState.messageCodes.get('msg-1')).toBe('OLD11');
+    expect(dbState.roomCode).toBe('OLD11111');
+    expect(dbState.userRoomCode).toBe('OLD11111');
+    expect(dbState.memberCodes.get('creator-1')).toBe('OLD11111');
+    expect(dbState.memberCodes.get('member-2')).toBe('OLD11111');
+    expect(dbState.messageCodes.get('msg-1')).toBe('OLD11111');
   });
 
   test('repairRoomCodeSync re-syncs split members and messages to current rooms.code (room 99 scenario)', async () => {
     const dbState = {
       roomCode: '99',
-      userRoomCode: 'OLD11',
+      userRoomCode: 'OLD11111',
       memberCodes: new Map<string, string>([
-        ['creator-1', 'OLD11'],
-        ['member-2', 'OLD11'],
+        ['creator-1', 'OLD11111'],
+        ['member-2', 'OLD11111'],
         ['member-3', '99'],
       ]),
       messageCodes: new Map<string, string>([
-        ['msg-1', 'OLD11'],
+        ['msg-1', 'OLD11111'],
         ['msg-2', '99'],
       ]),
     };
@@ -273,7 +273,7 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
       {
         roomId: 'room-99',
         creatorToken: 'TOKEN_1234567890123456',
-        fallbackCode: 'OLD11',
+        fallbackCode: 'OLD11111',
       },
       {
         getCallerUid: () => 'uid-creator',
@@ -418,14 +418,14 @@ describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
     let verifiedEmptyMembersCase = false;
     const membersEmptyCase = await verifyRoomCodeAndFetchMembers(
       'room-99',
-      'LIVE99',
+      'LIVE9999',
       {
         readRoomDoc: async () => {
           throw permissionDeniedError();
         },
         queryMembersByCode: async () => [],
         verifyMessagesByCode: async (_roomId, code) => {
-          if (code !== 'LIVE99') throw permissionDeniedError();
+          if (code !== 'LIVE9999') throw permissionDeniedError();
           verifiedEmptyMembersCase = true;
         },
       }
@@ -473,16 +473,16 @@ describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
 
     const creatorMembers = await verifyRoomCodeAndFetchMembers(
       'room-99',
-      'LIVE99',
+      'LIVE9999',
       {
-        readRoomDoc: async () => ({ code: 'LIVE99' }),
+        readRoomDoc: async () => ({ code: 'LIVE9999' }),
         queryMembersByCode: async () => [
           makeMember({
             id: 'mem-creator',
             name: 'علي',
             rank: 'قائد',
             isCreator: true,
-            roomCode: 'LIVE99',
+            roomCode: 'LIVE9999',
           }),
         ],
         verifyMessagesByCode: async () => {
@@ -497,14 +497,14 @@ describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
 
     await expect(
       verifyRoomCodeAndFetchMembers('room-99', 'WRONG', {
-        readRoomDoc: async () => ({ code: 'LIVE99' }),
+        readRoomDoc: async () => ({ code: 'LIVE9999' }),
         queryMembersByCode: async () => [
           makeMember({
             id: 'mem-creator',
             name: 'علي',
             rank: 'قائد',
             isCreator: true,
-            roomCode: 'LIVE99',
+            roomCode: 'LIVE9999',
           }),
         ],
         verifyMessagesByCode: async () => {
