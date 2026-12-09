@@ -1,7 +1,8 @@
 import { UserCheck, UserMinus, Users, X } from 'lucide-react';
 import type { RoomMemberPanelEntry } from '../lib/presence';
+import { PRESET_AVATAR_ICONS } from '../lib/avatars';
 import type { RoomMemberRecord } from '../services/rooms';
-import { MemberAvatar } from './MemberAvatar';
+import { MemberAvatar, PresetAvatarGlyph } from './MemberAvatar';
 
 interface RoomMembersPanelProps {
   // One unified list for every view (SPEC-SCR §3.6.3.2): the same
@@ -23,6 +24,15 @@ interface RoomMembersPanelProps {
   onOpenJoinRequests?: () => void;
   onChangeRank?: (member: RoomMemberRecord, nextRank: string) => void;
   onRemoveMember?: (member: RoomMemberRecord) => void;
+  // SPEC-CHATAPI-1.0.0 §9 F5: «تغيير أيقونتي في هذه الغرفة» — the
+  // viewer picks a free preset icon; used ones are greyed out.
+  activeMemberId?: string;
+  activeMemberIconId?: string;
+  usedIconIds?: string[];
+  myIconTaken?: boolean;
+  iconBusy?: boolean;
+  iconError?: string | null;
+  onChangeIcon?: (iconId: string) => void;
 }
 
 export function RoomMembersPanel({
@@ -37,6 +47,13 @@ export function RoomMembersPanel({
   onOpenJoinRequests,
   onChangeRank,
   onRemoveMember,
+  activeMemberId,
+  activeMemberIconId,
+  usedIconIds,
+  myIconTaken,
+  iconBusy,
+  iconError,
+  onChangeIcon,
 }: RoomMembersPanelProps) {
   const onlineCount = entries.filter((entry) => entry.isOnline).length;
   const memberById = new Map<string, RoomMemberRecord>();
@@ -91,6 +108,68 @@ export function RoomMembersPanel({
           className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
         >
           {memberActionError}
+        </div>
+      )}
+
+      {/* SPEC-CHATAPI-1.0.0 §9 F5: change my icon in this room — one
+          preset icon per member; used ones are greyed out. */}
+      {activeMemberId && onChangeIcon && usedIconIds !== undefined && (
+        <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
+          <h3 className="font-display font-bold text-sm text-sky-300">
+            تغيير أيقونتي في هذه الغرفة
+          </h3>
+          {myIconTaken && (
+            <p
+              role="alert"
+              className="text-xs sm:text-sm text-amber-200 rounded-lg bg-amber-950/40 border border-amber-400/40 p-2.5"
+            >
+              أيقونتك الحالية مستخدمة من عضو آخر في هذه الغرفة — اختر أيقونة
+              حرة من الأسفل حتى تميَّز عنهم.
+            </p>
+          )}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {PRESET_AVATAR_ICONS.map((item) => {
+              const isMine = activeMemberIconId === item.id;
+              const usedByOther =
+                usedIconIds.includes(item.id) && !isMine;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={isMine}
+                  disabled={usedByOther || iconBusy}
+                  title={usedByOther ? 'مستخدمة من عضو آخر' : item.label}
+                  onClick={() => onChangeIcon(item.id)}
+                  className={`min-h-[44px] px-2.5 py-2 rounded-xl border text-right flex items-center gap-2 transition-colors ${
+                    isMine
+                      ? 'bg-[#0b1f44] border-[#00b4ff] text-white'
+                      : usedByOther
+                        ? 'bg-[#050d20]/50 border-sky-400/10 text-slate-500 opacity-55 cursor-not-allowed'
+                        : 'bg-[#050d20] border-sky-400/20 text-slate-300 hover:border-sky-400/45 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-7 h-7 rounded-lg border inline-flex items-center justify-center shrink-0 ${item.bgClass} ${item.borderClass} ${item.textClass}`}
+                  >
+                    <PresetAvatarGlyph iconId={item.id} className="w-4 h-4" />
+                  </span>
+                  <span className="text-xs font-semibold truncate">
+                    {item.label}
+                  </span>
+                  {usedByOther && (
+                    <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                      مستخدمة
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {iconError && (
+            <p role="alert" className="text-xs sm:text-sm text-rose-200">
+              {iconError}
+            </p>
+          )}
         </div>
       )}
 

@@ -45,6 +45,7 @@ export function AuthGatePanel({
   const [password, setPassword] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const [isDeletingIncomplete, setIsDeletingIncomplete] = useState(false);
+  const [isRetryingProfile, setIsRetryingProfile] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
@@ -66,6 +67,24 @@ export function AuthGatePanel({
     authSession?.isCreatingAccount === true;
   const showIncompleteAccountAlert =
     (incompleteAccount || activeOrphanSession) && !showCreatingAccountNotice;
+  // SPEC-CHATAPI-1.0.0 §9 F6: the profile read failed (network/quota/
+  // database) — honest message + retry button ONLY. Never the
+  // incomplete message, never a delete or re-register button.
+  const showProfileLoadFailedAlert =
+    authSession?.isProfileLoadFailed === true &&
+    Boolean(authSession?.user) &&
+    !showCreatingAccountNotice;
+  const handleRetryProfileLoad = () => {
+    if (isRetryingProfile) return;
+    setIsRetryingProfile(true);
+    try {
+      authSession?.retryProfileLoad?.();
+    } finally {
+      // The session callback replaces the alert on success; on a
+      // repeated failure the alert stays and the button re-enables.
+      window.setTimeout(() => setIsRetryingProfile(false), 1500);
+    }
+  };
   // SPEC-SCR §1: this session was signed out because the same account
   // signed in on another device/browser.
   const showExpelledNotice = authSession?.isSessionExpelled === true;
@@ -265,6 +284,43 @@ export function AuthGatePanel({
           <p>
             {authSession?.profileError || SESSION_EXPELLED_MESSAGE}
           </p>
+        </div>
+      )}
+
+      {showProfileLoadFailedAlert && (
+        <div
+          role="alert"
+          data-profile-load-failed-alert="true"
+          className="rounded-2xl p-4 sm:p-5 bg-sky-950/60 border-2 border-sky-400/60 text-sky-50 space-y-3"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="w-5 h-5 text-sky-300 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="space-y-1.5 flex-1">
+              <p className="font-display text-sm sm:text-base font-extrabold text-sky-200">
+                تعذّر تحميل بيانات حسابك حالياً
+              </p>
+              <p className="text-xs sm:text-sm text-sky-100/95 leading-relaxed">
+                {authSession?.profileError ||
+                  'تعذّر تحميل بيانات حسابك حالياً. تحقق من الاتصال ثم أعد المحاولة.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-1 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleRetryProfileLoad}
+              disabled={isRetryingProfile}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-sky-300/70 bg-sky-800/70 hover:bg-sky-700 text-white font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+            >
+              <span>
+                {isRetryingProfile ? 'جاري إعادة المحاولة...' : 'إعادة المحاولة'}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 

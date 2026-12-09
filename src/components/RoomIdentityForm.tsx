@@ -31,6 +31,11 @@ interface RoomIdentityFormProps {
   initialAvatarIcon?: string;
   initialAvatarUrl?: string;
   onSaved: (result: SavedRoomIdentityResult) => Promise<void> | void;
+  // SPEC-CHATAPI-1.0.0 §9 F5: room-scoped reservation — icons already
+  // used by other members of THIS room are greyed out («مستخدمة»).
+  // The member's own icon stays selectable. Omit for profile-level use.
+  usedIconIds?: string[];
+  ownIconId?: string;
   uploadAvatar?: (uid: string, file: File) => Promise<string>;
   saveIdentity?: (
     uid: string,
@@ -51,6 +56,8 @@ export function RoomIdentityForm({
   initialAvatarIcon,
   initialAvatarUrl,
   onSaved,
+  usedIconIds,
+  ownIconId,
   uploadAvatar = uploadUserAvatarFile,
   saveIdentity = saveUserRoomIdentity,
 }: RoomIdentityFormProps) {
@@ -301,16 +308,27 @@ export function RoomIdentityForm({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {PRESET_AVATAR_ICONS.map((item) => {
               const selected = avatarType === 'icon' && avatarIcon === item.id;
+              // SPEC-CHATAPI-1.0.0 §9 F5: an icon used by another member
+              // of this room is greyed out and cannot be chosen; the
+              // member's own icon stays selectable.
+              const usedByOther =
+                usedIconIds !== undefined &&
+                usedIconIds.includes(item.id) &&
+                ownIconId !== item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   aria-pressed={selected}
+                  disabled={usedByOther}
+                  title={usedByOther ? 'مستخدمة من عضو آخر في هذه الغرفة' : item.label}
                   onClick={() => handleSelectIcon(item.id)}
                   className={`min-h-[46px] px-3 py-2 rounded-xl border text-right flex items-center gap-2.5 transition-colors ${
                     selected
                       ? 'bg-[#0b1f44] border-[#00b4ff] text-white shadow-[0_0_14px_rgba(0,180,255,0.22)]'
-                      : 'bg-[#050d20]/85 border-sky-400/20 text-slate-300 hover:border-sky-400/45 hover:text-white'
+                      : usedByOther
+                        ? 'bg-[#050d20]/50 border-sky-400/10 text-slate-500 opacity-55 cursor-not-allowed'
+                        : 'bg-[#050d20]/85 border-sky-400/20 text-slate-300 hover:border-sky-400/45 hover:text-white'
                   }`}
                 >
                   <span
@@ -321,6 +339,11 @@ export function RoomIdentityForm({
                   <span className="text-xs font-semibold truncate">
                     {item.label}
                   </span>
+                  {usedByOther && (
+                    <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                      مستخدمة
+                    </span>
+                  )}
                 </button>
               );
             })}

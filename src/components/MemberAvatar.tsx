@@ -1,12 +1,24 @@
 import {
+  Anchor,
+  Bell,
+  Book,
   Code2,
   Compass,
   Cpu,
   Crown,
   Flame,
+  Gem,
+  Globe,
+  Heart,
+  Leaf,
+  Moon,
+  Music,
   Rocket,
   Shield,
   Sparkles,
+  Star,
+  Sun,
+  Zap,
 } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -62,6 +74,30 @@ export function PresetAvatarGlyph({
       return <Compass className={className} aria-hidden="true" />;
     case 'code':
       return <Code2 className={className} aria-hidden="true" />;
+    case 'anchor':
+      return <Anchor className={className} aria-hidden="true" />;
+    case 'bell':
+      return <Bell className={className} aria-hidden="true" />;
+    case 'book':
+      return <Book className={className} aria-hidden="true" />;
+    case 'gem':
+      return <Gem className={className} aria-hidden="true" />;
+    case 'globe':
+      return <Globe className={className} aria-hidden="true" />;
+    case 'heart':
+      return <Heart className={className} aria-hidden="true" />;
+    case 'leaf':
+      return <Leaf className={className} aria-hidden="true" />;
+    case 'moon':
+      return <Moon className={className} aria-hidden="true" />;
+    case 'music':
+      return <Music className={className} aria-hidden="true" />;
+    case 'star':
+      return <Star className={className} aria-hidden="true" />;
+    case 'sun':
+      return <Sun className={className} aria-hidden="true" />;
+    case 'zap':
+      return <Zap className={className} aria-hidden="true" />;
     case 'shield':
     default:
       return <Shield className={className} aria-hidden="true" />;
