@@ -3,9 +3,10 @@ import { CyberBackground } from './components/CyberBackground';
 import { Footer } from './components/Footer';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { Navbar } from './components/Navbar';
-import { APPS_CATALOG, getAppRouteSlug } from './data/apps';
+import { APPS_CATALOG, getAppRouteSlug, resolveSlugRedirect } from './data/apps';
 import { AccountPage } from './pages/AccountPage';
 import { AppDetailPage } from './pages/AppDetailPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import {
   CreateRoomPage,
   type CreatedRoomPayload,
@@ -117,6 +118,18 @@ function normaliseAppPath(path: string): string | null {
   const matched = findAppBySlug(segments[0]);
   if (matched) {
     return `/app/${getAppRouteSlug(matched.repo)}`;
+  }
+  // SECFIX-1 FIX-6: a renamed slug redirects to its current slug —
+  // the redirect target must itself be a live catalog app, or the slug
+  // falls through to the unmatched handling below (never a redirect
+  // to nowhere). A retired slug has no redirect: it falls through too,
+  // and renderPage shows the retired notice for it.
+  const redirect = resolveSlugRedirect(segments[0]);
+  if (redirect && 'redirectTo' in redirect) {
+    const target = findAppBySlug(redirect.redirectTo);
+    if (target) {
+      return `/app/${getAppRouteSlug(target.repo)}`;
+    }
   }
   // Cycle 19, O3: an UNMATCHED slug is returned RAW (lowercased),
   // not decoded — the decode above is only for the MATCH decision.
@@ -908,17 +921,25 @@ export default function App() {
       );
     }
 
-    return (
-      <HomePage
-        releases={releases}
-        readmes={readmes}
-        isAnyLoading={statusSummary.isAnyLoading}
-        hasAnyError={statusSummary.hasAnyError}
-        errorBannerMessage={statusSummary.errorBannerMessage}
-        onRetry={loadAllData}
-        onOpenDetails={openDetails}
-      />
-    );
+    // SECFIX-1 FIX-7: unknown non-app paths render the dedicated 404
+    // page instead of silently rendering home. '/' still renders home
+    // (it reaches this fallback too). '/app/<unknown-slug>' never
+    // reaches here — the /app/ branch above renders the detail page's
+    // «التطبيق غير موجود» card for it, unchanged.
+    if (route === '/') {
+      return (
+        <HomePage
+          releases={releases}
+          readmes={readmes}
+          isAnyLoading={statusSummary.isAnyLoading}
+          hasAnyError={statusSummary.hasAnyError}
+          errorBannerMessage={statusSummary.errorBannerMessage}
+          onRetry={loadAllData}
+          onOpenDetails={openDetails}
+        />
+      );
+    }
+    return <NotFoundPage onBackHome={() => navigate('/')} />;
   };
 
   return (
