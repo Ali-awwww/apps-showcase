@@ -38,16 +38,12 @@ function urlEntry(loc: string, lastmod: string | null): string {
 }
 
 export function buildSitemap(apps: LatestApp[]): string {
+  // SECFIX-1 FIX-4: no internal comment block in the emitted XML — the
+  // old comment named cycles/backlog items (internal bookkeeping) and
+  // shipped to every visitor in public/sitemap.xml. The file is plain
+  // data now: declaration, urlset, entries.
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!-- Cycle 9, (ح5) 404 (backlog 276): the site had no sitemap. Note:',
-    '     the app is a hash-routed SPA, so the crawlable URL is the root and',
-    '     the per-page URLs below are the shareable hash routes (#/new,',
-    '     #/app/<slug>) — crawlers treat a fragment as the root page, but',
-    '     the file still declares every page the site has.',
-    '     Cycle 10, 458: GENERATED at build time by scripts/generate-sitemap.ts',
-    '     from live /api/latest — <lastmod> is each app\'s latest release',
-    '     date (root / #/new: the newest across apps). Do not edit by hand. -->',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
   ];
   const dated = apps
