@@ -3,16 +3,16 @@ import type { RoomMemberPanelEntry } from '../lib/presence';
 import { MemberAvatar } from './MemberAvatar';
 
 interface RoomMembersPanelProps {
-  online: RoomMemberPanelEntry[];
-  others: RoomMemberPanelEntry[];
+  // One unified list for every view (SPEC-SCR §3.6.3.2): the same
+  // deduped, ordered set as the bottom «قائمة الأعضاء ورتبهم» — creator
+  // first, then rank, then name. Presence is only a green dot on the
+  // row, never a separate list.
+  entries: RoomMemberPanelEntry[];
   onClose: () => void;
 }
 
-export function RoomMembersPanel({
-  online,
-  others,
-  onClose,
-}: RoomMembersPanelProps) {
+export function RoomMembersPanel({ entries, onClose }: RoomMembersPanelProps) {
+  const onlineCount = entries.filter((entry) => entry.isOnline).length;
   return (
     <div
       id="room-members-panel"
@@ -35,101 +35,61 @@ export function RoomMembersPanel({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-[#050d20]/85 border border-emerald-400/25 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display font-bold text-sm text-emerald-300 inline-flex items-center gap-2">
-              <span
-                className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"
-                aria-hidden="true"
-              />
-              <span>متواجدون الآن</span>
-            </h3>
-            <span className="text-xs font-mono-tabular text-emerald-200/80">
-              {online.length}
-            </span>
-          </div>
-
-          {online.length === 0 ? (
-            <p className="text-xs sm:text-sm text-slate-400">
-              لا يوجد أعضاء متواجدون الآن.
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {online.map((entry) => (
-                <li
-                  key={entry.memberId}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[#081530]/80 border border-sky-400/15 px-3 py-2"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <MemberAvatar
-                      name={entry.name}
-                      avatarType={entry.avatarType}
-                      avatarIcon={entry.avatarIcon}
-                      avatarUrl={entry.avatarUrl}
-                      size="sm"
-                      online
-                    />
-                    <div className="min-w-0">
-                      <p className="font-display font-bold text-sm text-white truncate">
-                        {entry.name}
-                      </p>
-                      <p className="text-xs text-amber-300 font-semibold truncate">
-                        {entry.rank}
-                      </p>
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+      <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-display font-bold text-sm text-sky-300">
+            كل الأعضاء
+          </h3>
+          <span className="text-xs font-mono-tabular text-slate-400">
+            {entries.length}
+          </span>
         </div>
+        <p className="text-xs text-emerald-200/80 flex items-center gap-1.5">
+          <span
+            className="w-2 h-2 rounded-full bg-emerald-400 inline-block"
+            aria-hidden="true"
+          />
+          <span>
+            متواجدون الآن: {onlineCount} من {entries.length}
+          </span>
+        </p>
 
-        <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display font-bold text-sm text-sky-300">
-              كل الأعضاء
-            </h3>
-            <span className="text-xs font-mono-tabular text-slate-400">
-              {others.length}
-            </span>
-          </div>
-
-          {others.length === 0 ? (
-            <p className="text-xs sm:text-sm text-slate-400">
-              {online.length > 0
-                ? 'كل الأعضاء متواجدون الآن.'
-                : 'لا يوجد أعضاء مسجلون بعد.'}
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {others.map((entry) => (
-                <li
-                  key={entry.memberId}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[#071127]/80 border border-sky-400/15 px-3 py-2"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <MemberAvatar
-                      name={entry.name}
-                      avatarType={entry.avatarType}
-                      avatarIcon={entry.avatarIcon}
-                      avatarUrl={entry.avatarUrl}
-                      size="sm"
-                    />
-                    <div className="min-w-0">
-                      <p className="font-display font-bold text-sm text-slate-100 truncate">
-                        {entry.name}
-                      </p>
-                      <p className="text-xs text-amber-300 font-semibold truncate">
-                        {entry.rank}
-                      </p>
-                    </div>
+        {entries.length === 0 ? (
+          <p className="text-xs sm:text-sm text-slate-400">
+            لا يوجد أعضاء مسجلون بعد.
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {entries.map((entry) => (
+              <li
+                key={entry.memberId}
+                className="flex items-center justify-between gap-2 rounded-xl bg-[#071127]/80 border border-sky-400/15 px-3 py-2"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <MemberAvatar
+                    name={entry.name}
+                    avatarType={entry.avatarType}
+                    avatarIcon={entry.avatarIcon}
+                    avatarUrl={entry.avatarUrl}
+                    size="sm"
+                    online={entry.isOnline}
+                  />
+                  <div className="min-w-0">
+                    <p className="font-display font-bold text-sm text-slate-100 truncate">
+                      {entry.name}
+                    </p>
+                    <p className="text-xs text-amber-300 font-semibold truncate">
+                      {entry.rank}
+                      {entry.isCreator && (
+                        <span className="text-emerald-300"> · منشئ الغرفة</span>
+                      )}
+                    </p>
                   </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );
