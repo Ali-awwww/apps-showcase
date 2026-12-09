@@ -599,7 +599,7 @@ export function AppCard({
             appears — which kept generating false defect reports. State
             that explicitly where the button would be, instead of
             pretending it exists on desktop. Only for apps that declare
-            a custom scheme (phone-agent, sadiq-al-muslim). */}
+            a custom scheme (phone-agent, sadiq-al-muslim, sibaq-al-maalumat). */}
         {hasApk &&
           app.androidPackage &&
           app.androidScheme &&
