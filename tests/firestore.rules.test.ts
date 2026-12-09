@@ -2020,3 +2020,188 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
   });
 });
 
+
+describe('activeSessionId rules (SPEC-SCR §1, single session)', () => {
+  const evaluator = new FirestoreRulesEvaluator(rulesPath);
+  const NOW = 1700000000000;
+  const TS_NOW = simTimestamp(NOW);
+  const TS_OLD = simTimestamp(NOW - 60000);
+  const MEMBER_UID = 'uid_member_2';
+  const OTHER_UID = 'uid_other_4';
+  const DEV_UID = 'uid_dev_0';
+  const SESSION_ID = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // 24 chars, the generated format
+
+  function seedDb(): Map<string, Record<string, unknown>> {
+    const db = new Map<string, Record<string, unknown>>();
+    db.set('platformConfig/developer', {
+      uid: DEV_UID,
+      username: 'ali_dev',
+      createdAt: TS_OLD,
+    });
+    db.set(`users/${DEV_UID}`, {
+      uid: DEV_UID,
+      username: 'ali_dev',
+      usernameLower: 'ali_dev',
+      displayName: 'علي المطور',
+      isDeveloper: true,
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_OLD,
+    });
+    for (const [uid, uname] of [
+      [MEMBER_UID, 'member2'],
+      [OTHER_UID, 'other4'],
+    ] as const) {
+      db.set(`users/${uid}`, {
+        uid,
+        username: uname,
+        usernameLower: uname,
+        displayName: uname,
+        isDeveloper: false,
+        status: 'active',
+        createdAt: TS_OLD,
+        updatedAt: TS_OLD,
+      });
+    }
+    return db;
+  }
+
+  function memberProfile(overrides: Record<string, unknown> = {}) {
+    return {
+      uid: MEMBER_UID,
+      username: 'member2',
+      usernameLower: 'member2',
+      displayName: 'member2',
+      isDeveloper: false,
+      status: 'active',
+      createdAt: TS_OLD,
+      updatedAt: TS_NOW,
+      ...overrides,
+    };
+  }
+
+  test('the owner may rotate only activeSessionId + updatedAt', () => {
+    const db = seedDb();
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ activeSessionId: SESSION_ID }),
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(true);
+  });
+
+  test('activeSessionId is not a privilege-escalation path: owner cannot change uid / username / isDeveloper / status with it', () => {
+    const db = seedDb();
+    const base = { activeSessionId: SESSION_ID };
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ ...base, isDeveloper: true }),
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ ...base, username: 'hacker', usernameLower: 'hacker' }),
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ ...base, status: 'suspended' }),
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ ...base, uid: 'someone-else' }),
+        { uid: MEMBER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+  });
+
+  test('nobody else may write another user’s activeSessionId', () => {
+    const db = seedDb();
+    // Another signed-in user: neither the owner branch nor the developer
+    // branch covers activeSessionId.
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ activeSessionId: SESSION_ID }),
+        { uid: OTHER_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    // The developer branch may only touch status + updatedAt.
+    expect(
+      evaluator.canUpdate(
+        db,
+        `users/${MEMBER_UID}`,
+        memberProfile({ activeSessionId: SESSION_ID, status: 'suspended' }),
+        { uid: DEV_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+  });
+
+  test('malformed activeSessionId values are rejected', () => {
+    const db = seedDb();
+    for (const bad of ['ABC', 12345, 'A'.repeat(129), '']) {
+      expect(
+        evaluator.canUpdate(
+          db,
+          `users/${MEMBER_UID}`,
+          memberProfile({ activeSessionId: bad }),
+          { uid: MEMBER_UID },
+          [],
+          NOW
+        )
+      ).toBe(false);
+    }
+  });
+
+  test('a profile may be created carrying a valid activeSessionId', () => {
+    const db = seedDb();
+    expect(
+      evaluator.canCreate(
+        db,
+        `users/new_user_9`,
+        {
+          uid: 'new_user_9',
+          username: 'newuser',
+          usernameLower: 'newuser',
+          displayName: 'newuser',
+          status: 'active',
+          activeSessionId: SESSION_ID,
+          createdAt: TS_NOW,
+          updatedAt: TS_NOW,
+        },
+        { uid: 'new_user_9' },
+        [],
+        NOW
+      )
+    ).toBe(true);
+  });
+});
