@@ -24,13 +24,17 @@ import {
   searchRooms,
   type RoomSearchResult,
 } from '../services/rooms';
+import {
+  readResumeState,
+  resolveResumeEntry,
+  type ResumeState,
+} from '../services/resume';
 
 interface RoomsPageProps {
   authSession: AuthSessionState;
   userRooms: UserRoomRecord[];
   onCreateRoom: () => void;
   onOpenRoom: (roomId: string) => void;
-  onOpenRoomAsCreator: (roomId: string) => void;
   onOpenJoinRequests: () => void;
   onOpenAccount: () => void;
   onLogout: () => Promise<void>;
@@ -41,13 +45,23 @@ export function RoomsPage({
   userRooms,
   onCreateRoom,
   onOpenRoom,
-  onOpenRoomAsCreator,
   onOpenJoinRequests,
   onOpenAccount,
   onLogout,
 }: RoomsPageProps) {
   const [rooms, setRooms] = useState<RoomSearchResult[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  // SPEC-SCR §3: the last room, validated against the synced entries —
+  // a pending/removed/gone room never produces a dead link.
+  const [resumeEntry, setResumeEntry] = useState<ResumeState | null>(null);
+  useEffect(() => {
+    const uid = authSession.user?.uid;
+    if (!uid) {
+      setResumeEntry(null);
+      return;
+    }
+    setResumeEntry(resolveResumeEntry(readResumeState(uid), userRooms));
+  }, [authSession.user?.uid, userRooms]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -257,6 +271,30 @@ export function RoomsPage({
         </form>
       </section>
 
+      {/* SPEC-SCR §3: one card, one room, one action — the last room the
+          user was in, with its draft hinted when one waits. */}
+      {isAuthed && resumeEntry && (
+        <section
+          aria-label="متابعة من حيث توقفت"
+          className="cyber-card rounded-2xl p-5 sm:p-6 space-y-3"
+        >
+          <h2 className="font-display text-lg font-bold text-white">
+            متابعة من حيث توقفت
+          </h2>
+          <p className="text-sm text-slate-300">
+            آخر غرفة كنت فيها: «{resumeEntry.roomName || 'غرفة'}»
+            {resumeEntry.draft ? ' — لديك مسودة لم تُرسل بعد.' : ''}
+          </p>
+          <button
+            type="button"
+            onClick={() => onOpenRoom(resumeEntry.roomId)}
+            className="cyber-btn-primary min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2"
+          >
+            <span>متابعة في «{resumeEntry.roomName || 'غرفة'}»</span>
+          </button>
+        </section>
+      )}
+
       {isAuthed && userRooms.length > 0 && (
         <section
           aria-label="غرفي المحفوظة"
@@ -274,11 +312,7 @@ export function RoomsPage({
               <button
                 key={item.roomId}
                 type="button"
-                onClick={() =>
-                  item.role === 'creator'
-                    ? onOpenRoomAsCreator(item.roomId)
-                    : onOpenRoom(item.roomId)
-                }
+                onClick={() => onOpenRoom(item.roomId)}
                 className="rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex items-center justify-between gap-3 transition-colors group"
               >
                 <div className="space-y-1 min-w-0">
