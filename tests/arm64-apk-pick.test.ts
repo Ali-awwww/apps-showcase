@@ -28,6 +28,46 @@ const ARMEABI = {
   download_count: 1,
 };
 
+// Phone-agent v1.0.36 live shape (2026-12-09): no arm64 asset at all,
+// armeabi-v7a listed FIRST by upload order, app-release.apk is the
+// right file for an arm64 phone (49,232,979 bytes) and armeabi-v7a
+// (43,129,547 bytes) is the wrong pick the old rule made.
+const PA_ARMEABI_V7A = {
+  name: 'app-release-armeabi-v7a.apk',
+  browser_download_url:
+    'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release-armeabi-v7a.apk',
+  size: 43129547,
+  download_count: 5,
+};
+
+const PA_APP_RELEASE = {
+  name: 'app-release.apk',
+  browser_download_url:
+    'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release.apk',
+  size: 49232979,
+  download_count: 12,
+};
+
+const PA_UNIVERSAL = {
+  name: 'app-release-universal.apk',
+  browser_download_url:
+    'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release-universal.apk',
+  size: 61000000,
+  download_count: 2,
+};
+
+const PA_META = { repo: 'phone-agent', name: 'وكيل الهاتف', category: 'أدوات' };
+
+function phoneAgentReleaseWith(assets: unknown[]) {
+  return {
+    tag_name: 'v1.0.36',
+    published_at: '2026-12-09T08:00:00Z',
+    body: '## ما الجديد',
+    html_url: 'https://github.com/Ali-awwww/phone-agent/releases/tag/v1.0.36',
+    assets: assets as never,
+  };
+}
+
 function releaseWith(assets: unknown[]) {
   return {
     tag_name: 'v1.0.0',
@@ -121,5 +161,133 @@ describe('arm64-v8a preference — client parseReleasePayload (cycle 41)', () =>
     expect(release.apkUrl).toBeNull();
     expect(release.apkName).toBeNull();
     expect(release.apkSizeBytes).toBeNull();
+  });
+});
+
+// APK preference order — tier 2: exact `app-release.apk` (this cycle):
+// (1) arm64-v8a .apk, (2) exactly `app-release.apk`, (3) first .apk.
+// The live bug: phone-agent v1.0.36 has no arm64 asset, so the old
+// two-tier rule fell through to "first .apk" and picked
+// app-release-armeabi-v7a.apk by upload order, while the release
+// notes say app-release.apk is the right file for an arm64 phone.
+// Written RED-first: the tier-2 find does not exist yet, so the
+// "no arm64" cases below fail against the current code.
+describe('app-release.apk tier — server parseReleaseRaw (this cycle)', () => {
+  test('no arm64, armeabi-v7a listed FIRST + app-release.apk present → picks app-release.apk (live phone-agent v1.0.36 shape)', () => {
+    const item = parseReleaseRaw(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, PA_APP_RELEASE, PA_UNIVERSAL]),
+      PA_META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('app-release.apk');
+    expect(item!.apkUrl).toBe(PA_APP_RELEASE.browser_download_url);
+    expect(item!.apkSizeBytes).toBe(49232979);
+  });
+
+  test('arm64 asset still beats app-release.apk when both present', () => {
+    const item = parseReleaseRaw(
+      releaseWith([PA_APP_RELEASE, ARM64]),
+      META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('app-arm64-v8a-release.apk');
+    expect(item!.apkSizeBytes).toBe(5494923);
+  });
+
+  test('single-APK release unchanged: app-release.apk alone still picked', () => {
+    const item = parseReleaseRaw(
+      phoneAgentReleaseWith([PA_APP_RELEASE]),
+      PA_META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('app-release.apk');
+    expect(item!.apkSizeBytes).toBe(49232979);
+  });
+
+  test('app-release.apk without a download URL is skipped and the next .apk is picked', () => {
+    const noUrl = { name: 'app-release.apk', size: 49232979 };
+    const item = parseReleaseRaw(
+      phoneAgentReleaseWith([noUrl, PA_ARMEABI_V7A, PA_UNIVERSAL]),
+      PA_META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('app-release-armeabi-v7a.apk');
+  });
+
+  test('exact match is case-insensitive (App-Release.APK)', () => {
+    const upper = {
+      name: 'App-Release.APK',
+      browser_download_url: 'https://example.invalid/App-Release.APK',
+      size: 49232979,
+    };
+    const item = parseReleaseRaw(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, upper, PA_UNIVERSAL]),
+      PA_META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('App-Release.APK');
+  });
+
+  test('app-release-universal.apk is NOT the exact match — first .apk wins when no exact app-release.apk exists', () => {
+    const item = parseReleaseRaw(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, PA_UNIVERSAL]),
+      PA_META
+    );
+    expect(item).not.toBeNull();
+    expect(item!.apkName).toBe('app-release-armeabi-v7a.apk');
+  });
+});
+
+describe('app-release.apk tier — client parseReleasePayload (this cycle)', () => {
+  test('no arm64, armeabi-v7a listed FIRST + app-release.apk present → picks app-release.apk (live phone-agent v1.0.36 shape)', () => {
+    const release = parseReleasePayload(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, PA_APP_RELEASE, PA_UNIVERSAL]) as never
+    );
+    expect(release.apkName).toBe('app-release.apk');
+    expect(release.apkUrl).toBe(PA_APP_RELEASE.browser_download_url);
+    expect(release.apkSizeBytes).toBe(49232979);
+  });
+
+  test('arm64 asset still beats app-release.apk when both present', () => {
+    const release = parseReleasePayload(
+      releaseWith([PA_APP_RELEASE, ARM64]) as never
+    );
+    expect(release.apkName).toBe('app-arm64-v8a-release.apk');
+    expect(release.apkSizeBytes).toBe(5494923);
+  });
+
+  test('single-APK release unchanged: app-release.apk alone still picked', () => {
+    const release = parseReleasePayload(
+      phoneAgentReleaseWith([PA_APP_RELEASE]) as never
+    );
+    expect(release.apkName).toBe('app-release.apk');
+    expect(release.apkSizeBytes).toBe(49232979);
+  });
+
+  test('app-release.apk without a download URL is skipped and the next .apk is picked', () => {
+    const noUrl = { name: 'app-release.apk', size: 49232979 };
+    const release = parseReleasePayload(
+      phoneAgentReleaseWith([noUrl, PA_ARMEABI_V7A, PA_UNIVERSAL]) as never
+    );
+    expect(release.apkName).toBe('app-release-armeabi-v7a.apk');
+  });
+
+  test('exact match is case-insensitive (App-Release.APK)', () => {
+    const upper = {
+      name: 'App-Release.APK',
+      browser_download_url: 'https://example.invalid/App-Release.APK',
+      size: 49232979,
+    };
+    const release = parseReleasePayload(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, upper, PA_UNIVERSAL]) as never
+    );
+    expect(release.apkName).toBe('App-Release.APK');
+  });
+
+  test('app-release-universal.apk is NOT the exact match — first .apk wins when no exact app-release.apk exists', () => {
+    const release = parseReleasePayload(
+      phoneAgentReleaseWith([PA_ARMEABI_V7A, PA_UNIVERSAL]) as never
+    );
+    expect(release.apkName).toBe('app-release-armeabi-v7a.apk');
   });
 });
