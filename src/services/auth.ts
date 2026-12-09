@@ -36,6 +36,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import { clearResumeState, type ResumeStore } from './resume';
 
 export const USERNAME_CONSTRAINTS = {
   minLength: 2,
@@ -73,6 +74,9 @@ export interface UserProfileRecord {
   avatarIcon?: PresetAvatarIconId;
   avatarUrl?: string;
   roomProfileCompleted?: boolean;
+  // Single-session id (SPEC-SCR §1): the id of the one live session for
+  // this account. Absent for accounts created before the feature shipped.
+  activeSessionId?: string;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
@@ -96,6 +100,12 @@ export interface AuthSessionState {
   profile: UserProfileRecord | null;
   isOrphanAccount?: boolean;
   profileError?: string | null;
+  // SPEC-SCR §1: this session was signed out because the same account
+  // signed in on another device/browser.
+  isSessionExpelled?: boolean;
+  // SPEC-SCR §3.5: a registration is in flight for this uid — the profile
+  // file is being written, not genuinely missing. Never an orphan.
+  isCreatingAccount?: boolean;
 }
 
 export function isAuthenticatedSession(
@@ -115,6 +125,7 @@ export function isOrphanSession(
   return Boolean(
     session?.authReady &&
       session.user &&
+      !session.isCreatingAccount &&
       (session.isOrphanAccount === true || !session.profile)
   );
 }
@@ -150,6 +161,226 @@ export function clearRoomLocalStorageCaches(): void {
     window.localStorage.removeItem(VISITOR_SESSIONS_STORAGE_KEY);
   } catch {
     // Ignore storage unavailability.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Single session per account (SPEC-SCR §1) + orphan flicker (SPEC-SCR §3.5)
+// ---------------------------------------------------------------------------
+
+// Exact expulsion message, shared by the watcher and any UI that renders it.
+export const SESSION_EXPELLED_MESSAGE =
+  'تم تسجيل الدخول إلى هذا الحساب من جهاز آخر';
+
+export const SESSION_ID_LENGTH = 24;
+
+const SESSION_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SESSION_STORAGE_KEY_PREFIX = 'apps_showcase_session_v1';
+
+export function generateSessionId(
+  length: number = SESSION_ID_LENGTH
+): string {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let id = '';
+  for (let i = 0; i < length; i++) {
+    id += SESSION_ID_ALPHABET[bytes[i] % SESSION_ID_ALPHABET.length];
+  }
+  return id;
+}
+
+export interface SessionIdStore {
+  get(uid: string): string | null;
+  set(uid: string, id: string): void;
+  remove(uid: string): void;
+}
+
+export function sessionStorageKey(uid: string): string {
+  return `${SESSION_STORAGE_KEY_PREFIX}:${uid}`;
+}
+
+function defaultSessionIdStore(): SessionIdStore {
+  return {
+    get: (uid) => {
+      try {
+        if (typeof window === 'undefined') return null;
+        return window.localStorage.getItem(sessionStorageKey(uid));
+      } catch {
+        return null;
+      }
+    },
+    set: (uid, id) => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.setItem(sessionStorageKey(uid), id);
+      } catch {
+        // Ignore storage unavailability.
+      }
+    },
+    remove: (uid) => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.removeItem(sessionStorageKey(uid));
+      } catch {
+        // Ignore storage unavailability.
+      }
+    },
+  };
+}
+
+export function readLocalSessionId(
+  uid: string,
+  store: SessionIdStore = defaultSessionIdStore()
+): string | null {
+  try {
+    return store.get(uid);
+  } catch {
+    return null;
+  }
+}
+
+export function storeLocalSessionId(
+  uid: string,
+  id: string,
+  store: SessionIdStore = defaultSessionIdStore()
+): void {
+  try {
+    store.set(uid, id);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function clearLocalSessionId(
+  uid: string,
+  store: SessionIdStore = defaultSessionIdStore()
+): void {
+  try {
+    store.remove(uid);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export type SessionComparison = 'keep' | 'adopt' | 'expel';
+
+/**
+ * Decides what a profile snapshot means for the local session.
+ * - both ids exist and differ → 'expel' (another device signed in).
+ * - no local id but the server has one → 'adopt' (pre-feature session).
+ * - anything else (match, or no server id yet) → 'keep'.
+ */
+export function compareSessionIds(
+  serverSessionId?: string | null,
+  localSessionId?: string | null
+): SessionComparison {
+  if (serverSessionId && localSessionId) {
+    return serverSessionId === localSessionId ? 'keep' : 'expel';
+  }
+  if (serverSessionId && !localSessionId) {
+    return 'adopt';
+  }
+  return 'keep';
+}
+
+// Uids whose session id is being rotated right now (inside login/register).
+// A snapshot that still shows the old server id during that window must
+// never expel the session that is doing the rotation.
+const sessionRotationInFlight = new Set<string>();
+
+export function markSessionRotationStarted(uid: string): void {
+  sessionRotationInFlight.add(uid);
+}
+
+export function markSessionRotationFinished(uid: string): void {
+  sessionRotationInFlight.delete(uid);
+}
+
+export function isSessionRotationInFlight(uid: string): boolean {
+  return sessionRotationInFlight.has(uid);
+}
+
+// Uids with a registration in flight (SPEC-SCR §3.5): the Auth user exists
+// but the profile transaction has not committed yet. A snapshot that finds
+// no profile file during that window is "not yet written", never orphan.
+const accountRegistrationInFlight = new Set<string>();
+
+export function beginAccountRegistration(uid: string): void {
+  accountRegistrationInFlight.add(uid);
+}
+
+export function endAccountRegistration(uid: string): void {
+  accountRegistrationInFlight.delete(uid);
+}
+
+export function isAccountRegistrationInFlight(uid: string): boolean {
+  return accountRegistrationInFlight.has(uid);
+}
+
+export interface RotateAccountSessionDeps {
+  updateUserDoc?: (
+    uid: string,
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+  sessionStore?: SessionIdStore;
+  generateId?: () => string;
+}
+
+/**
+ * Best-effort rotation for the sign-in/register paths: a failed rotation
+ * (e.g. the Firestore rules for activeSessionId not published yet) must
+ * never fail a sign-in or registration that already succeeded. Returns
+ * the new id, or undefined when the rotation did not land.
+ */
+export async function rotateAccountSessionBestEffort(
+  uid: string,
+  deps?: RotateAccountSessionDeps
+): Promise<string | undefined> {
+  try {
+    return await rotateAccountSession(uid, deps);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Rotates the account's session id: generate, store locally FIRST (so a
+ * second tab in the same browser, which shares localStorage, never sees a
+ * mismatch), then write the server copy. On failure the locally stored id
+ * is removed again, so the next snapshot falls back to adoption instead
+ * of a false expulsion. Throws on failure — callers that must not block
+ * sign-in on a failed rotation catch it (the rules may lag the deploy).
+ */
+export async function rotateAccountSession(
+  uid: string,
+  deps?: RotateAccountSessionDeps
+): Promise<string> {
+  const id = deps?.generateId ? deps.generateId() : generateSessionId();
+  const store = deps?.sessionStore;
+  storeLocalSessionId(uid, id, store);
+  markSessionRotationStarted(uid);
+  try {
+    const patch: Record<string, unknown> = {
+      activeSessionId: id,
+      updatedAt: deps?.updateUserDoc ? new Date() : serverTimestamp(),
+    };
+    if (deps?.updateUserDoc) {
+      await deps.updateUserDoc(uid, patch);
+    } else {
+      await updateDoc(doc(db, 'users', uid), patch);
+    }
+    return id;
+  } catch (error) {
+    clearLocalSessionId(uid, store);
+    throw error;
+  } finally {
+    markSessionRotationFinished(uid);
   }
 }
 
@@ -527,6 +758,9 @@ function mapUserProfileDoc(
     displayName: typeof data.displayName === 'string' ? data.displayName : '',
     isDeveloper: data.isDeveloper === true,
     status: data.status === 'suspended' ? 'suspended' : 'active',
+    ...(typeof data.activeSessionId === 'string'
+      ? { activeSessionId: data.activeSessionId }
+      : {}),
     ...(normalizedAvatar
       ? {
           avatarType: normalizedAvatar.avatarType,
@@ -706,6 +940,12 @@ export interface RegisterAccountDeps {
   ) => Promise<T>;
   clearLocalCaches?: () => void;
   probeDeps?: ProbeAuthConnectivityDeps;
+  updateUserDoc?: (
+    uid: string,
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+  sessionStore?: SessionIdStore;
+  generateSessionIdFn?: () => string;
 }
 
 export async function registerAccount(
@@ -805,6 +1045,16 @@ export async function registerAccount(
           return fn(ctx);
         });
 
+  // SPEC-SCR §3.5: from this point the Auth user exists while the profile
+  // file is not written yet — mark the registration in flight BEFORE the
+  // transaction so the session watcher never calls this account orphan.
+  // (The flag lands in the microtask right after Auth creation; the first
+  // profile snapshot still needs a Firestore round trip, so it cannot
+  // arrive before the flag.)
+  if (createdUid) {
+    beginAccountRegistration(createdUid);
+  }
+
   try {
     if (deps?.clearLocalCaches) {
       deps.clearLocalCaches();
@@ -841,6 +1091,16 @@ export async function registerAccount(
       });
     });
 
+    // SPEC-SCR §1: rotate the session once the profile exists. Best
+    // effort — a failed rotation (e.g. rules lagging the deploy) must
+    // never fail a registration that already succeeded; the session
+    // activates on the next explicit login instead.
+    const rotatedSessionId = await rotateAccountSessionBestEffort(createdUid, {
+      updateUserDoc: deps?.updateUserDoc,
+      sessionStore: deps?.sessionStore,
+      generateId: deps?.generateSessionIdFn,
+    });
+
     return {
       uid: createdUid,
       username: validated.username,
@@ -848,6 +1108,7 @@ export async function registerAccount(
       displayName,
       isDeveloper: false,
       status: 'active',
+      ...(rotatedSessionId ? { activeSessionId: rotatedSessionId } : {}),
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -864,6 +1125,10 @@ export async function registerAccount(
     throw new AuthOperationError(
       'تعذر إتمام إنشاء الحساب أو أن المعرف مستخدم بالفعل.'
     );
+  } finally {
+    if (createdUid) {
+      endAccountRegistration(createdUid);
+    }
   }
 }
 
@@ -904,6 +1169,12 @@ export interface LoginAccountDeps {
   signOutUser?: () => Promise<void>;
   clearLocalCaches?: () => void;
   probeDeps?: ProbeAuthConnectivityDeps;
+  updateUserDoc?: (
+    uid: string,
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+  sessionStore?: SessionIdStore;
+  generateSessionIdFn?: () => string;
 }
 
 export async function loginWithUsername(
@@ -984,6 +1255,13 @@ export async function loginWithUsername(
         'تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.'
       );
     }
+    // SPEC-SCR §1: explicit sign-in rotates the session id (best effort —
+    // a failed rotation must never block a sign-in that already succeeded).
+    await rotateAccountSessionBestEffort(signedInUid, {
+      updateUserDoc: deps?.updateUserDoc,
+      sessionStore: deps?.sessionStore,
+      generateId: deps?.generateSessionIdFn,
+    });
     return existingProfile;
   }
 
@@ -1129,7 +1407,21 @@ export async function loginWithUsername(
       }
     }
 
-    return repairedProfile;
+    // SPEC-SCR §1: explicit sign-in rotates the session id (best effort —
+    // a failed rotation must never block a sign-in that already succeeded).
+    const rotatedSessionId = await rotateAccountSessionBestEffort(
+      signedInUid,
+      {
+        updateUserDoc: deps?.updateUserDoc,
+        sessionStore: deps?.sessionStore,
+        generateId: deps?.generateSessionIdFn,
+      }
+    );
+
+    return {
+      ...repairedProfile,
+      ...(rotatedSessionId ? { activeSessionId: rotatedSessionId } : {}),
+    };
   } catch (err) {
     try {
       await performSignOut();
@@ -1263,23 +1555,213 @@ export async function deleteIncompleteAccount(
   clearCaches();
 }
 
-export async function logoutAccount(): Promise<void> {
-  clearRoomLocalStorageCaches();
-  await signOut(auth);
+export interface LogoutAccountDeps {
+  getCurrentUid?: () => string | null;
+  signOutUser?: () => Promise<void>;
+  clearRoomCaches?: () => void;
+  sessionStore?: SessionIdStore;
+  resumeStore?: ResumeStore;
+}
+
+export async function logoutAccount(deps?: LogoutAccountDeps): Promise<void> {
+  const uid = deps?.getCurrentUid
+    ? deps.getCurrentUid()
+    : (auth.currentUser?.uid ?? null);
+  if (uid) {
+    // SPEC-SCR §1/§3: logout drops the local session id and all resume
+    // state for this account, so the next login starts clean.
+    clearLocalSessionId(uid, deps?.sessionStore);
+    clearResumeState(uid, deps?.resumeStore);
+  }
+  if (deps?.clearRoomCaches) {
+    deps.clearRoomCaches();
+  } else {
+    clearRoomLocalStorageCaches();
+  }
+  if (deps?.signOutUser) {
+    await deps.signOutUser();
+  } else {
+    await signOut(auth);
+  }
+}
+
+export interface AuthSessionWatcherDeps {
+  listenAuthState?: (
+    onUser: (user: { uid: string; displayName?: string | null } | null) => void
+  ) => Unsubscribe;
+  listenProfile?: (
+    uid: string,
+    onProfile: (profile: UserProfileRecord | null) => void,
+    onProfileError: () => void
+  ) => Unsubscribe;
+  signOutSession?: () => Promise<void>;
+  sessionStore?: SessionIdStore;
 }
 
 export function subscribeAuthSession(
-  callback: (session: AuthSessionState) => void
+  callback: (session: AuthSessionState) => void,
+  deps?: AuthSessionWatcherDeps
 ): Unsubscribe {
   let profileUnsub: Unsubscribe | null = null;
+  // Latch: once the expelled state is delivered, the follow-up signed-out
+  // auth event must not overwrite it with a plain logged-out state.
+  let expelledDelivered = false;
 
-  const authUnsub = onAuthStateChanged(auth, (user) => {
+  const sessionStore = deps?.sessionStore;
+  const performSignOut =
+    deps?.signOutSession ??
+    (async () => {
+      await signOut(auth);
+    });
+
+  const listenAuthState =
+    deps?.listenAuthState ??
+    ((onUser: (user: { uid: string; displayName?: string | null } | null) => void) =>
+      onAuthStateChanged(auth, (user) => onUser(user)));
+
+  const listenProfile =
+    deps?.listenProfile ??
+    ((
+      uid: string,
+      onProfile: (profile: UserProfileRecord | null) => void,
+      onProfileError: () => void
+    ): Unsubscribe => {
+      const ref = doc(db, 'users', uid);
+      return onSnapshot(
+        ref,
+        (snap) => {
+          if (!snap.exists()) {
+            onProfile(null);
+            return;
+          }
+          onProfile(
+            mapUserProfileDoc(uid, snap.data() as Record<string, unknown>)
+          );
+        },
+        () => {
+          onProfileError();
+        }
+      );
+    });
+
+  const asAuthUser = (user: {
+    uid: string;
+    displayName?: string | null;
+  }): User => user as unknown as User;
+
+  const handleProfileSnapshot = (
+    user: { uid: string; displayName?: string | null },
+    profile: UserProfileRecord | null
+  ): void => {
+    if (!profile) {
+      // SPEC-SCR §3.5: no profile file — orphan ONLY when no registration
+      // is in flight for this uid. While a registration is in flight the
+      // file is being written, not missing.
+      // Ordering assumption (fix round, REVIEW N8): the in-flight flag is set in the microtask right after Auth creation, before any profile snapshot can arrive (a snapshot needs a Firestore round trip).
+      if (isAccountRegistrationInFlight(user.uid)) {
+        callback({
+          authReady: true,
+          user: asAuthUser(user),
+          profile: null,
+          isOrphanAccount: false,
+          isCreatingAccount: true,
+          profileError: null,
+        });
+        return;
+      }
+      callback({
+        authReady: true,
+        user: asAuthUser(user),
+        profile: null,
+        isOrphanAccount: true,
+        profileError:
+          'بيانات هذا الحساب غير مكتملة (ملف المستخدم غير موجود في قاعدة البيانات).',
+      });
+      return;
+    }
+
+    // SPEC-SCR §1: single-session enforcement. Skipped while this tab is
+    // itself rotating the id (the snapshot still shows the old server id).
+    if (!isSessionRotationInFlight(user.uid)) {
+      const localId = readLocalSessionId(user.uid, sessionStore);
+      const decision = compareSessionIds(profile.activeSessionId, localId);
+      if (decision === 'adopt') {
+        storeLocalSessionId(
+          user.uid,
+          profile.activeSessionId as string,
+          sessionStore
+        );
+      } else if (decision === 'expel') {
+        // Fix round (REVIEW N7): a second profile snapshot arriving
+        // before the sign-out completes must not sign out (and deliver
+        // the expelled state) a second time.
+        if (expelledDelivered) return;
+        expelledDelivered = true;
+        void (async () => {
+          try {
+            await performSignOut();
+          } catch {
+            // The expulsion is delivered regardless; the sign-out itself
+            // is best-effort (the rules check the auth token).
+          }
+          callback({
+            authReady: true,
+            user: null,
+            profile: null,
+            isOrphanAccount: false,
+            isSessionExpelled: true,
+            profileError: SESSION_EXPELLED_MESSAGE,
+          });
+        })();
+        return;
+      }
+    }
+
+    callback({
+      authReady: true,
+      user: asAuthUser(user),
+      profile: {
+        ...profile,
+        displayName: profile.displayName || user.displayName || '',
+      },
+      isOrphanAccount: false,
+      profileError: null,
+    });
+  };
+
+  const handleProfileError = (user: {
+    uid: string;
+    displayName?: string | null;
+  }): void => {
+    if (isAccountRegistrationInFlight(user.uid)) {
+      callback({
+        authReady: true,
+        user: asAuthUser(user),
+        profile: null,
+        isOrphanAccount: false,
+        isCreatingAccount: true,
+        profileError: null,
+      });
+      return;
+    }
+    callback({
+      authReady: true,
+      user: asAuthUser(user),
+      profile: null,
+      isOrphanAccount: true,
+      profileError:
+        'بيانات هذا الحساب غير مكتملة أو تعذّر قراءة ملف الحساب من Firestore.',
+    });
+  };
+
+  const authUnsub = listenAuthState((user) => {
     if (profileUnsub) {
       profileUnsub();
       profileUnsub = null;
     }
 
     if (!user) {
+      if (expelledDelivered) return;
       callback({
         authReady: true,
         user: null,
@@ -1290,48 +1772,11 @@ export function subscribeAuthSession(
       return;
     }
 
-    const ref = doc(db, 'users', user.uid);
-    profileUnsub = onSnapshot(
-      ref,
-      (snap) => {
-        if (!snap.exists()) {
-          // Do NOT fabricate a fake profile when users/{uid} is absent; expose
-          // the orphan state explicitly so the user never appears logged in.
-          callback({
-            authReady: true,
-            user,
-            profile: null,
-            isOrphanAccount: true,
-            profileError:
-              'بيانات هذا الحساب غير مكتملة (ملف المستخدم غير موجود في قاعدة البيانات).',
-          });
-          return;
-        }
-        const data = snap.data() as Record<string, unknown>;
-        callback({
-          authReady: true,
-          user,
-          profile: {
-            ...mapUserProfileDoc(user.uid, data),
-            displayName:
-              typeof data.displayName === 'string'
-                ? data.displayName
-                : user.displayName || '',
-          },
-          isOrphanAccount: false,
-          profileError: null,
-        });
-      },
-      () => {
-        callback({
-          authReady: true,
-          user,
-          profile: null,
-          isOrphanAccount: true,
-          profileError:
-            'بيانات هذا الحساب غير مكتملة أو تعذّر قراءة ملف الحساب من Firestore.',
-        });
-      }
+    expelledDelivered = false;
+    profileUnsub = listenProfile(
+      user.uid,
+      (profile) => handleProfileSnapshot(user, profile),
+      () => handleProfileError(user)
     );
   });
 
