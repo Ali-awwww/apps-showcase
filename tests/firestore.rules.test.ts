@@ -104,8 +104,10 @@ describe('Firestore security rules & blueprint invariants', () => {
     expect(rulesText).toMatch(
       /match \/messages\/\{messageId\}[\s\S]*allow get:\s*if isValidId\(roomId\) && isValidId\(messageId\) && \(isDeveloper\(\) \|\| isRoomCreator\(roomId\)\);/
     );
+    // SPEC-ROOMUX R3.2: message delete is developer OR room creator OR the
+    // message owner (resource.data.senderUid == request.auth.uid).
     expect(rulesText).toMatch(
-      /match \/messages\/\{messageId\}[\s\S]*allow delete:\s*if isValidId\(roomId\) && isValidId\(messageId\) && isDeveloper\(\);/
+      /match \/messages\/\{messageId\}[\s\S]*allow delete:[\s\S]*isDeveloper\(\)[\s\S]*isRoomCreator\(roomId\)[\s\S]*resource\.data\.senderUid == request\.auth\.uid/
     );
     expect(rulesText).toMatch(
       /match \/developerLogs\/\{logId\}[\s\S]*allow get:\s*if isValidId\(logId\) && isDeveloper\(\);[\s\S]*allow list:\s*if isDeveloper\(\);[\s\S]*allow update, delete:\s*if false;/
