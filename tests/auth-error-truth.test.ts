@@ -108,6 +108,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
             password: 'password123',
           },
           {
+            updateUserDoc: async () => {},
             createAuthUser: async () => {
               throw firebaseStyleError(code);
             },
@@ -137,6 +138,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
         await loginWithUsername(
           { username: 'truth_user', password: 'password123' },
           {
+            updateUserDoc: async () => {},
             signInAuthUser: async () => {
               throw firebaseStyleError(code);
             },
@@ -206,6 +208,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
           password: 'password123',
         },
         {
+          updateUserDoc: async () => {},
           createAuthUser: async () => ({
             uid: 'uid-truth',
             deleteUser: async () => {},
@@ -254,6 +257,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
           password: 'password123',
         },
         {
+          updateUserDoc: async () => {},
           createAuthUser: async () => {
             throw firebaseStyleError('auth/email-already-in-use');
           },
@@ -369,6 +373,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
           password: 'password123',
         },
         {
+          updateUserDoc: async () => {},
           createAuthUser: async () => {
             throw firebaseStyleError('auth/network-request-failed');
           },
@@ -463,6 +468,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
           password: 'password123',
         },
         {
+          updateUserDoc: async () => {},
           createAuthUser: async () => {
             throw firebaseStyleError('auth/network-request-failed');
           },
