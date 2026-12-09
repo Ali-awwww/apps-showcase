@@ -92,6 +92,21 @@ export const APPS_CATALOG: AppDefinition[] = [
     androidPackage: 'com.sadiqalmuslim.app',
     androidScheme: 'sadiqalmuslim',
   },
+  {
+    // سباق المعلومات — quiz game, restored to the showcase by Ali's
+    // order 2026-12-09 (reverses the cycle-15 retirement). Lands in
+    // «ألعاب» — the old «إسلامي» category no longer exists
+    // (AppCategory is أدوات/تسوق/تطوير/ألعاب). Web version verified
+    // 200, 2026-12-09; the manifest declares the sibaqalmaalumat
+    // deep-link scheme.
+    repo: 'sibaq-al-maalumat',
+    name: 'سباق المعلومات',
+    category: 'ألعاب',
+    iconId: 'sibaq-al-maalumat',
+    webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
+    androidPackage: 'com.sibaqalmaalumat.app',
+    androidScheme: 'sibaqalmaalumat',
+  },
 ];
 
 export function getRepoGithubUrl(repo: string): string {
