@@ -113,6 +113,47 @@ export function getRepoGithubUrl(repo: string): string {
   return `${GITHUB_PROFILE_URL}/${repo}`;
 }
 
+// SECFIX-1 FIX-6 — catalog pinning: stable slugs + retired/renamed
+// redirect map.
+//
+// NOTE (addendum R2): F2-as-reported was REFUTED — detail links already
+// resolve from the static catalog and old links keep working. This map
+// is DIRECTED HARDENING, not a bug fix: it pins the behaviour for the
+// next rename/retirement instead of leaving it to the generic card.
+// The slug IS the pin — it never changes when a repo is renamed — and
+// this map records what an old slug means now:
+//   { redirectTo: '<current repo>' } — a renamed app: old links
+//     redirect to the current slug (consulted by normaliseAppPath in
+//     src/App.tsx).
+//   { retired: true } — a retired app: old links land on the dedicated
+//     retired notice in AppDetailPage, not the generic card.
+// The map starts with the two cycle-15 retirements (Ali's order
+// 2026-12-04). No rename has happened yet, so there is no redirect
+// entry — the mechanism is proven by the unit test with a custom map.
+export type RetiredSlugEntry =
+  | { redirectTo: string }
+  | { retired: true };
+
+export const RETIRED_SLUGS: Record<string, RetiredSlugEntry> = {
+  'muslim-assistant': { retired: true },
+  'adhan-reminder': { retired: true },
+};
+
+export function resolveSlugRedirect(
+  slug: string,
+  map: Record<string, RetiredSlugEntry> = RETIRED_SLUGS
+): RetiredSlugEntry | null {
+  return map[slug.toLowerCase()] ?? null;
+}
+
+export function isRetiredSlug(
+  slug: string,
+  map: Record<string, RetiredSlugEntry> = RETIRED_SLUGS
+): boolean {
+  const entry = resolveSlugRedirect(slug, map);
+  return !!entry && 'retired' in entry && entry.retired === true;
+}
+
 // Display/route slug for an app: the repo name without leading dashes.
 // Repos such as "-AW" and "-Vibe-coding" start with a dash, which made
 // detail links read "#/app/-AW". Links and share URLs use this clean slug;
