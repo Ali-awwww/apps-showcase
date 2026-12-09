@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -191,6 +192,7 @@ export interface RoomMessageRecord {
   senderName: string;
   senderRank: string | null;
   memberId: string | null;
+  senderUid?: string;
   senderAvatarType?: AvatarType;
   senderAvatarIcon?: PresetAvatarIconId;
   senderAvatarUrl?: string;
@@ -198,6 +200,11 @@ export interface RoomMessageRecord {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  // SPEC-ROOMUX R3.1: id of the quoted message (no denormalized quote
+  // text/name — the render resolves it from the loaded messages).
+  replyToMessageId?: string;
+  // SPEC-ROOMUX R3.1: true once the message text was edited.
+  edited?: boolean;
   ts: Date | null;
 }
 
@@ -212,6 +219,8 @@ export interface SendMessageInput {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  // SPEC-ROOMUX R3.1: id of the message this one replies to.
+  replyToMessageId?: string;
 }
 
 export interface CreatorRoomSession {
@@ -3715,6 +3724,70 @@ export function sortMessagesChronologically(
   });
 }
 
+// One mapping for every message read (fetch, subscribe, single-doc reads):
+// sender identity, avatar, media, reply target and edited flag.
+function mapMessageDoc(
+  id: string,
+  data: Record<string, unknown>
+): RoomMessageRecord {
+  return {
+    id,
+    senderName: typeof data.senderName === 'string' ? data.senderName : '',
+    senderRank: typeof data.senderRank === 'string' ? data.senderRank : null,
+    memberId: typeof data.memberId === 'string' ? data.memberId : null,
+    ...(typeof data.senderUid === 'string'
+      ? { senderUid: data.senderUid }
+      : {}),
+    ...extractSenderAvatarFields(data),
+    text: typeof data.text === 'string' ? data.text : '',
+    ...extractMessageMediaFields(data),
+    ...(typeof data.replyToMessageId === 'string'
+      ? { replyToMessageId: data.replyToMessageId }
+      : {}),
+    ...(data.edited === true ? { edited: true } : {}),
+    ts: toDateOrNull(data.ts),
+  };
+}
+
+type MessageReadResult =
+  | { status: 'found'; message: RoomMessageRecord }
+  | { status: 'missing' }
+  | { status: 'denied' };
+
+// SPEC-ROOMUX R3.1: single-message read shared by edit / delete / reply.
+// 'denied' is NOT an error: the messages `allow get` rule is
+// creator/developer only, so a plain member cannot read one message doc
+// directly. In that case the caller skips its friendly client-side check
+// and lets the server rules enforce the action (exists() on create,
+// senderUid / creatorUid on update/delete). Any other read error surfaces.
+async function tryReadMessageRecord(
+  roomId: string,
+  messageId: string,
+  deps?: {
+    readMessage?: (
+      roomId: string,
+      messageId: string
+    ) => Promise<RoomMessageRecord | null>;
+  }
+): Promise<MessageReadResult> {
+  const path = `rooms/${roomId}/messages/${messageId}`;
+  try {
+    const message = deps?.readMessage
+      ? await deps.readMessage(roomId, messageId)
+      : await (async () => {
+          const snap = await getDoc(doc(db, 'rooms', roomId, 'messages', messageId));
+          if (!snap.exists()) return null;
+          return mapMessageDoc(snap.id, snap.data());
+        })();
+    return message ? { status: 'found', message } : { status: 'missing' };
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return { status: 'denied' };
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 // Preserves full message history: never uses limit() and never deletes messages.
 export async function fetchRoomMessages(
   roomId: string,
@@ -3778,22 +3851,9 @@ export async function fetchRoomMessages(
       : await (async () => {
           const q = query(collection(db, path), where('roomCode', '==', code));
           const snapshot = await getDocs(q);
-          return snapshot.docs.map((docSnap) => {
-            const data = docSnap.data();
-            return {
-              id: docSnap.id,
-              senderName:
-                typeof data.senderName === 'string' ? data.senderName : '',
-              senderRank:
-                typeof data.senderRank === 'string' ? data.senderRank : null,
-              memberId:
-                typeof data.memberId === 'string' ? data.memberId : null,
-              ...extractSenderAvatarFields(data),
-              text: typeof data.text === 'string' ? data.text : '',
-              ...extractMessageMediaFields(data),
-              ts: toDateOrNull(data.ts),
-            };
-          });
+          return snapshot.docs.map((docSnap) =>
+            mapMessageDoc(docSnap.id, docSnap.data())
+          );
         })();
     return sortMessagesChronologically(messages);
   } catch (error) {
@@ -3820,21 +3880,9 @@ export function subscribeRoomMessages(
   return onSnapshot(
     q,
     (snapshot) => {
-      const messages: RoomMessageRecord[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        return {
-          id: docSnap.id,
-          senderName:
-            typeof data.senderName === 'string' ? data.senderName : '',
-          senderRank:
-            typeof data.senderRank === 'string' ? data.senderRank : null,
-          memberId: typeof data.memberId === 'string' ? data.memberId : null,
-          ...extractSenderAvatarFields(data),
-          text: typeof data.text === 'string' ? data.text : '',
-          ...extractMessageMediaFields(data),
-          ts: toDateOrNull(data.ts),
-        };
-      });
+      const messages: RoomMessageRecord[] = snapshot.docs.map((docSnap) =>
+        mapMessageDoc(docSnap.id, docSnap.data())
+      );
       onMessages(sortMessagesChronologically(messages));
     },
     (error) => {
@@ -3857,6 +3905,11 @@ export interface SendRoomMessageDeps {
     roomId: string,
     payload: Record<string, unknown>
   ) => Promise<string>;
+  // SPEC-ROOMUX R3.1: verifies the reply target exists in THIS room.
+  readMessage?: (
+    roomId: string,
+    messageId: string
+  ) => Promise<RoomMessageRecord | null>;
 }
 
 export async function sendRoomMessage(
@@ -3938,6 +3991,24 @@ export async function sendRoomMessage(
     throw new Error('يرجى كتابة نص الرسالة أو إرفاق صورة أو فيديو.');
   }
 
+  // SPEC-ROOMUX R3.1: a reply quotes its direct target only, by id. The
+  // lookup is scoped to THIS room's messages subcollection, so an id from
+  // another room (or another collection) reads as missing. A 'denied'
+  // read (plain member, see tryReadMessageRecord) skips the friendly
+  // check — the rules exists() on create is the backstop.
+  let replyToMessageId: string | undefined;
+  if (input.replyToMessageId !== undefined) {
+    const targetId = input.replyToMessageId.trim();
+    if (!ROOM_CONSTRAINTS.idPattern.test(targetId)) {
+      throw new Error('معرّف الرسالة المقتبسة غير صالح.');
+    }
+    const target = await tryReadMessageRecord(validRoomId, targetId, deps);
+    if (target.status === 'missing') {
+      throw new Error('الرسالة المقتبسة غير موجودة.');
+    }
+    replyToMessageId = targetId;
+  }
+
   const hasSenderAvatar =
     input.senderAvatarType !== undefined ||
     input.senderAvatarIcon !== undefined ||
@@ -3970,6 +4041,7 @@ export async function sendRoomMessage(
       : {}),
     ...(text ? { text } : {}),
     ...(mediaFields ? mediaFields : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
     roomCode: code,
     ts: deps?.writeMessageDoc ? new Date() : serverTimestamp(),
   };
@@ -3987,6 +4059,168 @@ export async function sendRoomMessage(
     return { messageId: msgRef.id };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export interface EditOwnMessageDeps {
+  getUid?: () => string;
+  readMessage?: (
+    roomId: string,
+    messageId: string
+  ) => Promise<RoomMessageRecord | null>;
+  updateMessage?: (
+    roomId: string,
+    messageId: string,
+    patch: { text: string; edited: true }
+  ) => Promise<void>;
+}
+
+// SPEC-ROOMUX R3.1: edit your own message's text only. The patch writes
+// exactly { text, edited: true } — senderUid, ts, memberId and every
+// other field are never written. A 'denied' read (plain member, see
+// tryReadMessageRecord) skips the friendly ownership check; the rules
+// owner-edit branch enforces it.
+export async function editOwnMessage(
+  roomId: string,
+  roomCode: string,
+  messageId: string,
+  input: { text: string },
+  deps?: EditOwnMessageDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  const trimmedMessageId = messageId.trim();
+  const text = input.text.trim();
+
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMessageId)) {
+    throw new Error('معرّف الرسالة غير صالح.');
+  }
+  if (!text) {
+    throw new Error('يرجى كتابة نص الرسالة.');
+  }
+  if (text.length > MESSAGE_CONSTRAINTS.textMaxLength) {
+    throw new Error(
+      `الرسالة يجب ألا تتجاوز ${MESSAGE_CONSTRAINTS.textMaxLength} حرفاً.`
+    );
+  }
+
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+
+  const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
+  if (read.status === 'missing') {
+    throw new Error('الرسالة غير موجودة.');
+  }
+  if (read.status === 'found' && read.message.senderUid !== uid) {
+    throw new Error('لا يمكنك تعديل هذه الرسالة.');
+  }
+
+  const patch = { text, edited: true as const };
+  const path = `rooms/${validRoomId}/messages/${trimmedMessageId}`;
+  try {
+    if (deps?.updateMessage) {
+      await deps.updateMessage(validRoomId, trimmedMessageId, patch);
+    } else {
+      await updateDoc(
+        doc(db, 'rooms', validRoomId, 'messages', trimmedMessageId),
+        patch
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface DeleteMessageDeps {
+  getUid?: () => string;
+  readMessage?: (
+    roomId: string,
+    messageId: string
+  ) => Promise<RoomMessageRecord | null>;
+  readRoom?: (roomId: string) => Promise<{ creatorUid?: string } | null>;
+  deleteMessageDoc?: (roomId: string, messageId: string) => Promise<void>;
+}
+
+// SPEC-ROOMUX R3.1: delete a message for everyone — hard delete, no
+// soft-delete field, no placeholder. Allowed for the message owner or
+// the room creator. A 'denied' read (plain member, see
+// tryReadMessageRecord) skips the friendly checks; the rules delete
+// branch enforces owner / creator / developer.
+export async function deleteMessage(
+  roomId: string,
+  roomCode: string,
+  messageId: string,
+  deps?: DeleteMessageDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  const trimmedMessageId = messageId.trim();
+
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMessageId)) {
+    throw new Error('معرّف الرسالة غير صالح.');
+  }
+
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+
+  const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
+  if (read.status === 'missing') {
+    throw new Error('الرسالة غير موجودة.');
+  }
+  if (read.status === 'found') {
+    const isOwner = read.message.senderUid === uid;
+    let isCreator = false;
+    if (!isOwner) {
+      // The room doc's creatorUid is the only creator proof — never a
+      // client claim. A creator can read the room doc; a denied read
+      // means "not the creator" here (a creator's read succeeds).
+      let creatorUid: string | undefined;
+      try {
+        const room = deps?.readRoom
+          ? await deps.readRoom(validRoomId)
+          : await (async () => {
+              const snap = await getDoc(doc(db, 'rooms', validRoomId));
+              if (!snap.exists()) return null;
+              const data = snap.data();
+              return {
+                creatorUid:
+                  typeof data.creatorUid === 'string'
+                    ? data.creatorUid
+                    : undefined,
+              };
+            })();
+        creatorUid = room?.creatorUid;
+      } catch (error) {
+        if (!isPermissionDeniedError(error)) {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `rooms/${validRoomId}`
+          );
+        }
+      }
+      isCreator = creatorUid !== undefined && creatorUid === uid;
+    }
+    if (!isOwner && !isCreator) {
+      throw new Error('لا يمكنك حذف هذه الرسالة.');
+    }
+  }
+
+  const path = `rooms/${validRoomId}/messages/${trimmedMessageId}`;
+  try {
+    if (deps?.deleteMessageDoc) {
+      await deps.deleteMessageDoc(validRoomId, trimmedMessageId);
+    } else {
+      await deleteDoc(
+        doc(db, 'rooms', validRoomId, 'messages', trimmedMessageId)
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
