@@ -55,7 +55,7 @@ interface JoinRequestsPageProps {
   initialRoomId?: string | null;
   onBackRooms: () => void;
   onCreateRoom: () => void;
-  onOpenRoomAsCreator: (roomId: string) => void;
+  onOpenRoom: (roomId: string) => void;
 }
 
 export function JoinRequestsPage({
@@ -64,7 +64,7 @@ export function JoinRequestsPage({
   initialRoomId,
   onBackRooms,
   onCreateRoom,
-  onOpenRoomAsCreator,
+  onOpenRoom,
 }: JoinRequestsPageProps) {
   const creatorRooms = useMemo(
     () => mergeCreatorSessions(userRooms, getCreatorRoomsFromStorage()),
@@ -361,7 +361,7 @@ export function JoinRequestsPage({
         {selectedRoom && (
           <button
             type="button"
-            onClick={() => onOpenRoomAsCreator(selectedRoom.roomId)}
+            onClick={() => onOpenRoom(selectedRoom.roomId)}
             className="cyber-btn-primary min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm inline-flex items-center gap-2"
           >
             <span>الدخول إلى الغرفة</span>
