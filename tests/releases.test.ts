@@ -1135,9 +1135,9 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
     expect(head.includes('/api/readmes')).toBe(true);
   });
 
-  test('the mounted handler answers JSON for the seven apps (not the SPA page)', async () => {
+  test('the mounted handler answers JSON for the eight apps (not the SPA page)', async () => {
     // Direct handler invocation with a stubbed GitHub fetch — the
-    // same proof the mount gives in dev: a JSON body with all seven
+    // same proof the mount gives in dev: a JSON body with all eight
     // readmes, never index.html. (No live server is spawned in this
     // suite; the mount itself is pinned by the source test above.)
     const originalFetch = globalThis.fetch;
@@ -1167,6 +1167,7 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
         'crash-diagnoser',
         'family-games',
         'sadiq-al-muslim',
+        'sibaq-al-maalumat',
       ]);
       for (const app of body.apps) {
         expect(app.status).toBe('ready');
@@ -1182,7 +1183,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
   // Direct handler invocation with a stubbed GitHub fetch (same style
   // as the mount test above). The no-param contract is unchanged: the
   // client calls /api/readmes with no param and must keep getting all
-  // seven READMEs. With ?repo=, one README — and 400 for an unknown
+  // eight READMEs. With ?repo=, one README — and 400 for an unknown
   // repo, mirroring /api/releases.
   const callReadmes = async (url: string, fetchStub: any) => {
     const originalFetch = globalThis.fetch;
@@ -1203,7 +1204,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     text: async () => '# Test README',
   })) as any;
 
-  test('no ?repo= → 200 with all 7 READMEs (contract unchanged)', async () => {
+  test('no ?repo= → 200 with all 8 READMEs (contract unchanged)', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes',
       okFetch
@@ -1222,6 +1223,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       'crash-diagnoser',
       'family-games',
       'sadiq-al-muslim',
+      'sibaq-al-maalumat',
     ]);
   });
 
@@ -1300,7 +1302,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     }
   });
 
-  test('?repo= (empty) behaves like no param → 200 with all 7', async () => {
+  test('?repo= (empty) behaves like no param → 200 with all 8', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes?repo=',
       okFetch
@@ -1311,7 +1313,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       apps: { repo: string }[];
     };
     expect(body.ok).toBe(true);
-    expect(body.apps).toHaveLength(7);
+    expect(body.apps).toHaveLength(8);
   });
 });
 

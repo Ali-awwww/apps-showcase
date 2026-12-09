@@ -172,17 +172,21 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
       (app) => selected === 'الكل' || app.category === selected
     );
 
-  test('«ألعاب» shows exactly family-games', () => {
-    expect(filterBy('ألعاب').map((a) => a.repo)).toEqual(['family-games']);
+  test('«ألعاب» shows exactly the two games', () => {
+    expect(filterBy('ألعاب').map((a) => a.repo)).toEqual([
+      'family-games',
+      'sibaq-al-maalumat',
+    ]);
   });
 
-  test('«الكل» still shows all seven apps', () => {
+  test('«الكل» still shows all eight apps', () => {
     expect(filterBy('الكل').map((a) => a.repo).sort()).toEqual(
       [
         '-AW',
         '-Vibe-coding',
         'abu-jrin-market',
         'sadiq-al-muslim',
+        'sibaq-al-maalumat',
         'crash-diagnoser',
         'family-games',
         'phone-agent',

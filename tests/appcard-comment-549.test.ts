@@ -7,8 +7,10 @@
 // the fix: the AppCard comment names the live scheme apps, the stale
 // enumeration is gone, the detail-page twin stays fixed, and the
 // catalog ground truth still holds. Restored 2026-12-09: sadiq-al-muslim
-// is live again with its own scheme, so the inventory is two apps now
-// (phone-agent, sadiq-al-muslim) — sibaq stays retired.
+// is live again with its own scheme, and sibaq-al-maalumat is live
+// again too («سباق المعلومات اعد اظهاره», Ali 2026-12-07), so the
+// inventory is three apps now (phone-agent, sadiq-al-muslim,
+// sibaq-al-maalumat) — no retired name left in it.
 // Written RED-first: every assertion below fails on the cycle-34 base
 // (the stale tuple is still in AppCard.tsx:602 there) and passes only
 // after the one-line comment fix lands.
@@ -45,24 +47,32 @@ describe('549 — the AppCard custom-scheme comment names only live apps', () =>
     );
   });
 
-  test('the comment names the two live scheme apps — no retired name inside it', () => {
+  test('the comment names the three live scheme apps — no retired name inside it', () => {
     const comment = customSchemeComment();
     expect(comment.includes('phone-agent')).toBe(true);
     expect(comment.includes('sadiq-al-muslim')).toBe(true);
-    expect(comment.includes('sibaq')).toBe(false);
-    expect(comment.includes('(phone-agent, sadiq-al-muslim)')).toBe(true);
-  });
-
-  test('the detail-page twin stays fixed (only: phone-agent, sadiq-al-muslim)', () => {
+    expect(comment.includes('sibaq-al-maalumat')).toBe(true);
+    expect(comment.includes('muslim-assistant')).toBe(false);
+    expect(comment.includes('adhan-reminder')).toBe(false);
     expect(
-      DETAIL_SOURCE.includes('only: phone-agent, sadiq-al-muslim')
+      comment.includes('(phone-agent, sadiq-al-muslim, sibaq-al-maalumat)')
     ).toBe(true);
   });
 
-  test('ground truth: phone-agent and sadiq-al-muslim declare a scheme', () => {
+  test('the detail-page twin stays fixed (only: phone-agent, sadiq-al-muslim, sibaq-al-maalumat)', () => {
+    expect(
+      DETAIL_SOURCE.includes('only: phone-agent, sadiq-al-muslim, sibaq-al-maalumat')
+    ).toBe(true);
+  });
+
+  test('ground truth: phone-agent, sadiq-al-muslim and sibaq-al-maalumat declare a scheme', () => {
     const withScheme = APPS_CATALOG.filter((a) => a.androidScheme).map(
       (a) => a.repo
     );
-    expect(withScheme).toEqual(['phone-agent', 'sadiq-al-muslim']);
+    expect(withScheme).toEqual([
+      'phone-agent',
+      'sadiq-al-muslim',
+      'sibaq-al-maalumat',
+    ]);
   });
 });

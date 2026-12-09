@@ -10,10 +10,10 @@
 // Why THIS question is genuinely answerable (verified, not assumed):
 // - Both apps are LIVE: 'AW' (repo -AW) and 'مشخّص الكراش' (repo
 //   crash-diagnoser) are in APPS_CATALOG, and the system instruction
-//   (chat.ts) names exactly these seven apps. The backlog item's example
+//   (chat.ts) names exactly these eight apps. The backlog item's example
 //   alternative («الفرق بين مساعد المسلم وصديق المسلم») is STALE —
 //   both apps retired in cycle 15, so the assistant (instructed to
-//   answer only about the seven live apps) could not answer it either.
+//   answer only about the eight live apps) could not answer it either.
 //   It is rejected here, not used.
 // - The comparison is grounded in data the assistant ACTUALLY receives:
 //   the JSON table in formatAppsContextJson carries, per app, «الوصف من

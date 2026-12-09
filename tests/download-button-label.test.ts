@@ -247,10 +247,11 @@ describe('item 264 — the APK download button always reads «تحميل APK»',
     );
     expect(detailSource.includes('phone-agent, sadiq, sibaq')).toBe(false);
     // Restored 2026-12-09: sadiq-al-muslim is live again with its own
-    // scheme, so the comment names two live apps; sibaq stays retired.
+    // scheme, and sibaq-al-maalumat is live again too, so the comment
+    // names three live apps; no retired name inside it.
     expect(
       detailSource.includes(
-        'phone-agent, sadiq-al-muslim — the only live apps'
+        'phone-agent, sadiq-al-muslim, sibaq-al-maalumat — the only live apps'
       )
     ).toBe(true);
   });

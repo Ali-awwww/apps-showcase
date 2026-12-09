@@ -1,9 +1,9 @@
-// Cycle 15, item 482 (HIGH) — three retired Rafeeq-source apps are
+// Cycle 15, item 482 (HIGH) — the retired Rafeeq-source apps are
 // hidden from the showcase entirely (Ali's direct order, 2026-12-04
-// ~20:17): muslim-assistant, adhan-reminder, sibaq-al-maalumat.
-// sadiq-al-muslim was the fourth, but Ali restored it 2026-12-09
-// («صديق المسلم اعد فتح التطوير المستمر والتحسين» + «واظهره في
-// المعرض»), so it is back in the catalog and out of RETIRED_REPOS.
+// ~20:17): muslim-assistant, adhan-reminder (sibaq-al-maalumat was
+// the third, but Ali restored it 2026-12-09 — «سباق المعلومات اعد
+// اظهاره» — so it is back in the catalog and out of RETIRED_REPOS,
+// like sadiq-al-muslim before it, restored 2026-12-09).
 // The GitHub repos themselves are NOT touched — only the showcase
 // stops listing them. These tests pin the removal:
 // catalog + server mirror + unions + chat prompt + suggestions +
@@ -29,11 +29,7 @@ import type { ReleasesMap, ReadmesMap } from '../src/types/app';
   location: { origin: 'https://apps-showcase.pages.dev', pathname: '/' },
 };
 
-const RETIRED_REPOS = [
-  'muslim-assistant',
-  'adhan-reminder',
-  'sibaq-al-maalumat',
-] as const;
+const RETIRED_REPOS = ['muslim-assistant', 'adhan-reminder'] as const;
 
 const KEPT_REPOS = [
   'phone-agent',
@@ -43,6 +39,7 @@ const KEPT_REPOS = [
   'crash-diagnoser',
   'family-games',
   'sadiq-al-muslim',
+  'sibaq-al-maalumat',
 ] as const;
 
 const CHAT_SOURCE = readFileSync(
@@ -81,9 +78,9 @@ const EMPTY_SNAPSHOT: LatestSnapshot = {
   partialFailure: false,
 };
 
-describe('482 — the three retired apps are gone from the catalog', () => {
-  test('APPS_CATALOG has exactly the seven remaining apps', () => {
-    expect(APPS_CATALOG.length).toBe(7);
+describe('482 — the two retired apps are gone from the catalog', () => {
+  test('APPS_CATALOG has exactly the eight remaining apps', () => {
+    expect(APPS_CATALOG.length).toBe(8);
     expect(APPS_CATALOG.map((a) => a.repo).sort()).toEqual(
       [...KEPT_REPOS].sort()
     );
@@ -110,8 +107,8 @@ describe('482 — the three retired apps are gone from the catalog', () => {
 });
 
 describe('482 — the server mirror narrows with the catalog', () => {
-  test('ALLOWED_REPOS is exactly the same seven repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(7);
+  test('ALLOWED_REPOS is exactly the same eight repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(8);
     for (const repo of KEPT_REPOS) {
       expect(ALLOWED_REPOS.has(repo)).toBe(true);
     }
@@ -135,7 +132,7 @@ describe('482 — the server mirror narrows with the catalog', () => {
   });
 
   test('the KV cache keys were bumped (no stale 5-minute window)', () => {
-    // A pre-deploy KV entry would serve the three for up to 5 min —
+    // A pre-deploy KV entry would serve the two for up to 5 min —
     // buildSnapshot does not filter by APPS — so the keys move.
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v2'")).toBe(true);
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v1'")).toBe(false);
@@ -144,10 +141,11 @@ describe('482 — the server mirror narrows with the catalog', () => {
   });
 });
 
-describe('482 — the chat no longer knows the three apps', () => {
-  test('the system prompt says «السبعة» and lists only the seven', () => {
+describe('482 — the chat no longer knows the two apps', () => {
+  test('the system prompt says «الثمانية» and lists only the eight', () => {
     const prompt = buildSystemInstruction([], EMPTY_SNAPSHOT);
-    expect(prompt.includes('السبعة')).toBe(true);
+    expect(prompt.includes('الثمانية')).toBe(true);
+    expect(prompt.includes('السبعة')).toBe(false);
     expect(prompt.includes('الستة')).toBe(false);
     expect(prompt.includes('الخمسة')).toBe(false);
     expect(prompt.includes('التسعة')).toBe(false);
@@ -159,15 +157,11 @@ describe('482 — the chat no longer knows the three apps', () => {
       'مشخّص الكراش',
       'تحدي العائلة',
       'صديق المسلم',
+      'سباق المعلومات',
     ]) {
       expect(prompt.includes(name)).toBe(true);
     }
-    for (const name of [
-      'مساعد المسلم',
-      'مذكر الأذان',
-      'الرفيق',
-      'سباق المعلومات',
-    ]) {
+    for (const name of ['مساعد المسلم', 'مذكر الأذان', 'الرفيق']) {
       expect(prompt.includes(name)).toBe(false);
     }
   });
@@ -205,6 +199,10 @@ describe('482 — dead types, icons and comments are gone', () => {
     // Restored 2026-12-09: صديق المسلم has its own geometric case
     // (open book) — a union member without a case renders an empty tile.
     expect(ICON_SOURCE.includes("case 'sadiq-al-muslim'")).toBe(true);
+    // Restored 2026-12-09: سباق المعلومات has NO geometric case by
+    // decision (SPEC-SIBAQ-RESTORE) — the generic tile renders with
+    // no symbol; no new icon design in this cycle.
+    expect(ICON_SOURCE.includes("case 'sibaq-al-maalumat'")).toBe(false);
   });
 
   test('no «nine / التسعة» header comment survives in the API', () => {
@@ -229,7 +227,8 @@ describe('482 — dead types, icons and comments are gone', () => {
       'utf8'
     );
     expect(releasesSource.includes('nine showcase apps')).toBe(false);
-    expect(releasesSource.includes('seven showcase apps')).toBe(true);
+    expect(releasesSource.includes('seven showcase apps')).toBe(false);
+    expect(releasesSource.includes('eight showcase apps')).toBe(true);
   });
 });
 
