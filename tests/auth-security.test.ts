@@ -46,6 +46,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
           password: 'password123',
         },
         {
+          updateUserDoc: async () => {},
           createAuthUser: async () => ({
             uid: 'temp-auth-uid',
             deleteUser: async () => {
@@ -89,6 +90,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
         password: 'password123',
       },
       {
+        updateUserDoc: async () => {},
         createAuthUser: async () => ({
           uid: 'uid-first-public',
           deleteUser: async () => {},
@@ -117,6 +119,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
         password: 'password123',
       },
       {
+        updateUserDoc: async () => {},
         createAuthUser: async () => ({
           uid: 'uid-second',
           deleteUser: async () => {},
@@ -153,6 +156,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
       loginWithUsername(
         { username: 'orphan_user', password: 'password123' },
         {
+          updateUserDoc: async () => {},
           signInAuthUser: async () => ({ uid: 'orphan-uid' }),
           fetchProfile: async () => null,
           signOutUser: async () => {
@@ -188,6 +192,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
     const devRes = await loginWithUsername(
       { username: 'Developer_Ali', password: 'secret' },
       {
+        updateUserDoc: async () => {},
         signInAuthUser: async () => ({ uid: 'uid-ali-pinned' }),
         fetchProfile: async () => pinnedDeveloperProfile,
         clearLocalCaches: () => {},
@@ -218,6 +223,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
     const res = await loginWithUsername(
       { username: 'ahmad', password: 'secret' },
       {
+        updateUserDoc: async () => {},
         signInAuthUser: async () => ({ uid: 'u1' }),
         fetchProfile: async () => activeProfile,
         clearLocalCaches: () => {},
@@ -231,6 +237,7 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
       loginWithUsername(
         { username: 'ahmad', password: 'secret' },
         {
+          updateUserDoc: async () => {},
           signInAuthUser: async () => ({ uid: 'u1' }),
           fetchProfile: async () => ({ ...activeProfile, status: 'suspended' }),
           signOutUser: async () => {
@@ -329,6 +336,7 @@ describe('Orphan Account Repair, Unmasked Auth Session & Rules Compatibility (Pr
     const repaired = await loginWithUsername(
       { username: 'Developer_Ali01', password: 'password123' },
       {
+        updateUserDoc: async () => {},
         signInAuthUser: async () => ({
           uid: 'orphan-regular-uid',
           displayName: 'أحمد العادي',
@@ -432,6 +440,7 @@ describe('Orphan Account Repair, Unmasked Auth Session & Rules Compatibility (Pr
       await loginWithUsername(
         { username: 'taken_by_other', password: 'password123' },
         {
+          updateUserDoc: async () => {},
           signInAuthUser: async () => ({ uid: 'orphan-uid-x' }),
           fetchProfile: async () => null,
           signOutUser: async () => {
@@ -552,7 +561,6 @@ describe('Orphan Account Repair, Unmasked Auth Session & Rules Compatibility (Pr
         onCreateRoom: () => {},
         onOpenJoinRequests: () => {},
         onOpenRoom: () => {},
-        onOpenRoomAsCreator: () => {},
       })
     );
     expect(accountHtml).toContain('بيانات هذا الحساب غير مكتملة');
