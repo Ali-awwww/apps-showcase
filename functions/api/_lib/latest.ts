@@ -247,8 +247,9 @@ interface GitHubReleaseRaw {
 // Parse one GitHub release payload into a LatestReleaseItem, or null
 // when the payload is malformed (no tag / no publish date). Shared by
 // the latest-release fetch below and the releases list (cycle 7, 258):
-// the same asset picking (prefer the arm64-v8a `.apk`, else the first
-// `.apk`; first `.delta`) applies to every release, not just the latest.
+// the same asset picking (arm64-v8a `.apk`, else exactly
+// `app-release.apk`, else the first `.apk`; first `.delta`) applies
+// to every release, not just the latest.
 // Exported for tests (cycle 41): the arm64 rule is unit-proven in
 // tests/arm64-apk-pick.test.ts.
 export function parseReleaseRaw(
@@ -275,19 +276,29 @@ export function parseReleaseRaw(
     return null;
   }
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
-  // Cycle 41: prefer the arm64-v8a APK when a release attaches two
-  // (al-rafeeq v1.0.0 ships arm64-v8a + armeabi-v7a) — GitHub's asset
-  // order is upload order, not a contract, so "first .apk" could pick
-  // armeabi after a re-upload. The fallback is today's behaviour
-  // (first `.apk`); single-APK releases are unaffected, and the
-  // client fallback (src/services/github.ts parseReleasePayload)
-  // applies the same rule, so the two sites can never disagree.
+  // Cycle 41 + this cycle: 3-tier APK preference — (1) an asset whose
+  // name contains `arm64-v8a` and ends `.apk`, (2) an asset whose name
+  // is exactly `app-release.apk` (case-insensitive), (3) the first
+  // `.apk`. GitHub's asset order is upload order, not a contract, so
+  // "first .apk" alone could pick armeabi-v7a: phone-agent v1.0.36
+  // ships no arm64 asset and lists app-release-armeabi-v7a.apk
+  // FIRST, while its release notes say app-release.apk is the right
+  // file for an arm64 phone — tier 2 is what picks it. Single-APK
+  // releases are unaffected, and the client fallback
+  // (src/services/github.ts parseReleasePayload) applies the same
+  // 3-tier rule, so the two sites can never disagree.
   const apk =
     assets.find(
       (a) =>
         typeof a.name === 'string' &&
         a.name.toLowerCase().includes('arm64-v8a') &&
         a.name.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string'
+    ) ??
+    assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase() === 'app-release.apk' &&
         typeof a.browser_download_url === 'string'
     ) ??
     assets.find(
