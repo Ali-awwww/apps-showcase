@@ -110,6 +110,14 @@ export interface LatestReleaseItem {
   // (old KV cache entries predate the field — buildSnapshot normalises
   // them to null below). Enables a «الأكثر تنزيلاً» sort later.
   apkDownloadCount: number | null;
+  // SECFIX-1 FIX-5: real SHA-256 of the picked APK asset (64 lowercase
+  // hex), computed server-side once per (repo, tag) and cached in KV —
+  // never on every request (see attachApkHashes). Null when the release
+  // has no APK, the APK is over the size cap, or hashing failed
+  // (fail-open: a missing hash never breaks /api/latest). Optional, like
+  // apkDownloadCount: old KV cache entries predate the field — the
+  // buildSnapshot normalisation below turns undefined into null.
+  apkSha256?: string | null;
   // Differential-update file (xdelta), when the release attaches one
   // (e.g. <new-tag>-from-<old-tag>.delta — the shape of a delta
   // filename; no remaining app has shipped one yet, so no live
@@ -339,6 +347,9 @@ export function parseReleaseRaw(
     apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
     apkDownloadCount:
       typeof apk?.download_count === 'number' ? apk.download_count : null,
+    // FIX-5: hashing happens later, in attachApkHashes — parsing alone
+    // never downloads the APK.
+    apkSha256: null,
     deltaUrl: delta?.browser_download_url ?? null,
     deltaName: delta?.name ?? null,
     deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
@@ -383,6 +394,7 @@ async function fetchOneRelease(
     apkName: null,
     apkSizeBytes: null,
     apkDownloadCount: null,
+    apkSha256: null,
     deltaUrl: null,
     deltaName: null,
     deltaSizeBytes: null,
@@ -456,6 +468,8 @@ export function buildSnapshot(
       deltaSizeBytes: item.deltaSizeBytes ?? null,
       // Old KV cache entries predate the cycle-8 download count.
       apkDownloadCount: item.apkDownloadCount ?? null,
+      // SECFIX-1 FIX-5: old KV cache entries predate the hash field.
+      apkSha256: item.apkSha256 ?? null,
       webUrl: item.webUrl ?? meta?.webUrl ?? null,
       androidScheme: item.androidScheme ?? meta?.androidScheme ?? null,
       // Old KV cache entries predate the cycle-7 fetchError flag: an
@@ -480,6 +494,127 @@ export function buildSnapshot(
     githubAuthenticated,
     partialFailure,
   };
+}
+
+// SECFIX-1 FIX-5 — real APK SHA-256, computed once per (repo, tag).
+//
+// Measured cost (2026-12-09, this VM, phone-agent v1.0.36 picked asset
+// app-release.apk, 49,232,979 bytes): download ~12.9 s wall, SHA-256
+// digest of the 49 MB buffer 107 ms CPU. A Cloudflare Workers free
+// invocation allows 10 ms CPU — the digest alone exceeds that ~10x —
+// so hashing on EVERY /api/latest refresh is out of the question.
+// Instead the hash is computed lazily, once per release, and stored in
+// KV for 30 days (the spec's publish-time/KV fallback shape, applied
+// lazily inside the Function because no publish-time pipeline exists
+// in this repo — releases are published by each app repo's own CI).
+// The 5-minute latest-cache then serves the stored hash with zero
+// re-downloads. Hashing is strictly SEQUENTIAL (one 49 MB buffer at a
+// time — 8 parallel buffers would blow the Workers 128 MB limit) and
+// bounded by an overall budget; items not reached in budget stay null
+// this round and are hashed on a later refresh. Any failure (download,
+// digest, KV) leaves null — fail-open, never breaks /api/latest.
+// APKs over the cap are never downloaded for hashing.
+export const APK_SHA256_MAX_BYTES = 100 * 1024 * 1024;
+export const APK_SHA256_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
+const APK_SHA256_FETCH_TIMEOUT_MS = 30_000;
+const APK_SHA256_BUDGET_MS = 25_000;
+
+export function apkSha256CacheKey(repo: string, tag: string): string {
+  return `apk-sha256:${repo}:${tag}`;
+}
+
+export async function computeApkSha256(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashApkUrl(
+  apkUrl: string,
+  apkSizeBytes: number | null,
+  fetchImpl: typeof fetch
+): Promise<string | null> {
+  if (
+    apkSizeBytes !== null &&
+    (apkSizeBytes <= 0 || apkSizeBytes > APK_SHA256_MAX_BYTES)
+  ) {
+    return null;
+  }
+  try {
+    const response = await fetchImpl(apkUrl, {
+      signal: AbortSignal.timeout(APK_SHA256_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const contentLength = response.headers.get('content-length');
+    if (
+      contentLength !== null &&
+      Number(contentLength) > APK_SHA256_MAX_BYTES
+    ) {
+      return null;
+    }
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength === 0 || bytes.byteLength > APK_SHA256_MAX_BYTES) {
+      return null;
+    }
+    return await computeApkSha256(bytes);
+  } catch {
+    return null;
+  }
+}
+
+interface AttachApkHashesKv {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, opts?: unknown): Promise<void>;
+}
+
+export async function attachApkHashes(
+  items: LatestReleaseItem[],
+  kv: AttachApkHashesKv,
+  opts: {
+    fetchImpl?: typeof fetch;
+    nowMs?: number;
+    budgetMs?: number;
+  } = {}
+): Promise<LatestReleaseItem[]> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const startedAt = opts.nowMs ?? Date.now();
+  const budgetMs = opts.budgetMs ?? APK_SHA256_BUDGET_MS;
+  const out: LatestReleaseItem[] = [];
+  for (const item of items) {
+    if (!item.hasRelease || !item.apkUrl || !item.tag) {
+      out.push({ ...item, apkSha256: null });
+      continue;
+    }
+    const key = apkSha256CacheKey(item.repo, item.tag);
+    try {
+      const cached = await kv.get(key);
+      if (cached && /^[0-9a-f]{64}$/.test(cached)) {
+        out.push({ ...item, apkSha256: cached });
+        continue;
+      }
+    } catch {
+      // KV read failure: fall through and try hashing (fail-open).
+    }
+    if (Date.now() - startedAt >= budgetMs) {
+      // Budget spent — leave the rest null this round; a later refresh
+      // hashes them (KV persists the ones already done).
+      out.push({ ...item, apkSha256: null });
+      continue;
+    }
+    const hash = await hashApkUrl(item.apkUrl, item.apkSizeBytes, fetchImpl);
+    if (hash) {
+      try {
+        await kv.put(key, hash, {
+          expirationTtl: APK_SHA256_CACHE_TTL_SECONDS,
+        });
+      } catch {
+        // KV write failure: the hash is still served this round.
+      }
+    }
+    out.push({ ...item, apkSha256: hash });
+  }
+  return out;
 }
 
 // Fetch (or read from the 5-minute KV cache) the latest release of each app.
@@ -532,7 +667,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
   const settled = await Promise.allSettled(
     APPS.map((app) => fetchOneRelease(app.repo, token))
   );
-  const items = settled.map((r, idx) =>
+  let items = settled.map((r, idx) =>
     r.status === 'fulfilled'
       ? r.value
       : {
@@ -549,6 +684,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           apkName: null,
           apkSizeBytes: null,
           apkDownloadCount: null,
+          apkSha256: null,
           deltaUrl: null,
           deltaName: null,
           deltaSizeBytes: null,
@@ -561,6 +697,13 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           fetchError: true,
         }
   );
+  // SECFIX-1 FIX-5: enrich with APK hashes on the live path only, and
+  // only when KV exists to cache them — without a cache every refresh
+  // would re-download every APK. The enrichment is sequential and
+  // budget-bounded (see attachApkHashes); it never throws.
+  if (kv && typeof kv.get === 'function') {
+    items = await attachApkHashes(items, kv);
+  }
   // Cycle 7 (backlog 259): only a real fetch failure counts towards
   // partialFailure. An app that legitimately has no release (404) is
   // an absence, not a failure — it must not make the assistant claim
