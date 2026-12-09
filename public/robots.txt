@@ -1,4 +1,3 @@
-# Cycle 9, (ح5) 404 (backlog 276): the site had no robots.txt.
 User-agent: *
 Allow: /
 
