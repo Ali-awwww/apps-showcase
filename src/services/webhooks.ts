@@ -1,0 +1,136 @@
+// SPEC-CHATAPI-1.0.0 §9 F4 / Q5 — client service for webhook
+// registration: /api/webhooks (create/delete) + the Firestore SDK list
+// of the caller's own webhooks. The secret is returned by the server
+// exactly once at creation and is never stored locally.
+import {
+  collection,
+  getDocs,
+  orderBy,
+  query,
+} from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
+import { isPublicHttpsWebhookUrl } from '../../functions/api/_lib/webhook-deliver';
+
+export interface WebhookRecord {
+  id: string;
+  url: string;
+  rooms: string[];
+  name: string;
+  enabled: boolean;
+  status: 'active' | 'paused';
+  consecutiveFailures: number;
+  lastDeliveredAt?: Date | null;
+  createdAt?: Date | null;
+}
+
+export interface RegisterWebhookDeps {
+  fetchImpl?: typeof fetch;
+  getIdToken?: () => Promise<string>;
+  apiBase?: string;
+}
+
+export function validateWebhookRegistration(
+  url: string,
+  rooms: string[]
+): string | null {
+  if (!url.trim()) return 'أدخل رابط الويبهوك.';
+  if (!isPublicHttpsWebhookUrl(url)) {
+    return 'الرابط غير صالح: يجب أن يكون رابط HTTPS عاماً (لا localhost ولا عناوين خاصة).';
+  }
+  if (rooms.length === 0) return 'حدّد غرفة واحدة على الأقل.';
+  return null;
+}
+
+export async function registerWebhook(
+  url: string,
+  rooms: string[],
+  name: string,
+  deps: RegisterWebhookDeps = {}
+): Promise<{ webhookId: string; secret: string }> {
+  const problem = validateWebhookRegistration(url, rooms);
+  if (problem) throw new Error(problem);
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const idToken = deps.getIdToken
+    ? await deps.getIdToken()
+    : await auth.currentUser?.getIdToken();
+  if (!idToken) throw new Error('يلزم تسجيل الدخول أولاً.');
+  const base = deps.apiBase ?? '';
+  const res = await fetchImpl(`${base}/api/webhooks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ url: url.trim(), rooms, name: name.trim() || 'ويبهوك' }),
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new Error(
+      payload?.error ?? `تعذر تسجيل الويبهوك (${res.status}).`
+    );
+  }
+  return { webhookId: String(payload.webhookId), secret: String(payload.secret) };
+}
+
+export async function deleteWebhook(
+  webhookId: string,
+  deps: RegisterWebhookDeps = {}
+): Promise<void> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const idToken = deps.getIdToken
+    ? await deps.getIdToken()
+    : await auth.currentUser?.getIdToken();
+  if (!idToken) throw new Error('يلزم تسجيل الدخول أولاً.');
+  const base = deps.apiBase ?? '';
+  const res = await fetchImpl(`${base}/api/webhooks`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ webhookId }),
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok || !payload?.ok) {
+    throw new Error(payload?.error ?? `تعذر حذف الويبهوك (${res.status}).`);
+  }
+}
+
+export interface ListWebhooksDeps {
+  listWebhooks?: (uid: string) => Promise<WebhookRecord[]>;
+}
+
+export async function listMyWebhooks(
+  uid: string,
+  deps: ListWebhooksDeps = {}
+): Promise<WebhookRecord[]> {
+  if (deps.listWebhooks) return deps.listWebhooks(uid);
+  const snap = await getDocs(
+    query(collection(db, 'users', uid, 'webhooks'), orderBy('createdAt', 'desc'))
+  );
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      url: typeof data.url === 'string' ? data.url : '',
+      rooms: Array.isArray(data.rooms) ? data.rooms : [],
+      name: typeof data.name === 'string' ? data.name : 'ويبهوك',
+      enabled: data.enabled !== false,
+      status: data.status === 'paused' ? 'paused' : 'active',
+      consecutiveFailures:
+        typeof data.consecutiveFailures === 'number' ? data.consecutiveFailures : 0,
+      lastDeliveredAt: data.lastDeliveredAt?.toDate?.() ?? null,
+      createdAt: data.createdAt?.toDate?.() ?? null,
+    };
+  });
+}
