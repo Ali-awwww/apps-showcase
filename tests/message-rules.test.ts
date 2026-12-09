@@ -135,11 +135,15 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     };
   }
 
-  test('firestore.rules line count is pinned (SPEC: 898 base + R3.2 additions)', () => {
+  test('firestore.rules line count is pinned (SPEC: 898 base + R3.2 additions + CHATAPI additions)', () => {
     const lines = fs.readFileSync(rulesPath, 'utf-8').split('\n').length - 1;
     // 898 base + 44 R3.2 lines (isValidMessage fields, create guards,
-    // owner-edit branch, owner/creator delete). Update only with a SPEC change.
-    expect(lines).toBe(942);
+    // owner-edit branch, owner/creator delete) + 116 CHATAPI lines
+    // (isValidMentions, isValidIconClaim, lastReadAt, botTokens /
+    // webhookSecrets / users botTokens+webhooks / iconClaims matches,
+    // member self-update claim condition, mentions in owner-edit).
+    // Update only with a SPEC change.
+    expect(lines).toBe(1058);
   });
 
   test('owner edit allow; non-owner edit deny', () => {

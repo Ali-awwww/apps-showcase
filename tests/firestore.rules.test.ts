@@ -1266,6 +1266,29 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         NOW
       )
     ).toBe(true);
+    // SPEC-CHATAPI-1.0.0 §9 F5: changing to a preset icon needs a claim
+    // for the new icon in this member's name (the client creates it
+    // first via changeOwnRoomIcon); without it the same update is denied.
+    expect(
+      evaluator.canUpdate(
+        db,
+        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        {
+          ...claimedDoc,
+          avatarType: 'icon',
+          avatarIcon: 'rocket',
+          updatedAt: TS_NOW,
+        },
+        { uid: VISITOR_UID },
+        [],
+        NOW
+      )
+    ).toBe(false);
+    db.set(`rooms/${ROOM_ID}/iconClaims/rocket`, {
+      memberId: 'mem_pre_unclaimed',
+      userId: VISITOR_UID,
+      createdAt: TS_NOW,
+    });
     expect(
       evaluator.canUpdate(
         db,

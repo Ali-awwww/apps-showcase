@@ -458,6 +458,122 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(roomSource).toContain('claimPreAllowedMember(');
   });
 
+  test('Prompt 16: submitJoinRequest resolves a taken profile icon to a free icon in the request (REV-B3)', async () => {
+    let capturedPayload: Record<string, unknown> | null = null;
+    const joinRes = await submitJoinRequest(
+      'room_99',
+      'LIVE99',
+      'جديد',
+      'عضو',
+      'غرفة الاختبار',
+      { avatarType: 'icon', avatarIcon: 'shield' },
+      {
+        getUid: () => 'uid_new',
+        fetchMembers: async () => [
+          {
+            id: 'mem1',
+            name: 'علي',
+            rank: 'قائد',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: false,
+            isCreator: true,
+            userId: 'uid1',
+            avatarType: 'icon',
+            avatarIcon: 'shield',
+            createdAt: null,
+            updatedAt: null,
+          },
+          {
+            id: 'mem2',
+            name: 'خالد',
+            rank: 'عضو',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: false,
+            isCreator: false,
+            userId: 'uid2',
+            avatarType: 'icon',
+            avatarIcon: 'crown',
+            createdAt: null,
+            updatedAt: null,
+          },
+        ],
+        createJoinRequestDoc: async (_roomId, payload) => {
+          capturedPayload = payload;
+          return 'req_new';
+        },
+        syncUserRoom: async () => {},
+      }
+    );
+    expect(joinRes.kind).toBe('pending');
+    // The profile icon (shield) is taken — the request carries the
+    // first free icon instead, never the duplicate.
+    expect(capturedPayload).not.toBeNull();
+    expect(
+      (capturedPayload as unknown as Record<string, unknown>).avatarIcon
+    ).toBe('sparkles');
+  });
+
+  test('Prompt 16: pre-approved join keeps the member icon when the profile icon is taken (REV-B3)', async () => {
+    let avatarUpdateCalled = false;
+    const joinRes = await submitJoinRequest(
+      'room_99',
+      'LIVE99',
+      ' خالد ',
+      'عضو',
+      'غرفة الاختبار',
+      { avatarType: 'icon', avatarIcon: 'shield' },
+      {
+        getUid: () => 'uid_khalid',
+        fetchMembers: async () => [
+          {
+            id: 'mem_pre_1',
+            name: 'خالد',
+            rank: 'مشرف',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: true,
+            isCreator: false,
+            avatarType: 'icon',
+            avatarIcon: 'rocket',
+            createdAt: null,
+            updatedAt: null,
+          },
+          {
+            id: 'mem_other',
+            name: 'علي',
+            rank: 'قائد',
+            status: 'approved',
+            roomCode: 'LIVE99',
+            preAllowed: false,
+            isCreator: true,
+            userId: 'uid1',
+            avatarType: 'icon',
+            avatarIcon: 'shield',
+            createdAt: null,
+            updatedAt: null,
+          },
+        ],
+        claimPreAllowed: async () => {},
+        updateMemberAvatar: async () => {
+          avatarUpdateCalled = true;
+        },
+        createJoinRequestDoc: async () => {
+          throw new Error('must not create a join request');
+        },
+        syncUserRoom: async () => {},
+      }
+    );
+    expect(joinRes.kind).toBe('pre_approved');
+    // The profile icon is taken: the member keeps their own icon —
+    // no avatar overwrite at all (spec §9 F5).
+    expect(avatarUpdateCalled).toBe(false);
+    if (joinRes.kind === 'pre_approved') {
+      expect(joinRes.member.avatarIcon).toBe('rocket');
+    }
+  });
+
   test('Prompt 16: approveJoinRequest reuses matching pre-allowed or existing member record instead of creating duplicates', async () => {
     let seq = 0;
     const opsA: RoomSettingsBatchOp[] = [];

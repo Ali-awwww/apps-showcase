@@ -825,7 +825,9 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
         roomId: ROOM_ID,
         code: ROOM_CODE,
         messageId: 'msg_2',
-        input: { text: 'مرحبا بكم جميعا' },
+        // SPEC-CHATAPI-1.0.0 §9 F3: the edit always carries the
+        // recomputed mentions (empty here — the new text mentions nobody).
+        input: { text: 'مرحبا بكم جميعا', mentions: [] },
       },
     ]);
     await pushMessages(
