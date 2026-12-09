@@ -17,6 +17,7 @@ import {
   loginWithUsername,
   PASSWORD_CONSTRAINTS,
   registerAccount,
+  SESSION_EXPELLED_MESSAGE,
   USERNAME_CONSTRAINTS,
   validateUsernameInput,
   type AuthSessionState,
@@ -59,7 +60,15 @@ export function AuthGatePanel({
   };
 
   const activeOrphanSession = isOrphanSession(authSession);
-  const showIncompleteAccountAlert = incompleteAccount || activeOrphanSession;
+  // SPEC-SCR §3.5: while a registration is in flight the account is being
+  // created, not incomplete — the orphan alert never shows in that window.
+  const showCreatingAccountNotice =
+    authSession?.isCreatingAccount === true;
+  const showIncompleteAccountAlert =
+    (incompleteAccount || activeOrphanSession) && !showCreatingAccountNotice;
+  // SPEC-SCR §1: this session was signed out because the same account
+  // signed in on another device/browser.
+  const showExpelledNotice = authSession?.isSessionExpelled === true;
   const incompleteAccountMessage =
     (incompleteAccount && errorMsg) ||
     authSession?.profileError ||
@@ -223,6 +232,41 @@ export function AuthGatePanel({
           {subtitle}
         </p>
       </div>
+
+      {showCreatingAccountNotice && (
+        <div
+          role="status"
+          data-creating-account="true"
+          className="rounded-xl p-3.5 bg-sky-950/50 border border-sky-400/45 text-sky-100 text-sm flex items-start gap-2.5"
+        >
+          <ShieldCheck
+            className="w-4 h-4 text-sky-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <div className="space-y-1">
+            <p className="font-display font-bold">جاري إنشاء الحساب...</p>
+            <p className="text-xs text-sky-200/90 leading-relaxed">
+              يتم الآن إنشاء ملف حسابك، يرجى الانتظار قليلاً.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showExpelledNotice && (
+        <div
+          role="alert"
+          data-session-expelled="true"
+          className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm flex items-start gap-2.5"
+        >
+          <AlertTriangle
+            className="w-4 h-4 text-rose-300 shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <p>
+            {authSession?.profileError || SESSION_EXPELLED_MESSAGE}
+          </p>
+        </div>
+      )}
 
       {showIncompleteAccountAlert && (
         <div
