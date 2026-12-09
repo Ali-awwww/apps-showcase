@@ -46,9 +46,14 @@ export const APPS: Array<{
   // retirement). Latest release v1.4.17 (2026-12-04). The manifest
   // declares the sadiqalmuslim deep-link scheme.
   { repo: 'sadiq-al-muslim', name: 'صديق المسلم', category: 'أدوات', androidScheme: 'sadiqalmuslim' },
+  // Restored 2026-12-09 by Ali's order (reverses the cycle-15
+  // retirement). Latest release v1.5.23 (2026-12-09). Web version
+  // verified 200, 2026-12-09; the manifest declares the
+  // sibaqalmaalumat deep-link scheme.
+  { repo: 'sibaq-al-maalumat', name: 'سباق المعلومات', category: 'ألعاب', webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/', androidScheme: 'sibaqalmaalumat' },
 ];
 
-// The seven repos, as a set — the single source of truth for which repos
+// The eight repos, as a set — the single source of truth for which repos
 // the assistant may talk about (cycle 7, backlog 262). The Functions
 // endpoint (functions/api/chat.ts) and the local dev server (server.ts)
 // both import this instead of carrying their own copies (server.ts used
@@ -65,7 +70,7 @@ export const ALLOWED_REPOS: ReadonlySet<string> = new Set(
 // 'VIBE-CODING', 'Phone-Agent'). The fold is re-implemented here
 // because the Functions bundle cannot import src/ — keep the two in
 // sync. This does NOT widen ALLOWED_REPOS: it still holds exactly
-// the seven raw repo names, and the caller still rejects with 400
+// the eight raw repo names, and the caller still rejects with 400
 // when this returns null — retired/unknown repos never resolve.
 // Shared by /api/releases and /api/readmes (both already import
 // this module) so the two endpoints cannot drift apart again.
