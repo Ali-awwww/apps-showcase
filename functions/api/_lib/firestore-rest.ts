@@ -1,0 +1,219 @@
+// SPEC-NOTIF-1.0.0 §3.2 + SPEC-CHATAPI-1.0.0 §3.2 — Firestore REST access
+// with a service-account OAuth2 token (no Admin SDK, no Cloud Functions).
+// Pure value conversion + thin REST wrappers; every call takes its deps
+// explicitly so tests inject a fake fetch and a fake token.
+const FIRESTORE_BASE = 'https://firestore.googleapis.com/v1';
+
+export interface FirestoreRestDeps {
+  fetchImpl?: typeof fetch;
+  accessToken: string;
+  projectId: string;
+}
+
+export interface FirestoreDoc {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+function docUrl(deps: FirestoreRestDeps, path: string): string {
+  const clean = path.replace(/^\/+/, '');
+  return `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/(default)/documents/${clean}`;
+}
+
+function authHeaders(deps: FirestoreRestDeps): Record<string, string> {
+  return { Authorization: `Bearer ${deps.accessToken}` };
+}
+
+export function firestoreFieldsToPlain(
+  fields: Record<string, any> | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  for (const [key, value] of Object.entries(fields)) {
+    out[key] = firestoreValueToPlain(value);
+  }
+  return out;
+}
+
+export function firestoreValueToPlain(value: any): unknown {
+  if (!value || typeof value !== 'object') return null;
+  if ('stringValue' in value) return value.stringValue;
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return Number(value.doubleValue);
+  if ('booleanValue' in value) return Boolean(value.booleanValue);
+  if ('nullValue' in value) return null;
+  if ('timestampValue' in value) return new Date(value.timestampValue);
+  if ('arrayValue' in value) {
+    const values = value.arrayValue.values ?? [];
+    return values.map((v: any) => firestoreValueToPlain(v));
+  }
+  if ('mapValue' in value) {
+    return firestoreFieldsToPlain(value.mapValue.fields);
+  }
+  if ('referenceValue' in value) return value.referenceValue;
+  return null;
+}
+
+export function plainToFirestoreValue(value: unknown): any {
+  if (value === null || value === undefined) return { nullValue: null };
+  if (typeof value === 'string') return { stringValue: value };
+  if (typeof value === 'boolean') return { booleanValue: value };
+  if (typeof value === 'number') {
+    return Number.isInteger(value)
+      ? { integerValue: String(value) }
+      : { doubleValue: value };
+  }
+  if (value instanceof Date) {
+    return { timestampValue: value.toISOString() };
+  }
+  if (Array.isArray(value)) {
+    return { arrayValue: { values: value.map(plainToFirestoreValue) } };
+  }
+  if (typeof value === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      fields[k] = plainToFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(value) };
+}
+
+export function plainToFirestoreFields(
+  data: Record<string, unknown>
+): Record<string, any> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data)) {
+    fields[k] = plainToFirestoreValue(v);
+  }
+  return fields;
+}
+
+function docIdFromName(name: string): string {
+  const parts = name.split('/');
+  return parts[parts.length - 1] ?? name;
+}
+
+async function restJson(
+  deps: FirestoreRestDeps,
+  url: string,
+  init: RequestInit
+): Promise<{ status: number; body: any }> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const res = await fetchImpl(url, {
+    ...init,
+    headers: { ...(init.headers ?? {}), ...authHeaders(deps) },
+  });
+  let body: any = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  return { status: res.status, body };
+}
+
+// GET one document; null when it does not exist (404).
+export async function firestoreRestGetDoc(
+  deps: FirestoreRestDeps,
+  path: string
+): Promise<FirestoreDoc | null> {
+  const { status, body } = await restJson(deps, docUrl(deps, path), {
+    method: 'GET',
+  });
+  if (status === 404) return null;
+  if (status !== 200 || !body?.name) return null;
+  return {
+    id: docIdFromName(body.name),
+    data: firestoreFieldsToPlain(body.fields),
+  };
+}
+
+// Structured query under one parent path (collectionId + filters).
+// Returns docs in the order the query asks for.
+export async function firestoreRestRunQuery(
+  deps: FirestoreRestDeps,
+  parentPath: string,
+  structuredQuery: Record<string, unknown>
+): Promise<FirestoreDoc[]> {
+  const url = `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/(default)/documents:runQuery`;
+  const { status, body } = await restJson(deps, url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      parent: `projects/${deps.projectId}/databases/(default)/documents/${parentPath.replace(/^\/+/, '')}`,
+      structuredQuery,
+    }),
+  });
+  if (status !== 200 || !Array.isArray(body)) return [];
+  const docs: FirestoreDoc[] = [];
+  for (const row of body) {
+    const doc = row?.document;
+    if (!doc?.name) continue;
+    docs.push({
+      id: docIdFromName(doc.name),
+      data: firestoreFieldsToPlain(doc.fields),
+    });
+  }
+  return docs;
+}
+
+// List the direct children of a collection (no filter). Used for small
+// owner subcollections (botTokens, webhooks) and room members.
+export async function firestoreRestList(
+  deps: FirestoreRestDeps,
+  collectionPath: string,
+  pageSize = 100
+): Promise<FirestoreDoc[]> {
+  const url = `${docUrl(deps, collectionPath)}?pageSize=${pageSize}`;
+  const { status, body } = await restJson(deps, url, { method: 'GET' });
+  if (status !== 200 || !Array.isArray(body?.documents)) return [];
+  return body.documents.map((doc: any) => ({
+    id: docIdFromName(doc.name),
+    data: firestoreFieldsToPlain(doc.fields),
+  }));
+}
+
+// PATCH (merge) a document; updateMask lists the fields to write.
+export async function firestoreRestPatch(
+  deps: FirestoreRestDeps,
+  path: string,
+  data: Record<string, unknown>
+): Promise<boolean> {
+  const mask = Object.keys(data)
+    .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+    .join('&');
+  const url = mask ? `${docUrl(deps, path)}?${mask}` : docUrl(deps, path);
+  const { status } = await restJson(deps, url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: plainToFirestoreFields(data) }),
+  });
+  return status === 200;
+}
+
+// Create a document with a fixed id inside a collection.
+export async function firestoreRestCreate(
+  deps: FirestoreRestDeps,
+  collectionPath: string,
+  documentId: string,
+  data: Record<string, unknown>
+): Promise<boolean> {
+  const url = `${docUrl(deps, collectionPath)}?documentId=${encodeURIComponent(documentId)}`;
+  const { status } = await restJson(deps, url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: plainToFirestoreFields(data) }),
+  });
+  return status === 200;
+}
+
+export async function firestoreRestDelete(
+  deps: FirestoreRestDeps,
+  path: string
+): Promise<boolean> {
+  const { status } = await restJson(deps, docUrl(deps, path), {
+    method: 'DELETE',
+  });
+  return status === 200;
+}

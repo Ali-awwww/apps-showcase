@@ -1,0 +1,269 @@
+// SPEC-NOTIF-1.0.0 §7 (_lib/notify-guard.ts) + SPEC-CHATAPI-1.0.0 §3.2/§8:
+// caller verification for the server functions — Firebase ID token
+// (JWKS) or the static bot token (SHA-256 lookup), the coarse KV rate
+// limit (§3.3: no per-request KV write), and the platformConfig/chatapi
+// kill-switches (start false, fail closed).
+import {
+  firestoreRestGetDoc,
+  type FirestoreRestDeps,
+} from './firestore-rest.ts';
+import { getServiceAccountAccessToken, parseServiceAccount } from './service-account.ts';
+
+export interface CallerIdentity {
+  uid: string;
+  kind: 'bot-token' | 'id-token';
+  // Bot-token scope only: the rooms this token may read. ID-token
+  // callers have no token scope (membership is checked live).
+  tokenRooms?: string[];
+  tokenId?: string;
+  tokenHash?: string;
+  tokenLastUsedAt?: Date | null;
+}
+
+export interface GuardDeps {
+  fetchImpl?: typeof fetch;
+  nowMs?: number;
+  projectId?: string;
+  // Test seam: map a raw ID token to a uid without JWKS.
+  verifyIdToken?: (idToken: string) => Promise<string | null>;
+  // Test seam: pre-resolved access token (skips the service-account exchange).
+  accessToken?: string;
+  kv?: any;
+}
+
+function base64UrlDecode(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function verifyJwtRs256(
+  token: string,
+  jwks: any,
+  audience: string,
+  nowMs: number
+): Promise<string | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlDecode(headerB64)));
+    payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(payloadB64)));
+  } catch {
+    return null;
+  }
+  const keyData = (jwks?.keys ?? []).find((k: any) => k.kid === header.kid);
+  if (!keyData || keyData.kty !== 'RSA') return null;
+  try {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      keyData,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const ok = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      base64UrlDecode(signatureB64).buffer as ArrayBuffer,
+      new TextEncoder().encode(`${headerB64}.${payloadB64}`)
+    );
+    if (!ok) return null;
+  } catch {
+    return null;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+  if (payload.aud !== audience) return null;
+  if (
+    typeof payload.iss === 'string' &&
+    !payload.iss.endsWith('securetoken.google.com')
+  ) {
+    return null;
+  }
+  return typeof payload.sub === 'string' && payload.sub ? payload.sub : null;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  deps: GuardDeps = {}
+): Promise<string | null> {
+  if (deps.verifyIdToken) return deps.verifyIdToken(idToken);
+  const projectId =
+    deps.projectId ?? parseServiceAccount({ FCM_SERVICE_ACCOUNT_JSON: '' })?.projectId;
+  // The Firebase project id is public in the client config; fall back to
+  // the well-known project id from the repo when no env is present.
+  const audience = projectId ?? 'gen-lang-client-0307978632';
+  try {
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const res = await fetchImpl(
+      'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
+    );
+    if (!res.ok) return null;
+    const jwks = await res.json();
+    return verifyJwtRs256(idToken, jwks, audience, deps.nowMs ?? Date.now());
+  } catch {
+    return null;
+  }
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(text)
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export interface BotTokenRecord {
+  uid: string;
+  tokenId: string;
+  rooms: string[];
+  revoked: boolean;
+  lastUsedAt?: Date | null;
+}
+
+export function restDepsFor(
+  env: any,
+  deps: GuardDeps
+): FirestoreRestDeps | null {
+  const sa = parseServiceAccount(env);
+  if (!sa && !deps.accessToken) return null;
+  return {
+    fetchImpl: deps.fetchImpl,
+    accessToken: deps.accessToken ?? '',
+    projectId: sa?.projectId ?? deps.projectId ?? 'gen-lang-client-0307978632',
+  };
+}
+
+// Resolve a service-account access token for the REST calls (or use the
+// injected test token). Null when no service account is configured.
+export async function resolveRestDeps(
+  env: any,
+  deps: GuardDeps
+): Promise<FirestoreRestDeps | null> {
+  if (deps.accessToken) {
+    return {
+      fetchImpl: deps.fetchImpl,
+      accessToken: deps.accessToken,
+      projectId:
+        parseServiceAccount(env)?.projectId ??
+        deps.projectId ??
+        'gen-lang-client-0307978632',
+    };
+  }
+  const token = await getServiceAccountAccessToken(env, {
+    fetchImpl: deps.fetchImpl,
+    nowMs: deps.nowMs,
+  });
+  if (!token) return null;
+  return {
+    fetchImpl: deps.fetchImpl,
+    accessToken: token,
+    projectId:
+      parseServiceAccount(env)?.projectId ??
+      deps.projectId ??
+      'gen-lang-client-0307978632',
+  };
+}
+
+export async function verifyBotToken(
+  token: string,
+  rest: FirestoreRestDeps
+): Promise<BotTokenRecord | null> {
+  const hash = await sha256Hex(token);
+  const doc = await firestoreRestGetDoc(rest, `botTokens/${hash}`);
+  if (!doc) return null;
+  const data = doc.data;
+  if (data.revoked === true) return null;
+  if (typeof data.uid !== 'string' || !data.uid) return null;
+  const rooms = Array.isArray(data.rooms)
+    ? (data.rooms as unknown[]).filter((r): r is string => typeof r === 'string')
+    : [];
+  return {
+    uid: data.uid,
+    tokenId: typeof data.tokenId === 'string' ? data.tokenId : doc.id,
+    rooms,
+    revoked: false,
+    lastUsedAt: data.lastUsedAt instanceof Date ? data.lastUsedAt : null,
+  };
+}
+
+// Authorization: Bearer <bot-token (chat_...) | Firebase ID token>.
+// Bot tokens are identified by the `chat_` prefix (SPEC §9 F1).
+export async function verifyCaller(
+  authHeader: string | null | undefined,
+  env: any,
+  deps: GuardDeps = {}
+): Promise<CallerIdentity | null> {
+  const header = (authHeader ?? '').trim();
+  if (!header.toLowerCase().startsWith('bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  if (token.startsWith('chat_')) {
+    const rest = await resolveRestDeps(env, deps);
+    if (!rest) return null;
+    const record = await verifyBotToken(token, rest);
+    if (!record) return null;
+    return {
+      uid: record.uid,
+      kind: 'bot-token',
+      tokenRooms: record.rooms,
+      tokenId: record.tokenId,
+      tokenHash: await sha256Hex(token),
+      tokenLastUsedAt: record.lastUsedAt ?? null,
+    };
+  }
+  const uid = await verifyFirebaseIdToken(token, deps);
+  if (!uid) return null;
+  return { uid, kind: 'id-token' };
+}
+
+// SPEC §3.3 — coarse rate limit on purpose (KV writes are 1,000/day):
+// a request sooner than 2s after the last allowed one is rejected (429)
+// with no KV write; the timestamp is re-written at most once per 5 min.
+export async function checkCoarseRateLimit(
+  kv: any,
+  key: string,
+  nowMs: number
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  try {
+    if (!kv || typeof kv.get !== 'function') {
+      return { allowed: false, retryAfterSeconds: 0 };
+    }
+    const stored = await kv.get(key);
+    const last = stored ? Number(stored) : 0;
+    if (last && nowMs - last < 2000) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((2000 - (nowMs - last)) / 1000)),
+      };
+    }
+    if (!last || nowMs - last >= 5 * 60 * 1000) {
+      if (typeof kv.put === 'function') {
+        await kv.put(key, String(nowMs));
+      }
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  } catch {
+    return { allowed: false, retryAfterSeconds: 0 };
+  }
+}
+
+// Kill-switches live in platformConfig/chatapi (SPEC §8). Missing doc or
+// missing flag = OFF (fail closed). `flag` is 'readApiEnabled' or
+// 'webhooksEnabled'.
+export async function isChatApiFlagEnabled(
+  rest: FirestoreRestDeps,
+  flag: 'readApiEnabled' | 'webhooksEnabled'
+): Promise<boolean> {
+  const doc = await firestoreRestGetDoc(rest, 'platformConfig/chatapi');
+  if (!doc) return false;
+  return doc.data[flag] === true;
+}
