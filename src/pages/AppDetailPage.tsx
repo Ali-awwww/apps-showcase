@@ -17,7 +17,7 @@ import { QrCodeBox } from '../components/QrCodeBox';
 import { ReleaseNotes, extractStandingInfo, firstVisibleBullet } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText, copyText } from '../lib/share';
-import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel } from '../data/apps';
+import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel, isRetiredSlug } from '../data/apps';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { sortScreenshots } from '../lib/screenshots';
 import { formatFileSize, isLargeApkDownload } from '../services/github';
@@ -104,6 +104,10 @@ export function AppDetailPage({
   const app = APPS_CATALOG.find((item) => item.repo === repo);
 
   if (!app) {
+    // SECFIX-1 FIX-6: a retired app gets its own notice — not the
+    // generic card alone. The heading stays «التطبيق غير موجود» (the
+    // hide-retired-apps pin) with one added line naming the state.
+    const retired = isRetiredSlug(repo);
     return (
       <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="rounded-2xl border border-sky-400/25 bg-[#071127] p-8 sm:p-10 text-center space-y-5">
@@ -113,6 +117,11 @@ export function AppDetailPage({
           <p className="text-sm sm:text-base text-slate-300">
             تعذر العثور على التطبيق المطلوب في قائمة المنصة.
           </p>
+          {retired && (
+            <p className="text-sm sm:text-base text-slate-300">
+              هذا التطبيق لم يعد ضمن المنصة.
+            </p>
+          )}
           <button
             type="button"
             onClick={onBackHome}
@@ -670,6 +679,25 @@ export function AppDetailPage({
                     </a>
                   )}
                 </div>
+                {/* SECFIX-1 FIX-5: the real APK SHA-256 from /api/latest,
+                    shown for EVERY app with a hash — not only phone-agent.
+                    No live fingerprint UI existed before this (the
+                    «البصمة:» release-body blocks were placeholders that
+                    the notes filter drops — addendum R3); this line sits
+                    with the download button, in the page's existing text
+                    styles. Hidden when the hash is absent — never a
+                    placeholder. */}
+                {hasApk && release?.apkSha256 && (
+                  <p
+                    className="text-xs sm:text-sm text-slate-400 break-all"
+                    dir="ltr"
+                  >
+                    <span className="text-slate-300">
+                      بصمة SHA-256 لملف APK:{' '}
+                    </span>
+                    {release.apkSha256}
+                  </p>
+                )}
                 {/* Cycle 30, item 280: large-file Wi-Fi warning — shown
                     ONLY when the APK is strictly above 50 MiB
                     (isLargeApkDownload). It carries the real size label

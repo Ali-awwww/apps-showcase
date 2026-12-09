@@ -62,6 +62,11 @@ import {
   saveResumeState,
 } from '../services/resume';
 import {
+  ROOM_ATTEMPT_LOCKOUT_MESSAGE,
+  checkRoomAttempt,
+  recordRoomAttempt,
+} from '../services/room-attempt';
+import {
   isAuthenticatedSession,
   isSuspendedSession,
   upsertUserRoomEntry,
@@ -1199,6 +1204,16 @@ export function RoomPage({
     setVerifyError(null);
 
     try {
+      // SECFIX-1 FIX-1: the attempt limit is checked BEFORE the code is
+      // verified, so a correct code during lockout is still refused.
+      // The check fails open only when the endpoint itself is
+      // unreachable (static copy); an explicit lockout/503 always blocks.
+      const attempt = await checkRoomAttempt(roomId);
+      if (!attempt.allowed) {
+        setVerifyError(ROOM_ATTEMPT_LOCKOUT_MESSAGE);
+        return;
+      }
+
       const roomMembers = await verifyRoomCodeAndFetchMembers(
         roomId,
         candidate
@@ -1206,6 +1221,8 @@ export function RoomPage({
 
       setVerifiedCode(candidate);
       setCodeInput('');
+      // A verified code clears the failure counter for this room+IP.
+      void recordRoomAttempt(roomId, 'success');
 
       // SPEC-SCR §2.2: the creator enters directly after the code too —
       // the synced entry or his own creator doc is enough; never the
@@ -1393,11 +1410,15 @@ export function RoomPage({
         msg === 'الرمز غير صحيح' ||
         msg.includes('الرمز غير صحيح') ||
         msg.includes('Missing or insufficient permissions') ||
-        msg.includes('permission-denied')
+        msg.includes('permission-denied') ||
+        // SECFIX-1 FIX-3: a missing room surfaces the SAME message as a
+        // wrong code — the gate never tells a prober whether the room
+        // exists (the distinction lives in service logs only). A failed
+        // gate attempt counts toward the attempt limit (FIX-1).
+        msg === 'الغرفة غير موجودة.'
       ) {
         setVerifyError('الرمز غير صحيح');
-      } else if (msg === 'الغرفة غير موجودة.') {
-        setVerifyError('الغرفة غير موجودة.');
+        void recordRoomAttempt(roomId, 'failure');
       } else {
         setVerifyError('تعذر التحقق من رمز الدخول حالياً. يرجى المحاولة مرة أخرى.');
       }
