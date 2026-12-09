@@ -28,7 +28,6 @@ interface AccountPageProps {
   onCreateRoom: () => void;
   onOpenJoinRequests: () => void;
   onOpenRoom: (roomId: string) => void;
-  onOpenRoomAsCreator: (roomId: string) => void;
   onOpenDeveloper?: () => void;
 }
 
@@ -54,7 +53,6 @@ export function AccountPage({
   onCreateRoom,
   onOpenJoinRequests,
   onOpenRoom,
-  onOpenRoomAsCreator,
   onOpenDeveloper,
 }: AccountPageProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -234,11 +232,7 @@ export function AccountPage({
                   <li key={item.roomId}>
                     <button
                       type="button"
-                      onClick={() =>
-                        item.role === 'creator'
-                          ? onOpenRoomAsCreator(item.roomId)
-                          : onOpenRoom(item.roomId)
-                      }
+                      onClick={() => onOpenRoom(item.roomId)}
                       className="w-full h-full rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex flex-col justify-between gap-3 transition-colors group"
                     >
                       <div className="space-y-1.5">
