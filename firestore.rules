@@ -211,7 +211,7 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['senderName', 'senderRank', 'memberId', 'ts', 'roomCode'])
-        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'replyToMessageId', 'edited', 'ts', 'roomCode'])
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40
         && isValidId(data.memberId)
@@ -226,6 +226,9 @@ service cloud.firestore {
         && (!('mediaThumbUrl' in data) || ('mediaType' in data && data.mediaType == 'video' && data.mediaThumbUrl is string && data.mediaThumbUrl.size() >= 10 && data.mediaThumbUrl.size() <= 1000 && data.mediaThumbUrl.matches('^https://.+$')))
         && (('text' in data && data.text.size() >= 1) || ('mediaType' in data && 'mediaUrl' in data))
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
+        // SPEC-ROOMUX R3.2: edit marker (bool) and reply target (valid id).
+        && (!('edited' in data) || data.edited is bool)
+        && (!('replyToMessageId' in data) || isValidId(data.replyToMessageId))
         && data.ts is timestamp;
     }
 
@@ -724,7 +727,7 @@ service cloud.firestore {
         allow delete: if isValidId(roomId) && isValidId(historyId) && isDeveloper();
       }
 
-      // Messages subcollection: readable with roomCode (or by developer/creator), writable only by active approved members, deletable only by developer.
+      // Messages subcollection: readable with roomCode (or by developer/creator), writable only by active approved members, deletable by developer, room creator, or the message owner (SPEC-ROOMUX R3.2).
       match /messages/{messageId} {
         allow get: if isValidId(roomId) && isValidId(messageId) && (isDeveloper() || isRoomCreator(roomId));
         allow list: if isDeveloper()
@@ -749,25 +752,66 @@ service cloud.firestore {
           && (!('userId' in get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data)
               || get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.userId == request.auth.uid)
           && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.name == incoming().senderName
-          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.rank == incoming().senderRank;
+          && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(incoming().memberId)).data.rank == incoming().senderRank
+          // SPEC-ROOMUX R3.2: a new message is never born edited, and a
+          // reply target must exist in THIS room's messages subcollection.
+          && (!('edited' in incoming()) || incoming().edited == false)
+          && (!('replyToMessageId' in incoming()) || exists(/databases/$(database)/documents/rooms/$(roomId)/messages/$(incoming().replyToMessageId)));
         allow update: if isSignedIn()
           && isNotSuspended()
           && isValidId(roomId)
           && isValidId(messageId)
-          && (isDeveloper() || isRoomCreator(roomId))
           && isValidMessage(incoming())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
-          && incoming().senderName == existing().senderName
-          && incoming().senderRank == existing().senderRank
-          && incoming().memberId == existing().memberId
-          && (!('text' in existing()) ? !('text' in incoming()) : incoming().text == existing().text)
-          && (!('mediaType' in existing()) ? !('mediaType' in incoming()) : incoming().mediaType == existing().mediaType)
-          && (!('mediaUrl' in existing()) ? !('mediaUrl' in incoming()) : incoming().mediaUrl == existing().mediaUrl)
-          && (!('mediaThumbUrl' in existing()) ? !('mediaThumbUrl' in incoming()) : incoming().mediaThumbUrl == existing().mediaThumbUrl)
-          && incoming().ts == existing().ts
-          && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code;
-        allow delete: if isValidId(roomId) && isValidId(messageId) && isDeveloper();
+          && (
+            // Branch 1 — SPEC-ROOMUX R3.2: the message owner edits text only.
+            (
+              'senderUid' in existing()
+              && existing().senderUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited'])
+              && incoming().edited == true
+              && incoming().senderName == existing().senderName
+              && incoming().senderRank == existing().senderRank
+              && incoming().memberId == existing().memberId
+              && incoming().senderUid == existing().senderUid
+              && (!('senderAvatarType' in existing()) ? !('senderAvatarType' in incoming()) : incoming().senderAvatarType == existing().senderAvatarType)
+              && (!('senderAvatarIcon' in existing()) ? !('senderAvatarIcon' in incoming()) : incoming().senderAvatarIcon == existing().senderAvatarIcon)
+              && (!('senderAvatarUrl' in existing()) ? !('senderAvatarUrl' in incoming()) : incoming().senderAvatarUrl == existing().senderAvatarUrl)
+              && (!('mediaType' in existing()) ? !('mediaType' in incoming()) : incoming().mediaType == existing().mediaType)
+              && (!('mediaUrl' in existing()) ? !('mediaUrl' in incoming()) : incoming().mediaUrl == existing().mediaUrl)
+              && (!('mediaThumbUrl' in existing()) ? !('mediaThumbUrl' in incoming()) : incoming().mediaThumbUrl == existing().mediaThumbUrl)
+              && incoming().ts == existing().ts
+              && incoming().roomCode == existing().roomCode
+              && (!('replyToMessageId' in existing()) ? !('replyToMessageId' in incoming()) : incoming().replyToMessageId == existing().replyToMessageId)
+            )
+            // Branch 2 — creator/developer roomCode migration (unchanged).
+            || (
+              (isDeveloper() || isRoomCreator(roomId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['roomCode'])
+              && incoming().senderName == existing().senderName
+              && incoming().senderRank == existing().senderRank
+              && incoming().memberId == existing().memberId
+              && (!('text' in existing()) ? !('text' in incoming()) : incoming().text == existing().text)
+              && (!('mediaType' in existing()) ? !('mediaType' in incoming()) : incoming().mediaType == existing().mediaType)
+              && (!('mediaUrl' in existing()) ? !('mediaUrl' in incoming()) : incoming().mediaUrl == existing().mediaUrl)
+              && (!('mediaThumbUrl' in existing()) ? !('mediaThumbUrl' in incoming()) : incoming().mediaThumbUrl == existing().mediaThumbUrl)
+              && incoming().ts == existing().ts
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+            )
+          );
+        allow delete: if isValidId(roomId)
+          && isValidId(messageId)
+          && (
+            isDeveloper()
+            || isRoomCreator(roomId)
+            || (
+              isSignedIn()
+              && isNotSuspended()
+              && resource != null
+              && 'senderUid' in resource.data
+              && resource.data.senderUid == request.auth.uid
+            )
+          );
       }
 
       // Room presence heartbeats: readable with matching roomCode (or creator/developer), writable only by the approved member.
