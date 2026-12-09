@@ -1,5 +1,6 @@
-import { Users, X } from 'lucide-react';
+import { UserCheck, UserMinus, Users, X } from 'lucide-react';
 import type { RoomMemberPanelEntry } from '../lib/presence';
+import type { RoomMemberRecord } from '../services/rooms';
 import { MemberAvatar } from './MemberAvatar';
 
 interface RoomMembersPanelProps {
@@ -9,10 +10,42 @@ interface RoomMembersPanelProps {
   // row, never a separate list.
   entries: RoomMemberPanelEntry[];
   onClose: () => void;
+  // SPEC-ROOMUX R1.2: full-list mode — the same creator controls the old
+  // bottom section had (rank <select>, «إخراج», «طلبات الدخول»). `members`
+  // carries the member docs so the callbacks receive the record; the
+  // rendered rows still come from `entries` (one row per distinct person).
+  members?: RoomMemberRecord[];
+  isCreator?: boolean;
+  activeRanks?: string[];
+  pendingRequestsCount?: number;
+  memberBusyId?: string | null;
+  memberActionError?: string | null;
+  onOpenJoinRequests?: () => void;
+  onChangeRank?: (member: RoomMemberRecord, nextRank: string) => void;
+  onRemoveMember?: (member: RoomMemberRecord) => void;
 }
 
-export function RoomMembersPanel({ entries, onClose }: RoomMembersPanelProps) {
+export function RoomMembersPanel({
+  entries,
+  onClose,
+  members,
+  isCreator,
+  activeRanks,
+  pendingRequestsCount,
+  memberBusyId,
+  memberActionError,
+  onOpenJoinRequests,
+  onChangeRank,
+  onRemoveMember,
+}: RoomMembersPanelProps) {
   const onlineCount = entries.filter((entry) => entry.isOnline).length;
+  const memberById = new Map<string, RoomMemberRecord>();
+  for (const m of members ?? []) {
+    memberById.set(m.id, m);
+  }
+  const showCreatorControls = Boolean(
+    isCreator && members && onChangeRank && onRemoveMember
+  );
   return (
     <div
       id="room-members-panel"
@@ -25,15 +58,41 @@ export function RoomMembersPanel({ entries, onClose }: RoomMembersPanelProps) {
           <Users className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
           <h2>أعضاء الغرفة</h2>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="إغلاق لوحة الأعضاء"
-          className="min-h-[36px] min-w-[36px] px-2.5 py-1 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-300 hover:text-white hover:border-[#00b4ff] inline-flex items-center justify-center transition-colors"
-        >
-          <X className="w-4 h-4" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {isCreator && onOpenJoinRequests && (
+            <button
+              type="button"
+              onClick={onOpenJoinRequests}
+              className="min-h-[36px] px-3 py-1 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+              <span>
+                طلبات الدخول
+                {pendingRequestsCount !== undefined && pendingRequestsCount > 0
+                  ? ` (${pendingRequestsCount})`
+                  : ''}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق لوحة الأعضاء"
+            className="min-h-[36px] min-w-[36px] px-2.5 py-1 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-300 hover:text-white hover:border-[#00b4ff] inline-flex items-center justify-center transition-colors"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
+
+      {memberActionError && (
+        <div
+          role="alert"
+          className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+        >
+          {memberActionError}
+        </div>
+      )}
 
       <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -60,34 +119,70 @@ export function RoomMembersPanel({ entries, onClose }: RoomMembersPanelProps) {
           </p>
         ) : (
           <ul className="space-y-2">
-            {entries.map((entry) => (
-              <li
-                key={entry.memberId}
-                className="flex items-center justify-between gap-2 rounded-xl bg-[#071127]/80 border border-sky-400/15 px-3 py-2"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <MemberAvatar
-                    name={entry.name}
-                    avatarType={entry.avatarType}
-                    avatarIcon={entry.avatarIcon}
-                    avatarUrl={entry.avatarUrl}
-                    size="sm"
-                    online={entry.isOnline}
-                  />
-                  <div className="min-w-0">
-                    <p className="font-display font-bold text-sm text-slate-100 truncate">
-                      {entry.name}
-                    </p>
-                    <p className="text-xs text-amber-300 font-semibold truncate">
-                      {entry.rank}
-                      {entry.isCreator && (
-                        <span className="text-emerald-300"> · منشئ الغرفة</span>
-                      )}
-                    </p>
+            {entries.map((entry) => {
+              const record = memberById.get(entry.memberId);
+              const isBusy = memberBusyId === entry.memberId;
+              const showControls =
+                showCreatorControls && record && !entry.isCreator;
+              return (
+                <li
+                  key={entry.memberId}
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl bg-[#071127]/80 border border-sky-400/15 px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <MemberAvatar
+                      name={entry.name}
+                      avatarType={entry.avatarType}
+                      avatarIcon={entry.avatarIcon}
+                      avatarUrl={entry.avatarUrl}
+                      size="sm"
+                      online={entry.isOnline}
+                    />
+                    <div className="min-w-0">
+                      <p className="font-display font-bold text-sm text-slate-100 truncate">
+                        {entry.name}
+                      </p>
+                      <p className="text-xs text-amber-300 font-semibold truncate">
+                        {entry.rank}
+                        {entry.isCreator && (
+                          <span className="text-emerald-300"> · منشئ الغرفة</span>
+                        )}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              </li>
-            ))}
+
+                  {showControls && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={`تغيير رتبة ${entry.name}`}
+                        value={entry.rank}
+                        onChange={(e) =>
+                          onChangeRank!(record, e.target.value)
+                        }
+                        disabled={isBusy}
+                        className="min-h-[38px] px-3 py-1 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
+                      >
+                        {(activeRanks ?? [entry.rank]).map((r) => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => onRemoveMember!(record)}
+                        disabled={isBusy}
+                        className="min-h-[38px] px-3 py-1 rounded-xl border border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/60 text-rose-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>إخراج</span>
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
