@@ -397,7 +397,6 @@ export default function App() {
   });
   const [userRooms, setUserRooms] = useState<UserRoomRecord[]>([]);
   const [createdRoom, setCreatedRoom] = useState<CreatedRoomPayload | null>(null);
-  const [creatorAccessRoomId, setCreatorAccessRoomId] = useState<string | null>(null);
   const [releases, setReleases] = useState<ReleasesMap>(() =>
     createInitialLoadingState(APPS_CATALOG)
   );
@@ -503,7 +502,6 @@ export default function App() {
     ) {
       setUserRooms([]);
       setCreatedRoom(null);
-      setCreatorAccessRoomId(null);
       return;
     }
     return subscribeUserRooms(uid, setUserRooms);
@@ -601,7 +599,6 @@ export default function App() {
       const nextRoute = parseHashRoute();
       if (!nextRoute.startsWith('/room/')) {
         setCreatedRoom(null);
-        setCreatorAccessRoomId(null);
       }
       setRoute(nextRoute);
       window.scrollTo({ top: 0, behavior: 'auto' });
@@ -615,7 +612,6 @@ export default function App() {
     const normalizedTarget = path.startsWith('/') ? path : `/${path}`;
     if (!normalizedTarget.startsWith('/room/')) {
       setCreatedRoom(null);
-      setCreatorAccessRoomId(null);
     }
     const targetHash = `#${normalizedTarget}`;
     if (window.location.hash !== targetHash) {
@@ -728,10 +724,6 @@ export default function App() {
           onCreateRoom={() => navigate('/create-room')}
           onOpenJoinRequests={() => navigate('/join-requests')}
           onOpenRoom={(roomId) => navigate(`/room/${encodeURIComponent(roomId)}`)}
-          onOpenRoomAsCreator={(targetRoomId) => {
-            setCreatorAccessRoomId(targetRoomId);
-            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
-          }}
           onOpenDeveloper={
             isDeveloperSession(authSession)
               ? () => navigate('/developer')
@@ -748,10 +740,6 @@ export default function App() {
           userRooms={userRooms}
           onCreateRoom={() => navigate('/create-room')}
           onOpenRoom={(roomId) => navigate(`/room/${encodeURIComponent(roomId)}`)}
-          onOpenRoomAsCreator={(targetRoomId) => {
-            setCreatorAccessRoomId(targetRoomId);
-            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
-          }}
           onOpenJoinRequests={() => navigate('/join-requests')}
           onOpenAccount={() => navigate('/account')}
           onLogout={logoutAccount}
@@ -796,10 +784,9 @@ export default function App() {
           initialRoomId={decodedTarget}
           onBackRooms={() => navigate('/rooms')}
           onCreateRoom={() => navigate('/create-room')}
-          onOpenRoomAsCreator={(targetRoomId) => {
-            setCreatorAccessRoomId(targetRoomId);
-            navigate(`/room/${encodeURIComponent(targetRoomId)}`);
-          }}
+          onOpenRoom={(targetRoomId) =>
+            navigate(`/room/${encodeURIComponent(targetRoomId)}`)
+          }
         />
       );
     }
@@ -825,13 +812,11 @@ export default function App() {
             authSession={authSession}
             userRooms={userRooms}
             onBackRoom={(targetRoomId) => {
-              setCreatorAccessRoomId(targetRoomId);
               navigate(`/room/${encodeURIComponent(targetRoomId)}`);
             }}
             onBackRooms={() => navigate('/rooms')}
             onSaved={(targetRoomId) => {
               setCreatedRoom(null);
-              setCreatorAccessRoomId(targetRoomId);
               navigate(`/room/${encodeURIComponent(targetRoomId)}`);
             }}
           />
@@ -847,7 +832,6 @@ export default function App() {
           initialRoom={
             createdRoom?.roomId === decodedRoomId ? createdRoom : null
           }
-          forceCreatorAccess={creatorAccessRoomId === decodedRoomId}
           onBackHome={() => navigate('/')}
           onBackRooms={() => navigate('/rooms')}
           onCreateAnother={() => navigate('/create-room')}
