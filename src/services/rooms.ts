@@ -85,7 +85,14 @@ export const ROOM_CONSTRAINTS = {
   nameMinLength: 1,
   nameMaxLength: 80,
   descriptionMaxLength: 200,
-  codeMinLength: 1,
+  // SECFIX-1 FIX-1 (F1 narrowed): custom room codes must be at least 8
+  // chars — a 1-char code was creatable. Only creation/editing enforces
+  // this (createRoom :457, updateRoomSettings :2373); the read path is
+  // unchanged, so rooms stored earlier with a shorter code keep working
+  // (grandfathered). MESSAGE_CONSTRAINTS.codeMinLength deliberately
+  // stays 1: it guards the read path in sendRoomMessage (:3929), and
+  // raising it would break messaging in those grandfathered rooms.
+  codeMinLength: 8,
   codeMaxLength: 64,
   ranksMinCount: 1,
   ranksMaxCount: 20,
@@ -847,7 +854,13 @@ export async function verifyRoomCodeAndFetchMembers(
         })();
 
     if (!roomDoc) {
-      throw new Error('الغرفة غير موجودة.');
+      // SECFIX-1 FIX-3: the join gate shows ONE message for a missing
+      // room and a wrong code — the existence distinction lives in this
+      // log only, never in the UI. (Q5, Ali 2026-12-10 00:02: room
+      // search by name stays public as-is; this fix covers the gate
+      // only and touches nothing in search.)
+      console.debug('[rooms] verify: room doc missing', validRoomId);
+      throw new Error('الرمز غير صحيح');
     }
     const liveCode =
       typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
@@ -856,10 +869,12 @@ export async function verifyRoomCodeAndFetchMembers(
     }
     roomDocVerified = true;
   } catch (roomReadErr) {
+    // SECFIX-1 FIX-3: the verify path only ever throws the unified
+    // gate message now — a missing room is indistinguishable from a
+    // wrong code by the time it leaves this function.
     if (
       roomReadErr instanceof Error &&
-      (roomReadErr.message === 'الرمز غير صحيح' ||
-        roomReadErr.message === 'الغرفة غير موجودة.')
+      roomReadErr.message === 'الرمز غير صحيح'
     ) {
       throw roomReadErr;
     }

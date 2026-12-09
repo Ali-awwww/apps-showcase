@@ -130,6 +130,10 @@ export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
       apkAsset && typeof apkAsset.download_count === 'number'
         ? apkAsset.download_count
         : null,
+    // SECFIX-1 FIX-5: the client-side GitHub fallback cannot hash the
+    // APK — only /api/latest carries apkSha256. Null here, never a
+    // placeholder.
+    apkSha256: null,
     deltaUrl: deltaAsset ? deltaAsset.browser_download_url : null,
     deltaName: deltaAsset ? deltaAsset.name : null,
     deltaSizeBytes:
