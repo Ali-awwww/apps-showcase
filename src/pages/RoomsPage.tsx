@@ -24,6 +24,7 @@ import {
   searchRooms,
   type RoomSearchResult,
 } from '../services/rooms';
+import { fetchUnreadMentionCounts } from '../services/mentions';
 import {
   readResumeState,
   resolveResumeEntry,
@@ -65,6 +66,10 @@ export function RoomsPage({
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  // SPEC-CHATAPI-1.0.0 §9 F3: unread-mention counts per room («@» badge).
+  const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(
+    new Map()
+  );
 
   const isAuthed = isAuthenticatedSession(authSession);
   const isOrphan = isOrphanSession(authSession);
@@ -86,6 +91,34 @@ export function RoomsPage({
   useEffect(() => {
     void loadRooms();
   }, [loadRooms]);
+
+  // SPEC-CHATAPI-1.0.0 §9 F3: unread mentions per saved room. A failed
+  // count never blocks the list — the badge just stays hidden.
+  useEffect(() => {
+    const uid = authSession.user?.uid;
+    if (!uid || userRooms.length === 0) {
+      setMentionCounts(new Map());
+      return;
+    }
+    let cancelled = false;
+    fetchUnreadMentionCounts(
+      uid,
+      userRooms.map((r) => ({
+        roomId: r.roomId,
+        roomCode: r.roomCode,
+        lastReadAt: r.lastReadAt ?? null,
+      }))
+    )
+      .then((counts) => {
+        if (!cancelled) setMentionCounts(counts);
+      })
+      .catch(() => {
+        if (!cancelled) setMentionCounts(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authSession.user?.uid, userRooms]);
 
   const filteredRooms = useMemo(
     () => filterRoomsByName(rooms, searchQuery),
@@ -172,6 +205,19 @@ export function RoomsPage({
                   className="min-h-[38px] px-4 py-1.5 rounded-xl border border-amber-400/70 bg-amber-950/55 hover:border-amber-300 text-amber-100 hover:text-white text-xs sm:text-sm font-display font-bold inline-flex items-center gap-2 transition-colors"
                 >
                   <span>إدارة الحساب غير المكتمل</span>
+                </button>
+              </>
+            ) : authSession.isProfileLoadFailed === true && authSession.user ? (
+              <>
+                <p className="text-xs sm:text-sm text-sky-200 font-semibold">
+                  تعذّر تحميل بيانات حسابك حالياً. تحقق من الاتصال ثم أعد المحاولة.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => authSession.retryProfileLoad?.()}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-sky-400/70 bg-sky-950/55 hover:border-sky-300 text-sky-100 hover:text-white text-xs sm:text-sm font-display font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <span>إعادة المحاولة</span>
                 </button>
               </>
             ) : (
@@ -308,7 +354,9 @@ export function RoomsPage({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {userRooms.map((item) => (
+            {userRooms.map((item) => {
+              const unreadMentions = mentionCounts.get(item.roomId) ?? 0;
+              return (
               <button
                 key={item.roomId}
                 type="button"
@@ -316,8 +364,16 @@ export function RoomsPage({
                 className="rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex items-center justify-between gap-3 transition-colors group"
               >
                 <div className="space-y-1 min-w-0">
-                  <p className="font-display font-bold text-sm sm:text-base text-white group-hover:text-sky-300 truncate">
-                    {item.roomName || item.roomId}
+                  <p className="font-display font-bold text-sm sm:text-base text-white group-hover:text-sky-300 truncate flex items-center gap-2">
+                    <span className="truncate">{item.roomName || item.roomId}</span>
+                    {unreadMentions > 0 && (
+                      <span
+                        className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold"
+                        title="ذُكرت في هذه الغرفة — افتحها للانتقال لأول ذكر"
+                      >
+                        @ {unreadMentions}
+                      </span>
+                    )}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
                     <Shield className="w-3.5 h-3.5 text-[#00b4ff]" aria-hidden="true" />
@@ -345,7 +401,8 @@ export function RoomsPage({
                   aria-hidden="true"
                 />
               </button>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

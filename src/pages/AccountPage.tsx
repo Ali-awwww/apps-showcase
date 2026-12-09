@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
+import { BotTokensPanel } from '../components/BotTokensPanel';
+import { WebhooksPanel } from '../components/WebhooksPanel';
 import { MemberAvatar } from '../components/MemberAvatar';
 import { RoomIdentityForm } from '../components/RoomIdentityForm';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
@@ -209,6 +211,33 @@ export function AccountPage({
               initialAvatarUrl={authSession.profile?.avatarUrl}
               onSaved={() => {}}
             />
+          </section>
+
+          {/* SPEC-CHATAPI-1.0.0 §9 F1/F4 — «للوكلاء»: static read tokens
+              (slice 1) + webhooks (slice 5). */}
+          <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-4">
+            <div className="space-y-1 pb-3 border-b border-sky-400/15">
+              <h2 className="font-display text-xl font-bold text-white">
+                للوكلاء
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300">
+                رموز ثابتة لقراءة رسائل غرفك من برنامج أو وكيل، دون فتح
+                المتصفح — للقراءة فقط، ولكل حساب 5 رموز كحد أقصى.
+              </p>
+            </div>
+            <BotTokensPanel
+              uid={authSession.user.uid}
+              userRooms={userRooms}
+            />
+            <div className="pt-4 mt-4 border-t border-sky-400/15">
+              <WebhooksPanel
+                uid={authSession.user.uid}
+                rooms={userRooms.map((room) => ({
+                  roomId: room.roomId,
+                  roomName: room.roomName,
+                }))}
+              />
+            </div>
           </section>
 
           <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-4">

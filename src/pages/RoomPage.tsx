@@ -32,7 +32,7 @@ import {
   useState,
 } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
-import { MemberAvatar } from '../components/MemberAvatar';
+import { MemberAvatar, PresetAvatarGlyph } from '../components/MemberAvatar';
 import {
   RoomIdentityForm,
   type SavedRoomIdentityResult,
@@ -40,7 +40,11 @@ import {
 import { RoomMembersPanel } from '../components/RoomMembersPanel';
 import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
-import { hasCompletedRoomProfile, normalizeAvatarIdentity } from '../lib/avatars';
+import {
+  hasCompletedRoomProfile,
+  normalizeAvatarIdentity,
+  PRESET_AVATAR_ICONS,
+} from '../lib/avatars';
 import {
   assertCanUploadRoomMedia,
   SLOW_VIDEO_UPLOAD_NOTICE,
@@ -74,6 +78,21 @@ import {
   type UserRoomRecord,
 } from '../services/auth';
 import {
+  applyMentionChoice,
+  filterMentionPickerMembers,
+  findFirstUnreadMentionId,
+  getMentionPickerQuery,
+  resolveRoomMentions,
+} from '../services/mentions';
+import {
+  changeOwnRoomIcon,
+  chooseIconForJoin,
+  ensureIconClaim,
+  releaseIconClaim,
+  usedIconsFromMembers,
+} from '../services/iconClaims';
+import { notifyMessageCreated } from '../services/notify';
+import {
   claimPreAllowedMember,
   clearVisitorSessionForRoom,
   creatorMemberFromUserRoom,
@@ -85,6 +104,7 @@ import {
   getRoomMemberById,
   getVisitorSessionForRoom,
   healCreatorDuplicateMembers,
+  markRoomAsRead,
   markRoomPresenceOffline,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
@@ -262,12 +282,24 @@ export function RoomPage({
   const [requestedRank, setRequestedRank] = useState('');
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
+  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): members visible to the joiner,
+  // fetched once at code verification — the join picker greys out the
+  // icons they hold. A visitor only sees their own + pre-allowed docs,
+  // so this is best-effort UX; the approval-time gate enforces it.
+  const [joinMembers, setJoinMembers] = useState<RoomMemberRecord[]>([]);
+  const [joinIconOverride, setJoinIconOverride] = useState<string | undefined>(
+    undefined
+  );
   const hydratedSyncedRoomRef = useRef<string | null>(null);
 
   const [members, setMembers] = useState<RoomMemberRecord[]>([]);
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
   const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
   const [memberActionError, setMemberActionError] = useState<string | null>(null);
+  // SPEC-CHATAPI-1.0.0 §9 F5: changing my icon in this room.
+  const [iconBusy, setIconBusy] = useState(false);
+  const [iconError, setIconError] = useState<string | null>(null);
+  const iconEnsureRef = useRef<string | null>(null);
 
   const [messages, setMessages] = useState<RoomMessageRecord[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -327,6 +359,9 @@ export function RoomPage({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef<number>(0);
+  // SPEC-CHATAPI-1.0.0 §9 F3: jump to the first unread mention once per
+  // room visit (not on every new message).
+  const mentionJumpRef = useRef<string | null>(null);
   // SPEC-SCR §3 (resume): latest draft + uid for the unmount/pagehide
   // save — refs so the cleanup reads the live values, not a stale closure.
   const messageTextRef = useRef(messageText);
@@ -1045,6 +1080,39 @@ export function RoomPage({
     prevMessageCountRef.current = messages.length;
   }, [messages.length]);
 
+  // SPEC-CHATAPI-1.0.0 §9 F3: on entering a room, jump once to the
+  // first unread mention (if any), then mark the room read so the «@»
+  // badge clears. Reading continues to update lastReadAt (throttled
+  // to once per 30s inside markRoomAsRead) as new messages arrive.
+  useEffect(() => {
+    if (
+      gateStep !== 'unlocked' ||
+      messagesLoading ||
+      messages.length === 0 ||
+      !authSession.user
+    ) {
+      return;
+    }
+    const uid = authSession.user.uid;
+    if (mentionJumpRef.current !== roomId) {
+      mentionJumpRef.current = roomId;
+      const firstId = findFirstUnreadMentionId(
+        messages,
+        uid,
+        syncedUserRoom?.lastReadAt ?? null
+      );
+      if (firstId) handleJumpToMessage(firstId);
+    }
+    void markRoomAsRead(roomId, uid);
+  }, [
+    gateStep,
+    messages,
+    messagesLoading,
+    roomId,
+    authSession.user,
+    syncedUserRoom?.lastReadAt,
+  ]);
+
   // SPEC-SCR §2.2: when the creator enters, mark any extra non-creator
   // APPROVED docs for his uid as 'removed' (rules forbid deleting member
   // docs, so cleanup reuses the creator-proof batch path). Once per
@@ -1219,6 +1287,8 @@ export function RoomPage({
         candidate
       );
 
+      setJoinMembers(roomMembers);
+      setJoinIconOverride(undefined);
       setVerifiedCode(candidate);
       setCodeInput('');
       // A verified code clears the failure counter for this room+IP.
@@ -1455,13 +1525,21 @@ export function RoomPage({
         trimmedName,
         chosenRank,
         roomInfo?.name,
-        authSession.profile
+        // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): submit the resolved join
+        // icon (profile icon when free, else the free pick from the
+        // picker) — never the raw profile icon when it is taken.
+        effectiveJoinIconId
           ? {
-              avatarType: authSession.profile.avatarType,
-              avatarIcon: authSession.profile.avatarIcon,
-              avatarUrl: authSession.profile.avatarUrl,
+              avatarType: 'icon',
+              avatarIcon: effectiveJoinIconId,
             }
-          : undefined
+          : authSession.profile
+            ? {
+                avatarType: authSession.profile.avatarType,
+                avatarIcon: authSession.profile.avatarIcon,
+                avatarUrl: authSession.profile.avatarUrl,
+              }
+            : undefined
       );
       if (result.kind === 'pre_approved') {
         saveVisitorSessionForRoom({
@@ -1528,6 +1606,7 @@ export function RoomPage({
     clearVisitorSessionForRoom(roomId);
     setPendingRequestId(null);
     setActiveMember(null);
+    setJoinIconOverride(undefined);
     setGateStep(verifiedCode ? 'join_request' : 'code');
   };
 
@@ -1645,7 +1724,27 @@ export function RoomPage({
         });
       }
 
-      await sendRoomMessage(roomId, verifiedCode, {
+      // SPEC-CHATAPI-1.0.0 §9 F3: resolve @-mentions before sending
+      // (username claim first, display name fallback). A failed lookup
+      // never blocks the message — it just sends without mentions.
+      let mentions: string[] = [];
+      if (trimmedText && authSession.user) {
+        try {
+          mentions = await resolveRoomMentions(
+            trimmedText,
+            members.map((m) => ({
+              userId: m.userId,
+              name: m.name,
+              status: m.status,
+            })),
+            authSession.user.uid
+          );
+        } catch {
+          mentions = [];
+        }
+      }
+
+      const { messageId } = await sendRoomMessage(roomId, verifiedCode, {
         senderName: activeMember.name,
         senderRank: activeMember.rank,
         memberId: activeMember.id,
@@ -1655,7 +1754,12 @@ export function RoomPage({
         ...(trimmedText ? { text: trimmedText } : {}),
         ...(uploadedMedia ? uploadedMedia : {}),
         ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
       });
+      // SPEC-CHATAPI-1.0.0 §3.2 (M7): fire-and-forget — /api/notify
+      // updates the read-API pointer and fans out webhooks. A failed
+      // call never blocks the message (it is already written).
+      void notifyMessageCreated(roomId, messageId);
       setMessageText('');
       setReplyTarget(null);
       // SPEC-SCR §3: a sent message is no longer a draft — clear it so
@@ -1681,6 +1785,24 @@ export function RoomPage({
       setIsSending(false);
     }
   };
+
+  // SPEC-CHATAPI-1.0.0 §9 F3: composer @-picker — while the user types
+  // `@` + a partial word at the end of the text, offer matching members.
+  // The choice inserts the member's first name word, which the resolver
+  // matches (username claim first, display-name first word as fallback).
+  const mentionPickerQuery = getMentionPickerQuery(messageText);
+  const mentionSuggestions = useMemo(() => {
+    if (mentionPickerQuery === null || !authSession.user) return [];
+    return filterMentionPickerMembers(
+      members.map((m) => ({
+        uid: m.userId ?? m.id,
+        displayName: m.name,
+        status: m.status,
+      })),
+      mentionPickerQuery,
+      authSession.user.uid
+    );
+  }, [mentionPickerQuery, members, authSession.user]);
 
   const handleSendSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -1727,7 +1849,28 @@ export function RoomPage({
     setMessageActionBusyId(msg.id);
     setMessageActionError(null);
     try {
-      await editOwnMessage(roomId, verifiedCode, msg.id, { text: editDraft });
+      // SPEC-CHATAPI-1.0.0 §9 F3: the edit recomputes mentions from the
+      // new text — removing the @ clears the mention.
+      let mentions: string[] = [];
+      if (authSession.user) {
+        try {
+          mentions = await resolveRoomMentions(
+            editDraft,
+            members.map((m) => ({
+              userId: m.userId,
+              name: m.name,
+              status: m.status,
+            })),
+            authSession.user.uid
+          );
+        } catch {
+          mentions = [];
+        }
+      }
+      await editOwnMessage(roomId, verifiedCode, msg.id, {
+        text: editDraft,
+        mentions,
+      });
       setEditingMessageId(null);
     } catch (err) {
       setMessageActionError({
@@ -1805,12 +1948,111 @@ export function RoomPage({
         savedCreatorSession.creatorToken,
         member
       );
+      // SPEC-CHATAPI-1.0.0 §9 F5: removing a member frees their icon
+      // (best effort — the stale-claim rule is the safety net).
+      if (member.avatarType === 'icon' && member.avatarIcon) {
+        void releaseIconClaim(roomId, member.avatarIcon);
+      }
     } catch {
       setMemberActionError('تعذر إخراج العضو.');
     } finally {
       setMemberBusyId(null);
     }
   };
+
+  // SPEC-CHATAPI-1.0.0 §9 F5: change my icon in this room (claim the
+  // new icon first, then move, then release the old one). REV-B1: the
+  // current icon comes from the loaded member doc — no extra read, and
+  // the old claim is actually released on the production path.
+  const handleChangeMyIcon = async (iconId: string) => {
+    if (!activeMember || iconBusy) return;
+    setIconBusy(true);
+    setIconError(null);
+    try {
+      await changeOwnRoomIcon(roomId, activeMember.id, iconId, {
+        currentIconId:
+          activeMember.avatarType === 'icon'
+            ? activeMember.avatarIcon
+            : undefined,
+      });
+    } catch (err) {
+      setIconError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر تغيير الأيقونة حالياً.'
+      );
+    } finally {
+      setIconBusy(false);
+    }
+  };
+
+  // SPEC-CHATAPI-1.0.0 §9 F5: used icons in this room, from the loaded
+  // member list (no extra reads).
+  const usedIconIds = useMemo(
+    () => [...usedIconsFromMembers(members).keys()],
+    [members]
+  );
+
+  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join pick — the profile
+  // icon when free among the members visible to the joiner, else the
+  // first free icon, else null (set exhausted: keep the profile icon
+  // and prompt in-room). An explicit picker choice wins.
+  const joinUsedIconIds = useMemo(
+    () => [...usedIconsFromMembers(joinMembers).keys()],
+    [joinMembers]
+  );
+  const profileJoinIconId =
+    authSession.profile?.avatarType === 'icon'
+      ? authSession.profile.avatarIcon
+      : undefined;
+  const joinPick = useMemo(
+    () =>
+      profileJoinIconId
+        ? chooseIconForJoin(joinMembers, profileJoinIconId)
+        : null,
+    [joinMembers, profileJoinIconId]
+  );
+  const effectiveJoinIconId =
+    joinIconOverride ?? joinPick ?? profileJoinIconId;
+  const profileJoinIconTaken =
+    profileJoinIconId !== undefined &&
+    joinPick !== null &&
+    joinPick !== profileJoinIconId;
+  const joinIconsExhausted =
+    profileJoinIconId !== undefined &&
+    joinPick === null &&
+    joinMembers.length > 0;
+  const myIconTaken = useMemo(() => {
+    if (!activeMember || activeMember.avatarType !== 'icon') return false;
+    const holder = usedIconsFromMembers(members).get(
+      activeMember.avatarIcon ?? ''
+    );
+    return holder !== undefined && holder !== activeMember.id;
+  }, [members, activeMember]);
+
+  // SPEC-CHATAPI-1.0.0 §9 F5: claim my own icon when I open the room
+  // (establishes claims for existing members; a taken icon just shows
+  // the prompt instead — joining never fails over an icon).
+  useEffect(() => {
+    if (
+      gateStep !== 'unlocked' ||
+      !activeMember ||
+      !authSession.user ||
+      activeMember.avatarType !== 'icon' ||
+      !activeMember.avatarIcon
+    ) {
+      return;
+    }
+    const key = `${roomId}:${activeMember.id}:${activeMember.avatarIcon}`;
+    if (iconEnsureRef.current === key) return;
+    iconEnsureRef.current = key;
+    void ensureIconClaim(
+      roomId,
+      activeMember.id,
+      authSession.user.uid,
+      activeMember.avatarIcon
+    );
+  }, [gateStep, roomId, activeMember, authSession.user]);
 
   const handleRepairRoomCode = async () => {
     if (!savedCreatorSession || isRepairingCode) return;
@@ -2016,6 +2258,12 @@ export function RoomPage({
               const isConfirmingDelete = confirmingDeleteId === msg.id;
               const isActionBusy = messageActionBusyId === msg.id;
               const isHighlighted = highlightedMessageId === msg.id;
+              // SPEC-CHATAPI-1.0.0 §9 F3: a message that mentions me
+              // gets the gold treatment (same language as the reply
+              // jump highlight) + a small «ذُكرت» tag.
+              const isMentioned =
+                authSession.user !== null &&
+                (msg.mentions ?? []).includes(authSession.user.uid);
 
               return (
                 <li
@@ -2024,7 +2272,9 @@ export function RoomPage({
                   className={`rounded-xl bg-[#050d20]/85 border p-4 space-y-1.5 transition-colors ${
                     isHighlighted
                       ? 'border-amber-300/70 ring-2 ring-amber-300/40'
-                      : 'border-sky-400/20'
+                      : isMentioned
+                        ? 'border-amber-300/60 ring-1 ring-amber-300/30 bg-amber-950/25'
+                        : 'border-sky-400/20'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2056,6 +2306,11 @@ export function RoomPage({
                       </time>
                       {msg.edited && (
                         <span className="text-slate-500">معدّلة</span>
+                      )}
+                      {isMentioned && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold">
+                          ذُكرت
+                        </span>
                       )}
                     </div>
                   </div>
@@ -2305,6 +2560,36 @@ export function RoomPage({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {mentionPickerQuery !== null && mentionSuggestions.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="ذكر عضو"
+            className="rounded-xl bg-[#071127] border border-sky-400/30 p-2 space-y-1"
+          >
+            <p className="text-xs text-slate-400 px-2 pt-1">
+              اذكر عضواً — اكتب @ ثم اختر من القائمة
+            </p>
+            {mentionSuggestions.map((s) => {
+              const handle = (s.displayName ?? '').trim().split(/\s+/)[0] ?? '';
+              return (
+                <button
+                  key={s.uid}
+                  type="button"
+                  role="option"
+                  aria-selected="false"
+                  onClick={() => setMessageText(applyMentionChoice(messageText, handle))}
+                  className="w-full text-right px-3 py-2 rounded-lg bg-[#050d20] border border-sky-400/20 hover:border-[#00b4ff] text-sm text-white font-semibold transition-colors"
+                >
+                  <span dir="auto">@{handle}</span>
+                  {s.displayName && s.displayName !== handle && (
+                    <span className="text-slate-400 font-normal"> · {s.displayName}</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -2686,6 +2971,17 @@ export function RoomPage({
               onRemoveMember={(member) =>
                 void handleCreatorRemoveMember(member)
               }
+              activeMemberId={activeMember?.id}
+              activeMemberIconId={
+                activeMember?.avatarType === 'icon'
+                  ? activeMember.avatarIcon
+                  : undefined
+              }
+              usedIconIds={usedIconIds}
+              myIconTaken={myIconTaken}
+              iconBusy={iconBusy}
+              iconError={iconError}
+              onChangeIcon={(iconId) => void handleChangeMyIcon(iconId)}
             />
           )}
 
@@ -2862,6 +3158,75 @@ export function RoomPage({
                 ))}
               </select>
             </div>
+
+            {/* SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): pick your icon for
+                this room — icons already used here are greyed out and
+                cannot be chosen («مستخدمة»). The joiner only sees
+                their own + pre-allowed members, so approval re-checks
+                against the full list before creating the member. */}
+            {profileJoinIconId && (
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-slate-100">
+                  أيقونتك في هذه الغرفة
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {PRESET_AVATAR_ICONS.map((item) => {
+                    const selected = effectiveJoinIconId === item.id;
+                    const usedByOther = joinUsedIconIds.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={selected}
+                        disabled={usedByOther}
+                        title={
+                          usedByOther
+                            ? 'مستخدمة من عضو آخر في هذه الغرفة'
+                            : item.label
+                        }
+                        onClick={() => setJoinIconOverride(item.id)}
+                        className={`min-h-[46px] px-3 py-2 rounded-xl border text-right flex items-center gap-2.5 transition-colors ${
+                          selected
+                            ? 'bg-[#0b1f44] border-[#00b4ff] text-white shadow-[0_0_14px_rgba(0,180,255,0.22)]'
+                            : usedByOther
+                              ? 'bg-[#050d20]/50 border-sky-400/10 text-slate-500 opacity-55 cursor-not-allowed'
+                              : 'bg-[#050d20]/85 border-sky-400/20 text-slate-300 hover:border-sky-400/45 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className={`w-7 h-7 rounded-lg border inline-flex items-center justify-center shrink-0 ${item.bgClass} ${item.borderClass} ${item.textClass}`}
+                        >
+                          <PresetAvatarGlyph
+                            iconId={item.id}
+                            className="w-4 h-4"
+                          />
+                        </span>
+                        <span className="text-xs font-semibold truncate">
+                          {item.label}
+                        </span>
+                        {usedByOther && (
+                          <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                            مستخدمة
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {profileJoinIconTaken && (
+                  <p className="text-xs text-slate-300">
+                    أيقونتك مستخدمة في هذه الغرفة — اخترنا لك أيقونة حرة،
+                    ويمكنك اختيار غيرها من الأعلى.
+                  </p>
+                )}
+                {joinIconsExhausted && (
+                  <p className="text-xs text-slate-300">
+                    كل الأيقونات مستخدمة في هذه الغرفة — ستبقى أيقونتك،
+                    ويمكنك تغييرها داخل الغرفة حين تتحرر واحدة.
+                  </p>
+                )}
+              </div>
+            )}
 
             {requestError && (
               <div
