@@ -90,6 +90,12 @@ export interface ParsedRelease {
   // Cycle 8, (ح4) 335: GitHub download count for the APK asset (null
   // when the release has no APK or the count is unavailable).
   apkDownloadCount: number | null;
+  // SECFIX-1 FIX-5: real SHA-256 of the picked APK (64 hex), from
+  // /api/latest. Null when the release has no APK or the hash is not
+  // available yet (old KV cache, oversize APK, hash failure) — the
+  // detail page hides the line instead of showing a placeholder.
+  // Optional so existing fixtures without the field keep compiling.
+  apkSha256?: string | null;
   // Differential-update file (xdelta), when the release attaches one.
   // Null when there is none — the detail page renders the delta link
   // only when deltaUrl is present, so an absent field never shows a
