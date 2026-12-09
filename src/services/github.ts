@@ -71,13 +71,17 @@ export function isLargeApkDownload(bytes: number | null): boolean {
   return typeof bytes === 'number' && bytes > LARGE_APK_WARNING_BYTES;
 }
 
-// Cycle 41: prefer the arm64-v8a APK when a release attaches two
-// (al-rafeeq v1.0.0 ships arm64-v8a + armeabi-v7a) — GitHub's asset
-// order is upload order, not a contract, so "first .apk" could pick
-// armeabi after a re-upload. The fallback is today's behaviour
-// (first `.apk`); single-APK releases are unaffected, and the
-// server (functions/api/_lib/latest.ts parseReleaseRaw)
-// applies the same rule, so the two sites can never disagree.
+// Cycle 41 + this cycle: 3-tier APK preference — (1) an asset whose
+// name contains `arm64-v8a` and ends `.apk`, (2) an asset whose name
+// is exactly `app-release.apk` (case-insensitive), (3) the first
+// `.apk`. GitHub's asset order is upload order, not a contract, so
+// "first .apk" alone could pick armeabi-v7a: phone-agent v1.0.36
+// ships no arm64 asset and lists app-release-armeabi-v7a.apk FIRST,
+// while its release notes say app-release.apk is the right file for
+// an arm64 phone — tier 2 is what picks it. Single-APK releases are
+// unaffected, and the server (functions/api/_lib/latest.ts
+// parseReleaseRaw) applies the same 3-tier rule, so the two sites
+// can never disagree.
 // Exported for tests (cycle 41): the arm64 rule is unit-proven in
 // tests/arm64-apk-pick.test.ts.
 export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
@@ -88,6 +92,12 @@ export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
         typeof asset.name === 'string' &&
         asset.name.toLowerCase().includes('arm64-v8a') &&
         asset.name.toLowerCase().endsWith('.apk') &&
+        typeof asset.browser_download_url === 'string'
+    ) ??
+    assets.find(
+      (asset) =>
+        typeof asset.name === 'string' &&
+        asset.name.toLowerCase() === 'app-release.apk' &&
         typeof asset.browser_download_url === 'string'
     ) ??
     assets.find(
