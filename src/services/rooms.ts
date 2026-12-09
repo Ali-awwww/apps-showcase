@@ -19,6 +19,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  isPresetAvatarIconId,
   normalizeAvatarIdentity,
   type AvatarIdentity,
   type AvatarType,
@@ -31,6 +32,13 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { RoomPresenceRecord } from '../lib/presence';
 import { upsertUserRoomEntry, type UserRoomRecord } from './auth';
+import {
+  MAX_MENTIONS_PER_MESSAGE,
+  resolveMentions,
+  shouldMarkRoomAsRead,
+  type MentionCandidate,
+} from './mentions';
+import { chooseIconForJoin, ensureIconClaim } from './iconClaims';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CREATOR_ROOMS_STORAGE_KEY = 'apps_showcase_creator_rooms_v1';
@@ -212,6 +220,9 @@ export interface RoomMessageRecord {
   replyToMessageId?: string;
   // SPEC-ROOMUX R3.1: true once the message text was edited.
   edited?: boolean;
+  // SPEC-CHATAPI-1.0.0 §9 F3: uids mentioned with @ in this message
+  // (max 10, never the sender, approved members only).
+  mentions?: string[];
   ts: Date | null;
 }
 
@@ -228,6 +239,11 @@ export interface SendMessageInput {
   mediaThumbUrl?: string;
   // SPEC-ROOMUX R3.1: id of the message this one replies to.
   replyToMessageId?: string;
+  // SPEC-CHATAPI-1.0.0 §9 F3: resolved mention uids (validated, max 10).
+  // When omitted and mentionCandidates are given, mentions are resolved
+  // from the candidates instead.
+  mentions?: string[];
+  mentionCandidates?: MentionCandidate[];
 }
 
 export interface CreatorRoomSession {
@@ -1281,7 +1297,20 @@ export async function submitJoinRequest(
         ...preAllowedMatch,
         userId: uid,
       };
-      if (normalizedAvatar) {
+      // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): a pre-approved join must NOT
+      // replace the member's own icon with a taken profile icon — the
+      // member keeps their icon. Only overwrite the avatar when the
+      // profile icon is free among the OTHER members (uploaded images
+      // are outside reservation and always pass through).
+      const profileIconFree =
+        !normalizedAvatar ||
+        normalizedAvatar.avatarType !== 'icon' ||
+        !isPresetAvatarIconId(normalizedAvatar.avatarIcon) ||
+        chooseIconForJoin(
+          existingMembers.filter((m) => m.id !== preAllowedMatch.id),
+          normalizedAvatar.avatarIcon
+        ) === normalizedAvatar.avatarIcon;
+      if (normalizedAvatar && profileIconFree) {
         try {
           if (deps?.updateMemberAvatar) {
             await deps.updateMemberAvatar(validRoomId, preAllowedMatch.id, code, {
@@ -1328,17 +1357,35 @@ export async function submitJoinRequest(
     }
   }
 
+  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join flow picks a free icon
+  // (chooseIconForJoin) — a taken profile icon never travels into the
+  // request as-is. The requester only sees the members visible to them,
+  // so approval re-resolves against the full list (see
+  // approveJoinRequest); when the set is exhausted the profile icon is
+  // kept and the member is prompted in-room.
+  const joinAvatar =
+    normalizedAvatar &&
+    normalizedAvatar.avatarType === 'icon' &&
+    isPresetAvatarIconId(normalizedAvatar.avatarIcon)
+      ? {
+          ...normalizedAvatar,
+          avatarIcon:
+            chooseIconForJoin(existingMembers, normalizedAvatar.avatarIcon) ??
+            normalizedAvatar.avatarIcon,
+        }
+      : normalizedAvatar;
+
   const requestPayload: Record<string, unknown> = {
     name,
     requestedRank: rank,
     roomCode: code,
     uid,
-    ...(normalizedAvatar
+    ...(joinAvatar
       ? {
-          avatarType: normalizedAvatar.avatarType,
-          avatarIcon: normalizedAvatar.avatarIcon,
-          ...(normalizedAvatar.avatarUrl
-            ? { avatarUrl: normalizedAvatar.avatarUrl }
+          avatarType: joinAvatar.avatarType,
+          avatarIcon: joinAvatar.avatarIcon,
+          ...(joinAvatar.avatarUrl
+            ? { avatarUrl: joinAvatar.avatarUrl }
             : {}),
         }
       : {}),
@@ -1649,6 +1696,15 @@ export interface ApproveJoinRequestDeps {
   listMembers?: (roomId: string) => Promise<RoomMemberRecord[]>;
   allocateDocId?: (collectionPath: string) => string;
   commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+  // SPEC-CHATAPI-1.0.0 §9 F5: best-effort claim of the new member's
+  // icon (join must never fail over an icon — a taken icon just means
+  // the member is prompted in-room to pick a free one).
+  ensureIconClaim?: (
+    roomId: string,
+    memberId: string,
+    uid: string,
+    iconId: string
+  ) => Promise<boolean>;
 }
 
 export async function approveJoinRequest(
@@ -1746,6 +1802,26 @@ export async function approveJoinRequest(
         })
       : null;
 
+  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join gate. Approval runs as
+  // the creator, who sees the FULL member list — resolve the requested
+  // icon against it here, so a join with an already-claimed icon can
+  // never create a duplicate. The target member themself is excluded,
+  // so a re-approved member keeps their own icon. Exhausted set: keep
+  // the requested icon (the member is prompted in-room instead).
+  const resolvedAvatar =
+    requestAvatar &&
+    requestAvatar.avatarType === 'icon' &&
+    isPresetAvatarIconId(requestAvatar.avatarIcon)
+      ? {
+          ...requestAvatar,
+          avatarIcon:
+            chooseIconForJoin(
+              existingMembers.filter((m) => m.id !== matchedMember?.id),
+              requestAvatar.avatarIcon
+            ) ?? requestAvatar.avatarIcon,
+        }
+      : requestAvatar;
+
   try {
     const ops: RoomSettingsBatchOp[] = [
       {
@@ -1785,12 +1861,12 @@ export async function approveJoinRequest(
           status: 'approved',
           roomCode: code,
           ...(matchedMember.userId ? {} : { userId: requesterUid }),
-          ...(requestAvatar
+          ...(resolvedAvatar
             ? {
-                avatarType: requestAvatar.avatarType,
-                avatarIcon: requestAvatar.avatarIcon,
-                ...(requestAvatar.avatarUrl
-                  ? { avatarUrl: requestAvatar.avatarUrl }
+                avatarType: resolvedAvatar.avatarType,
+                avatarIcon: resolvedAvatar.avatarIcon,
+                ...(resolvedAvatar.avatarUrl
+                  ? { avatarUrl: resolvedAvatar.avatarUrl }
                   : {}),
               }
             : {}),
@@ -1855,12 +1931,12 @@ export async function approveJoinRequest(
           preAllowed: false,
           isCreator: false,
           userId: requesterUid,
-          ...(requestAvatar
+          ...(resolvedAvatar
             ? {
-                avatarType: requestAvatar.avatarType,
-                avatarIcon: requestAvatar.avatarIcon,
-                ...(requestAvatar.avatarUrl
-                  ? { avatarUrl: requestAvatar.avatarUrl }
+                avatarType: resolvedAvatar.avatarType,
+                avatarIcon: resolvedAvatar.avatarIcon,
+                ...(resolvedAvatar.avatarUrl
+                  ? { avatarUrl: resolvedAvatar.avatarUrl }
                   : {}),
               }
             : {}),
@@ -1902,6 +1978,21 @@ export async function approveJoinRequest(
     });
 
     await commitBatchOps(ops);
+    // SPEC-CHATAPI-1.0.0 §9 F5: claim the new member's (resolved) icon
+    // when it is free. Best effort only — a taken icon never fails the
+    // approval.
+    if (
+      resolvedAvatar &&
+      resolvedAvatar.avatarType === 'icon' &&
+      isPresetAvatarIconId(resolvedAvatar.avatarIcon)
+    ) {
+      try {
+        const claim = deps?.ensureIconClaim ?? ensureIconClaim;
+        await claim(validRoomId, targetMemberId, requesterUid, resolvedAvatar.avatarIcon);
+      } catch {
+        // Best effort — the member is prompted in-room instead.
+      }
+    }
     return { memberId: targetMemberId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -3760,6 +3851,13 @@ function mapMessageDoc(
       ? { replyToMessageId: data.replyToMessageId }
       : {}),
     ...(data.edited === true ? { edited: true } : {}),
+    ...(Array.isArray(data.mentions)
+      ? {
+          mentions: (data.mentions as unknown[]).filter(
+            (m): m is string => typeof m === 'string'
+          ),
+        }
+      : {}),
     ts: toDateOrNull(data.ts),
   };
 }
@@ -4040,6 +4138,28 @@ export async function sendRoomMessage(
     ? deps.getSenderUid()
     : requireAuthenticatedUid();
 
+  // SPEC-CHATAPI-1.0.0 §9 F3: explicit resolved mentions win; otherwise
+  // resolve @-tokens from the given candidates (username first,
+  // display name fallback, never the sender, approved only, max 10).
+  let mentions: string[] = [];
+  if (input.mentions !== undefined) {
+    if (
+      !Array.isArray(input.mentions) ||
+      input.mentions.length > MAX_MENTIONS_PER_MESSAGE ||
+      input.mentions.some(
+        (m) =>
+          typeof m !== 'string' ||
+          !ROOM_CONSTRAINTS.idPattern.test(m) ||
+          m === senderUid
+      )
+    ) {
+      throw new Error('قائمة الذكر غير صالحة.');
+    }
+    mentions = [...new Set(input.mentions)];
+  } else if (input.mentionCandidates) {
+    mentions = resolveMentions(text, input.mentionCandidates, senderUid);
+  }
+
   const payload: Record<string, unknown> = {
     senderName,
     senderRank,
@@ -4057,6 +4177,7 @@ export async function sendRoomMessage(
     ...(text ? { text } : {}),
     ...(mediaFields ? mediaFields : {}),
     ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(mentions.length > 0 ? { mentions } : {}),
     roomCode: code,
     ts: deps?.writeMessageDoc ? new Date() : serverTimestamp(),
   };
@@ -4086,8 +4207,11 @@ export interface EditOwnMessageDeps {
   updateMessage?: (
     roomId: string,
     messageId: string,
-    patch: { text: string; edited: true }
+    patch: { text: string; edited: true; mentions?: string[] }
   ) => Promise<void>;
+  // SPEC-CHATAPI-1.0.0 §9 F3: when given, the edit recomputes mentions
+  // from the new text (an edit that removes the @ clears the mention).
+  mentionCandidates?: MentionCandidate[];
 }
 
 // SPEC-ROOMUX R3.1: edit your own message's text only. The patch writes
@@ -4099,7 +4223,7 @@ export async function editOwnMessage(
   roomId: string,
   roomCode: string,
   messageId: string,
-  input: { text: string },
+  input: { text: string; mentions?: string[] },
   deps?: EditOwnMessageDeps
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
@@ -4132,7 +4256,30 @@ export async function editOwnMessage(
     throw new Error('لا يمكنك تعديل هذه الرسالة.');
   }
 
-  const patch = { text, edited: true as const };
+  const patch: { text: string; edited: true; mentions?: string[] } = {
+    text,
+    edited: true as const,
+  };
+  // SPEC-CHATAPI-1.0.0 §9 F3: the edit recomputes mentions from the new
+  // text — explicit mentions win, candidates resolve, neither given
+  // means the patch stays exactly { text, edited } as before.
+  if (input.mentions !== undefined) {
+    if (
+      !Array.isArray(input.mentions) ||
+      input.mentions.length > MAX_MENTIONS_PER_MESSAGE ||
+      input.mentions.some(
+        (m) =>
+          typeof m !== 'string' ||
+          !ROOM_CONSTRAINTS.idPattern.test(m) ||
+          m === uid
+      )
+    ) {
+      throw new Error('قائمة الذكر غير صالحة.');
+    }
+    patch.mentions = [...new Set(input.mentions)];
+  } else if (deps?.mentionCandidates) {
+    patch.mentions = resolveMentions(text, deps.mentionCandidates, uid);
+  }
   const path = `rooms/${validRoomId}/messages/${trimmedMessageId}`;
   try {
     if (deps?.updateMessage) {
@@ -4236,6 +4383,47 @@ export async function deleteMessage(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface MarkRoomAsReadDeps {
+  getUid?: () => string;
+  writeRead?: (roomId: string, uid: string) => Promise<void>;
+  nowMs?: number;
+}
+
+// SPEC-CHATAPI-1.0.0 §8 — users/{uid}/rooms/{roomId}.lastReadAt: the
+// reader's watermark for the unread-mention badge. Written at most
+// once per 30 seconds per room (SPEC §8); a skipped write still
+// returns false so callers can tell. Never throws — a failed watermark
+// must never break reading.
+const lastReadWrites = new Map<string, number>();
+
+export async function markRoomAsRead(
+  roomId: string,
+  uid: string,
+  deps?: MarkRoomAsReadDeps
+): Promise<boolean> {
+  const validRoomId = assertValidRoomId(roomId);
+  const trimmedUid = uid.trim();
+  if (!trimmedUid) return false;
+  const nowMs = deps?.nowMs ?? Date.now();
+  const key = `${validRoomId}:${trimmedUid}`;
+  const lastWrite = lastReadWrites.get(key) ?? null;
+  if (!shouldMarkRoomAsRead(lastWrite, nowMs)) return false;
+  try {
+    if (deps?.writeRead) {
+      await deps.writeRead(validRoomId, trimmedUid);
+    } else {
+      await updateDoc(doc(db, 'users', trimmedUid, 'rooms', validRoomId), {
+        lastReadAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    lastReadWrites.set(key, nowMs);
+    return true;
+  } catch {
+    return false;
   }
 }
 

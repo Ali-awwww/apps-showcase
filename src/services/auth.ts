@@ -91,6 +91,9 @@ export interface UserRoomRecord {
   requestId?: string;
   memberName: string;
   rank?: string;
+  // SPEC-CHATAPI-1.0.0 §8: last time this user read this room — the
+  // watermark for the unread-mention «@» badge.
+  lastReadAt?: Date | null;
   updatedAt: Date | null;
 }
 
@@ -106,7 +109,19 @@ export interface AuthSessionState {
   // SPEC-SCR §3.5: a registration is in flight for this uid — the profile
   // file is being written, not genuinely missing. Never an orphan.
   isCreatingAccount?: boolean;
+  // SPEC-CHATAPI-1.0.0 §9 F6: the profile READ failed (network/quota/
+  // database) — a failed read is not evidence the file is missing, so
+  // this is never an orphan. retryProfileLoad re-attempts the same
+  // read without signing out or deleting anything.
+  isProfileLoadFailed?: boolean;
+  retryProfileLoad?: () => void;
 }
+
+// SPEC-CHATAPI-1.0.0 §9 F6 — the final honest text for a profile read
+// failure. One clear message, no technical jargon (no «Firestore»,
+// no «quota») in the UI.
+export const PROFILE_LOAD_FAILED_MESSAGE =
+  'تعذّر تحميل بيانات حسابك حالياً. تحقق من الاتصال ثم أعد المحاولة.';
 
 export function isAuthenticatedSession(
   session?: AuthSessionState | null
@@ -126,6 +141,8 @@ export function isOrphanSession(
     session?.authReady &&
       session.user &&
       !session.isCreatingAccount &&
+      // SPEC-CHATAPI-1.0.0 §9 F6: a failed read is not an orphan.
+      session.isProfileLoadFailed !== true &&
       (session.isOrphanAccount === true || !session.profile)
   );
 }
@@ -1236,11 +1253,7 @@ export async function loginWithUsername(
       // Ignore signOut fallback errors.
     }
     clearCaches();
-    throw new AuthOperationError(
-      'بيانات هذا الحساب غير مكتملة أو تعذّر الوصول إلى قاعدة البيانات. تأكد من نشر قواعد Firestore أو احذف الحساب غير المكتمل وأعد التسجيل.',
-      false,
-      true
-    );
+    throw new AuthOperationError(PROFILE_LOAD_FAILED_MESSAGE, false, false);
   }
 
   if (existingProfile) {
@@ -1432,11 +1445,10 @@ export async function loginWithUsername(
     if (err instanceof AuthOperationError) {
       throw err;
     }
-    throw new AuthOperationError(
-      'بيانات هذا الحساب غير مكتملة أو لم يتم حجز المعرف الخاص به. تأكد من نشر قواعد Firestore أو احذف الحساب غير المكتمل وأعد التسجيل.',
-      false,
-      true
-    );
+    // SPEC-CHATAPI-1.0.0 §9 F6: a failed transaction is a database
+    // error, not proof the profile is missing — never the incomplete
+    // message here either.
+    throw new AuthOperationError(PROFILE_LOAD_FAILED_MESSAGE, false, false);
   }
 }
 
@@ -1744,14 +1756,41 @@ export function subscribeAuthSession(
       });
       return;
     }
+    // SPEC-CHATAPI-1.0.0 §9 F6 — HARD RULE: a failed read is never an
+    // incomplete account. The profile may be perfectly healthy; only
+    // the read failed (e.g. quota exhausted). Honest message + retry
+    // only — no delete, no re-register.
     callback({
       authReady: true,
       user: asAuthUser(user),
       profile: null,
-      isOrphanAccount: true,
-      profileError:
-        'بيانات هذا الحساب غير مكتملة أو تعذّر قراءة ملف الحساب من Firestore.',
+      isOrphanAccount: false,
+      isProfileLoadFailed: true,
+      profileError: PROFILE_LOAD_FAILED_MESSAGE,
+      retryProfileLoad,
     });
+  };
+
+  // SPEC-CHATAPI-1.0.0 §9 F6: the retry re-subscribes the same profile
+  // read for the current user — no sign-out, no delete, nothing else.
+  let currentUser: { uid: string; displayName?: string | null } | null = null;
+  const subscribeProfile = (user: {
+    uid: string;
+    displayName?: string | null;
+  }): void => {
+    if (profileUnsub) {
+      profileUnsub();
+      profileUnsub = null;
+    }
+    profileUnsub = listenProfile(
+      user.uid,
+      (profile) => handleProfileSnapshot(user, profile),
+      () => handleProfileError(user)
+    );
+  };
+  const retryProfileLoad = (): void => {
+    if (!currentUser) return;
+    subscribeProfile(currentUser);
   };
 
   const authUnsub = listenAuthState((user) => {
@@ -1761,6 +1800,7 @@ export function subscribeAuthSession(
     }
 
     if (!user) {
+      currentUser = null;
       if (expelledDelivered) return;
       callback({
         authReady: true,
@@ -1773,11 +1813,8 @@ export function subscribeAuthSession(
     }
 
     expelledDelivered = false;
-    profileUnsub = listenProfile(
-      user.uid,
-      (profile) => handleProfileSnapshot(user, profile),
-      () => handleProfileError(user)
-    );
+    currentUser = user;
+    subscribeProfile(user);
   });
 
   return () => {
@@ -1850,6 +1887,7 @@ export function subscribeUserRooms(
             memberName:
               typeof data.memberName === 'string' ? data.memberName : '',
             rank: typeof data.rank === 'string' ? data.rank : undefined,
+            lastReadAt: toDateOrNull(data.lastReadAt),
             updatedAt: toDateOrNull(data.updatedAt),
           };
         })
