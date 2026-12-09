@@ -1,0 +1,135 @@
+// SPEC-CHATAPI-1.0.0 §9 F4 / §10 — webhook delivery: HMAC sign/verify,
+// SSRF-safe URLs, timeout, retries with backoff, auto-pause threshold.
+import {
+  buildWebhookPayload,
+  deliverWebhookOnce,
+  deliverWebhookWithRetries,
+  isPublicHttpsWebhookUrl,
+  MAX_CONSECUTIVE_WEBHOOK_FAILURES,
+  signWebhookPayload,
+  verifyWebhookSignature,
+} from '../functions/api/_lib/webhook-deliver';
+
+describe('signWebhookPayload / verifyWebhookSignature', () => {
+  test('signs deterministically and verifies; a tampered body fails', async () => {
+    const body = JSON.stringify({ event: 'message.created', text: 'hi' });
+    const sig = await signWebhookPayload('s3cr3t', body);
+    expect(sig.startsWith('sha256=')).toBe(true);
+    expect(sig.length).toBe(7 + 64);
+    expect(await verifyWebhookSignature('s3cr3t', body, sig)).toBe(true);
+    expect(await verifyWebhookSignature('s3cr3t', body + 'x', sig)).toBe(false);
+    expect(await verifyWebhookSignature('other', body, sig)).toBe(false);
+    expect(await verifyWebhookSignature('s3cr3t', body, 'sha256=00')).toBe(false);
+  });
+});
+
+describe('isPublicHttpsWebhookUrl (SSRF guard)', () => {
+  test('accepts public https URLs', () => {
+    expect(isPublicHttpsWebhookUrl('https://example.com/hook')).toBe(true);
+    expect(isPublicHttpsWebhookUrl('https://hooks.example.invalid:8443/a?b=c')).toBe(true);
+  });
+
+  test('rejects http, localhost, private and loopback targets', () => {
+    expect(isPublicHttpsWebhookUrl('http://example.com/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://localhost/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://localhost:3000/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://127.0.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://10.0.0.5/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://192.168.1.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://172.16.0.9/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://169.254.169.254/latest/meta-data/')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://user:pass@example.com/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('not a url')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://example')).toBe(false);
+  });
+});
+
+describe('deliverWebhookOnce', () => {
+  const payload = buildWebhookPayload('room1', 'غرفة', {
+    id: 'm1',
+    senderName: 'علي',
+    senderRank: 'قائد',
+    text: 'مرحباً',
+    ts: new Date(1000),
+    mentions: [],
+  }, 2000);
+
+  test('sends the HMAC signature + event headers, 2xx is ok', async () => {
+    const seen: Array<{ url: string; headers: any; body: string }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      seen.push({ url, headers: init?.headers, body: String(init?.body) });
+      return { status: 200 };
+    }) as unknown as typeof fetch;
+    const res = await deliverWebhookOnce('https://example.com/hook', payload, 'secret', { fetchImpl });
+    expect(res.ok).toBe(true);
+    expect(res.status).toBe(200);
+    expect(seen[0]?.headers['X-Showcase-Event']).toBe('message.created');
+    const sig = seen[0]?.headers['X-Showcase-Signature'] as string;
+    expect(await verifyWebhookSignature('secret', seen[0]?.body ?? '', sig)).toBe(true);
+  });
+
+  test('non-2xx and a throwing fetch are failures, never throws', async () => {
+    const fail500 = (async () => ({ status: 500 })) as unknown as typeof fetch;
+    expect(
+      (await deliverWebhookOnce('https://example.com/hook', payload, 's', { fetchImpl: fail500 })).ok
+    ).toBe(false);
+    const throwing = (async () => {
+      throw new Error('down');
+    }) as unknown as typeof fetch;
+    expect(
+      (await deliverWebhookOnce('https://example.com/hook', payload, 's', { fetchImpl: throwing })).ok
+    ).toBe(false);
+  });
+});
+
+describe('deliverWebhookWithRetries', () => {
+  const payload = buildWebhookPayload('room1', 'غرفة', {
+    id: 'm1',
+    senderName: 'علي',
+    text: 'hi',
+    ts: new Date(1000),
+  }, 2000);
+
+  test('succeeds on the second attempt after one failure', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      return { status: calls === 1 ? 500 : 200 };
+    }) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const res = await deliverWebhookWithRetries('https://example.com/hook', payload, 's', {
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(res).toEqual({ delivered: true, attempts: 2, lastStatus: 200 });
+    expect(sleeps).toEqual([1000]);
+  });
+
+  test('gives up after 3 attempts', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      return { status: 503 };
+    }) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const res = await deliverWebhookWithRetries('https://example.com/hook', payload, 's', {
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(res.delivered).toBe(false);
+    expect(res.attempts).toBe(3);
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([1000, 3000]);
+  });
+});
+
+describe('auto-pause threshold', () => {
+  test('5 consecutive failures is the pause threshold', () => {
+    expect(MAX_CONSECUTIVE_WEBHOOK_FAILURES).toBe(5);
+  });
+});
