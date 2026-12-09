@@ -18,6 +18,7 @@ import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config.ts';
 import { onRequestGet as releasesOnRequestGet } from './functions/api/releases.ts';
 import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes.ts';
 import { onRequestGet as latestOnRequestGet } from './functions/api/latest.ts';
+import { onRequestPost as roomAttemptOnRequestPost } from './functions/api/room-attempt.ts';
 import {
   buildSystemInstruction,
   onRequestGet as chatQuotaOnRequestGet,
@@ -644,6 +645,25 @@ async function startServer() {
       request: new Request(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body ?? {}),
+      }),
+      env: { VISITS_KV: devKv },
+    });
+    await sendFunctionResponse(res, response);
+  });
+
+  // SECFIX-1 FIX-1: dev parity for POST /api/room-attempt (same in-memory
+  // KV as the other endpoints). The client IP travels as
+  // cf-connecting-ip, exactly like production.
+  app.post('/api/room-attempt', async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const response = await roomAttemptOnRequestPost({
+      request: new Request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'cf-connecting-ip': req.ip || '127.0.0.1',
+        },
         body: JSON.stringify(req.body ?? {}),
       }),
       env: { VISITS_KV: devKv },
