@@ -63,7 +63,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'isDeveloper', 'status', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'isDeveloper', 'status', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'activeSessionId', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 32
         && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 32
@@ -73,6 +73,7 @@ service cloud.firestore {
         && (!('avatarType' in data) || data.avatarType in ['icon', 'image'])
         && (!('avatarIcon' in data) || (data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 40))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() >= 1 && data.avatarUrl.size() <= 1000 && data.avatarUrl.matches('^https?://.+$')))
+        && (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() >= 16 && data.activeSessionId.size() <= 128))
         && (!('roomProfileCompleted' in data) || data.roomProfileCompleted is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -281,7 +282,7 @@ service cloud.firestore {
           (
             isOwner(userId)
             && isNotSuspended()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'activeSessionId', 'updatedAt'])
             && incoming().uid == existing().uid
             && incoming().username == existing().username
             && incoming().usernameLower == existing().usernameLower
@@ -541,6 +542,28 @@ service cloud.firestore {
           );
         allow list: if isDeveloper()
           || isRoomCreator(roomId)
+          || (
+            // SPEC-SCR §3.6.3.5 (fix round, REVIEW F1): an approved member
+            // (creator or member) whose synced users/{uid}/rooms/{roomId}
+            // entry carries the room's live code may list the approved
+            // members — anchored on the entry's memberId resolving to a
+            // real APPROVED member doc owned by the requester. Member
+            // docs can only be created by the creator with a proof, so
+            // the anchor is unforgeable; a self-written entry (role +
+            // roomCode alone) no longer grants the list. For list queries
+            // the rule is evaluated per document (resource is that doc),
+            // so this branch uses only get()/exists() on known paths.
+            isSignedIn()
+            && isNotSuspended()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.role in ['creator', 'member']
+            && exists(/databases/$(database)/documents/rooms/$(roomId))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+            && 'memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data
+            && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId))
+            && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.userId == request.auth.uid
+            && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.status == 'approved'
+          )
           || (
             isSignedIn()
             && isNotSuspended()
