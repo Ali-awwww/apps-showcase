@@ -1011,6 +1011,90 @@ export function findPreAllowedApprovedMember(
   );
 }
 
+/**
+ * The creator's own member doc, if any: an approved doc with isCreator
+ * and userId === uid. (SPEC-SCR §2.2: either the synced userRooms entry
+ * with role 'creator' OR this doc identifies the creator.)
+ */
+export function findCreatorMember(
+  members: RoomMemberRecord[],
+  uid: string
+): RoomMemberRecord | null {
+  return (
+    members.find(
+      (m) => m.isCreator && m.userId === uid && m.status === 'approved'
+    ) ?? null
+  );
+}
+
+export function creatorMemberFromUserRoom(
+  userRoom: UserRoomRecord,
+  fallbackMemberId?: string
+): RoomMemberRecord {
+  return {
+    // A legacy synced entry may lack memberId — fall back to the local
+    // creator session's id so presence/messages never get an empty id.
+    id: userRoom.memberId ?? fallbackMemberId ?? '',
+    name: userRoom.memberName || 'منشئ الغرفة',
+    rank: userRoom.rank || DEFAULT_ROOM_RANKS[0],
+    status: 'approved',
+    roomCode: normalizeRoomCode(userRoom.roomCode),
+    preAllowed: true,
+    isCreator: true,
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+export interface CreatorEntryResolution {
+  canEnter: boolean;
+  member: RoomMemberRecord | null;
+  needsMemberLookup: boolean;
+}
+
+/**
+ * Decides whether the current user enters the room directly as its
+ * creator — on ANY visit (rooms list, search, link/QR, reload,
+ * post-creation), with no in-memory flag. (SPEC-SCR §2.2.)
+ *
+ * - When live member docs are available they decide: a creator doc for
+ *   the uid unlocks; a missing creator doc (deleted server-side) never
+ *   unlocks, even when the synced entry still says 'creator'.
+ * - Without member docs, a synced entry with role 'creator' unlocks when
+ *   it carries a creator token; without a token the caller must look the
+ *   member doc up live (needsMemberLookup) instead of guessing.
+ */
+export function resolveCreatorDirectEntry(args: {
+  userRoom?: UserRoomRecord | null;
+  members?: RoomMemberRecord[] | null;
+  uid?: string | null;
+  // Fix round (REVIEW N1): a legacy synced entry may lack memberId — the
+  // caller passes the local creator session's member id so the
+  // synthesized member never gets an empty id (same fallback as
+  // creatorMemberFromUserRoom).
+  fallbackMemberId?: string;
+}): CreatorEntryResolution {
+  const { userRoom, members, uid, fallbackMemberId } = args;
+  if (members) {
+    const live = uid ? findCreatorMember(members, uid) : null;
+    if (live) {
+      return { canEnter: true, member: live, needsMemberLookup: false };
+    }
+    return { canEnter: false, member: null, needsMemberLookup: false };
+  }
+  if (userRoom?.role === 'creator') {
+    if (userRoom.creatorToken) {
+      return {
+        canEnter: true,
+        member: creatorMemberFromUserRoom(userRoom, fallbackMemberId),
+        needsMemberLookup: false,
+      };
+    }
+    return { canEnter: false, member: null, needsMemberLookup: true };
+  }
+  return { canEnter: false, member: null, needsMemberLookup: false };
+}
+
 export interface ClaimPreAllowedMemberDeps {
   getUid?: () => string;
   updateMemberDoc?: (
@@ -1135,6 +1219,15 @@ export async function submitJoinRequest(
     if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
       throw err;
     }
+  }
+
+  // SPEC-SCR §2.2: the creator already owns his creator doc — he can never
+  // need a join request for his own room. Refuse before anything is created.
+  const creatorDoc = existingMembers.find(
+    (m) => m.isCreator && m.userId === uid
+  );
+  if (creatorDoc) {
+    throw new Error('أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
   }
 
   const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
@@ -1590,9 +1683,16 @@ export async function approveJoinRequest(
   }
 
   const requestNameLower = request.name.trim().toLowerCase();
-  const existingUserMember = existingMembers.find(
-    (m) => !m.isCreator && m.userId === requesterUid
+  // SPEC-SCR §2.1.6: if the requester already has the creator doc, match
+  // THAT doc — never create a second member doc for the same person.
+  const existingCreatorMember = existingMembers.find(
+    (m) => m.isCreator && m.userId === requesterUid
   );
+  const existingUserMember =
+    existingCreatorMember ??
+    existingMembers.find(
+      (m) => !m.isCreator && m.userId === requesterUid
+    );
   const unclaimedPreAllowedMatch = !existingUserMember
     ? existingMembers.find(
         (m) =>
@@ -2001,6 +2101,106 @@ export async function removeMember(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export interface HealCreatorDuplicatesDeps {
+  allocateDocId?: (collectionPath: string) => string;
+  commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
+}
+
+/**
+ * Self-heal for the duplicate in SPEC-SCR §2.1.6: when the creator enters,
+ * mark every extra non-creator APPROVED doc for the same uid as removed.
+ * The rules forbid the client from DELETING a member doc (developer-only),
+ * so the cleanup reuses the creator-proof batch path of removeMember: a
+ * 'remove_member' proof + status 'removed' + a history event. The members
+ * panel already hides status 'removed' docs, so the duplicate disappears
+ * from every view. Only docs for the creator's own uid are touched, never
+ * the creator doc itself, and nothing happens when the creator doc cannot
+ * be identified.
+ */
+export async function healCreatorDuplicateMembers(
+  roomId: string,
+  roomCode: string,
+  creatorToken: string,
+  creatorUid: string,
+  members: RoomMemberRecord[],
+  deps?: HealCreatorDuplicatesDeps
+): Promise<{ removedCount: number }> {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code || !creatorToken) {
+    return { removedCount: 0 };
+  }
+  const creatorDoc = members.find(
+    (m) => m.isCreator && m.userId === creatorUid && m.status === 'approved'
+  );
+  if (!creatorDoc) {
+    return { removedCount: 0 };
+  }
+  const duplicates = members.filter(
+    (m) =>
+      m.id !== creatorDoc.id &&
+      !m.isCreator &&
+      m.userId === creatorUid &&
+      m.status === 'approved'
+  );
+  if (duplicates.length === 0) {
+    return { removedCount: 0 };
+  }
+
+  const defaultBatcher = makeFirestoreBatchCommitter();
+  const allocateDocId =
+    deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+  const commitBatchOps =
+    deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+
+  const membersPath = `rooms/${validRoomId}/members`;
+  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
+  const historyPath = `rooms/${validRoomId}/memberHistory`;
+
+  const ops: RoomSettingsBatchOp[] = [];
+  for (const dup of duplicates) {
+    const proofId = allocateDocId(proofsPath);
+    ops.push({
+      kind: 'set',
+      collectionPath: proofsPath,
+      docId: proofId,
+      data: {
+        creatorToken,
+        action: 'remove_member',
+        targetId: dup.id,
+        ts: '__SERVER_TIMESTAMP__',
+      },
+    });
+    ops.push({
+      kind: 'update',
+      collectionPath: membersPath,
+      docId: dup.id,
+      data: {
+        status: 'removed',
+        proofId,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    });
+    ops.push({
+      kind: 'set',
+      collectionPath: historyPath,
+      docId: allocateDocId(historyPath),
+      data: {
+        memberId: dup.id,
+        memberName: dup.name,
+        eventType: 'removed',
+        rank: dup.rank,
+        roomCode: code,
+        proofId,
+        ts: '__SERVER_TIMESTAMP__',
+      },
+    });
+  }
+
+  await commitBatchOps(ops);
+  return { removedCount: duplicates.length };
 }
 
 export interface UpdateRoomSettingsInput {
