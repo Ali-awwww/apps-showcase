@@ -397,8 +397,9 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
 
     const panelHtml = renderToStaticMarkup(
       React.createElement(RoomMembersPanel, {
-        online: partitioned.online,
-        others: partitioned.others,
+        // SPEC-SCR §3.6: one list — the panel takes the unified entries,
+        // not two separate lists.
+        entries: partitioned.all,
         onClose: () => {},
       })
     );
@@ -476,7 +477,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
         onCreateRoom: () => {},
         onOpenJoinRequests: () => {},
         onOpenRoom: () => {},
-        onOpenRoomAsCreator: () => {},
       })
     );
     expect(accountHtml).toContain('تعديل الاسم والصورة في الغرف');
@@ -499,7 +499,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
         userRooms: [],
         onBackRooms: () => {},
         onCreateRoom: () => {},
-        onOpenRoomAsCreator: () => {},
+        onOpenRoom: () => {},
       })
     );
     expect(joinReqHtml).toContain('طلبات الدخول');
