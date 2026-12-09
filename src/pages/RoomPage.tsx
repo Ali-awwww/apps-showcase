@@ -12,6 +12,7 @@ import {
   QrCode,
   Send,
   Settings,
+  Share2,
   ShieldCheck,
   UserCheck,
   UserMinus,
@@ -48,8 +49,6 @@ import {
   type RoomMediaType,
 } from '../lib/media';
 import {
-  compareMembersForDisplay,
-  dedupeRoomMembers,
   partitionRoomMembersForPanel,
   PRESENCE_CLOCK_TICK_MS,
   PRESENCE_HEARTBEAT_MS,
@@ -74,6 +73,8 @@ import {
   clearVisitorSessionForRoom,
   creatorMemberFromUserRoom,
   DEFAULT_ROOM_RANKS,
+  deleteMessage,
+  editOwnMessage,
   findPreAllowedApprovedMember,
   getCreatorSessionForRoom,
   getRoomMemberById,
@@ -289,6 +290,31 @@ export function RoomPage({
   const [qrError, setQrError] = useState(false);
 
   const [membersPanelOpen, setMembersPanelOpen] = useState(false);
+  // SPEC-ROOMUX R1: share lives behind its own header button, exactly one
+  // panel open at a time (opening one closes the other).
+  const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  // SPEC-ROOMUX R3.3: message actions — session-only state, never persisted
+  // in the SCR resume (leaving mid-reply drops the target).
+  const [replyTarget, setReplyTarget] = useState<{
+    id: string;
+    senderName: string;
+    snippet: string;
+  } | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
+    null
+  );
+  const [messageActionError, setMessageActionError] = useState<{
+    messageId: string;
+    text: string;
+  } | null>(null);
+  const [messageActionBusyId, setMessageActionBusyId] = useState<string | null>(
+    null
+  );
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    string | null
+  >(null);
   const [presences, setPresences] = useState<RoomPresenceRecord[]>([]);
   const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
   const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
@@ -344,6 +370,11 @@ export function RoomPage({
       resumeScrollDoneRef.current = false;
       setPresences([]);
       setMembersPanelOpen(false);
+      setSharePanelOpen(false);
+      setReplyTarget(null);
+      setEditingMessageId(null);
+      setConfirmingDeleteId(null);
+      setMessageActionError(null);
       if (!hasInitialMatch) {
         setVerifiedCode(null);
         setActiveMember(null);
@@ -1059,9 +1090,11 @@ export function RoomPage({
     }
   }, [gateStep, authSession.user, roomId]);
 
-  // SPEC-SCR §3: restore the reading position once, after the messages
-  // have loaded (the route-change scroll-to-top and the first-load
-  // auto-scroll both run before this).
+  // SPEC-SCR §3 + SPEC-ROOMUX R2: on entry, restore the reading position
+  // once, after the messages have loaded; with no resume position, land
+  // on the last message instead. Once per visit (resumeScrollDoneRef) —
+  // it never re-fires on re-renders and never fights the new-message
+  // auto-scroll (which only fires when the count grows from > 0).
   useEffect(() => {
     if (gateStep !== 'unlocked' || messagesLoading || messages.length === 0) {
       return;
@@ -1069,11 +1102,15 @@ export function RoomPage({
     if (resumeScrollDoneRef.current) return;
     resumeScrollDoneRef.current = true;
     const uid = authSession.user?.uid;
-    if (!uid) return;
-    const resume = readResumeState(uid);
+    const resume = uid ? readResumeState(uid) : null;
     if (resume && resume.roomId === roomId && resume.scrollY > 0) {
       window.scrollTo({ top: resume.scrollY, behavior: 'auto' });
+      return;
     }
+    messagesEndRef.current?.scrollIntoView({
+      behavior: 'auto',
+      block: 'nearest',
+    });
   }, [
     gateStep,
     messagesLoading,
@@ -1115,6 +1152,17 @@ export function RoomPage({
     return map;
   }, [members]);
 
+  // SPEC-ROOMUX R3.3: resolve a reply's quote target from the loaded
+  // messages; a target that is gone (deleted) or not loaded renders no
+  // quote block at all — never a placeholder.
+  const messagesById = useMemo(() => {
+    const map = new Map<string, RoomMessageRecord>();
+    for (const m of messages) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [messages]);
+
   const presenceByMemberId = useMemo(() => {
     const map = new Map<string, RoomPresenceRecord>();
     for (const p of presences) {
@@ -1124,22 +1172,6 @@ export function RoomPage({
     }
     return map;
   }, [presences]);
-
-  // SPEC-SCR §3.6: ONE deduped, ordered list of distinct people (creator
-  // first, then rank, then name) for the bottom list — the same survivors
-  // as the panel. A duplicate record never becomes a second person.
-  const orderedMembers = useMemo(() => {
-    const deduped = [...dedupeRoomMembers(members)].sort((a, b) =>
-      compareMembersForDisplay(a, b, activeRanks)
-    );
-    if (deduped.length > 0) {
-      return deduped;
-    }
-    if (!isCreatorActive && activeMember && activeMember.status === 'approved') {
-      return [activeMember];
-    }
-    return deduped;
-  }, [members, isCreatorActive, activeMember, activeRanks]);
 
   const partitionedMembers = useMemo(() => {
     const baseMembers =
@@ -1152,11 +1184,6 @@ export function RoomPage({
       activeRanks
     );
   }, [members, activeMember, presences, presenceNowMs, activeRanks]);
-
-  const onlineMemberIdSet = useMemo(
-    () => new Set(partitionedMembers.online.map((item) => item.memberId)),
-    [partitionedMembers.online]
-  );
 
   const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
@@ -1606,8 +1633,10 @@ export function RoomPage({
         senderAvatarUrl: senderAvatar.avatarUrl,
         ...(trimmedText ? { text: trimmedText } : {}),
         ...(uploadedMedia ? uploadedMedia : {}),
+        ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
       });
       setMessageText('');
+      setReplyTarget(null);
       // SPEC-SCR §3: a sent message is no longer a draft — clear it so
       // the next visit does not resurrect it.
       if (authSession.user) {
@@ -1642,6 +1671,84 @@ export function RoomPage({
       e.preventDefault();
       void submitMessage();
     }
+  };
+
+  const toggleMembersPanel = () => {
+    setSharePanelOpen(false);
+    setMembersPanelOpen((prev) => !prev);
+  };
+
+  const toggleSharePanel = () => {
+    setMembersPanelOpen(false);
+    setSharePanelOpen((prev) => !prev);
+  };
+
+  // SPEC-ROOMUX R3.3: reply / edit / delete handlers.
+  const handleReplyToMessage = (msg: RoomMessageRecord) => {
+    const snippet = msg.text
+      ? msg.text.slice(0, 60)
+      : msg.mediaType === 'video'
+        ? 'فيديو'
+        : 'صورة';
+    setReplyTarget({ id: msg.id, senderName: msg.senderName, snippet });
+    setMessageActionError(null);
+  };
+
+  const handleStartEditMessage = (msg: RoomMessageRecord) => {
+    setEditingMessageId(msg.id);
+    setEditDraft(msg.text);
+    setConfirmingDeleteId(null);
+    setMessageActionError(null);
+  };
+
+  const handleSaveEditMessage = async (msg: RoomMessageRecord) => {
+    if (!verifiedCode || messageActionBusyId) return;
+    setMessageActionBusyId(msg.id);
+    setMessageActionError(null);
+    try {
+      await editOwnMessage(roomId, verifiedCode, msg.id, { text: editDraft });
+      setEditingMessageId(null);
+    } catch (err) {
+      setMessageActionError({
+        messageId: msg.id,
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر تعديل الرسالة.',
+      });
+    } finally {
+      setMessageActionBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteMessage = async (msg: RoomMessageRecord) => {
+    if (!verifiedCode || messageActionBusyId) return;
+    setMessageActionBusyId(msg.id);
+    setMessageActionError(null);
+    try {
+      await deleteMessage(roomId, verifiedCode, msg.id);
+      setConfirmingDeleteId(null);
+    } catch (err) {
+      setMessageActionError({
+        messageId: msg.id,
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر حذف الرسالة.',
+      });
+    } finally {
+      setMessageActionBusyId(null);
+    }
+  };
+
+  const handleJumpToMessage = (messageId: string) => {
+    const el = document.getElementById(`room-message-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMessageId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMessageId((prev) => (prev === messageId ? null : prev));
+    }, 2000);
   };
 
   const handleCreatorChangeRank = async (
@@ -1873,11 +1980,31 @@ export function RoomPage({
                 liveMember?.avatarUrl ??
                 livePresence?.avatarUrl ??
                 msg.senderAvatarUrl;
+              // SPEC-ROOMUX R3.3: own = same senderUid, or same member doc
+              // (older records always carry senderUid; memberId is the
+              // fallback). The creator may delete any message in his room.
+              const isOwn =
+                (msg.senderUid !== undefined &&
+                  msg.senderUid === authSession.user?.uid) ||
+                (activeMember !== null && msg.memberId === activeMember.id);
+              const replyTargetMsg = msg.replyToMessageId
+                ? messagesById.get(msg.replyToMessageId)
+                : undefined;
+              const canDeleteMessage = isOwn || isCreatorActive;
+              const isEditing = editingMessageId === msg.id;
+              const isConfirmingDelete = confirmingDeleteId === msg.id;
+              const isActionBusy = messageActionBusyId === msg.id;
+              const isHighlighted = highlightedMessageId === msg.id;
 
               return (
                 <li
                   key={msg.id}
-                  className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-1.5"
+                  id={`room-message-${msg.id}`}
+                  className={`rounded-xl bg-[#050d20]/85 border p-4 space-y-1.5 transition-colors ${
+                    isHighlighted
+                      ? 'border-amber-300/70 ring-2 ring-amber-300/40'
+                      : 'border-sky-400/20'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1902,21 +2029,138 @@ export function RoomPage({
                         </>
                       )}
                     </div>
-                    <time className="text-slate-400 font-mono-tabular">
-                      {formatMessageTime(msg.ts)}
-                    </time>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <time className="text-slate-400 font-mono-tabular">
+                        {formatMessageTime(msg.ts)}
+                      </time>
+                      {msg.edited && (
+                        <span className="text-slate-500">معدّلة</span>
+                      )}
+                    </div>
                   </div>
+                  {replyTargetMsg && (
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToMessage(replyTargetMsg.id)}
+                      aria-label={`الانتقال إلى الرسالة المقتبسة من ${replyTargetMsg.senderName}`}
+                      className="block w-full text-right rounded-lg bg-[#071127] border border-sky-400/25 px-3 py-2 text-xs text-slate-300 hover:border-[#00b4ff] transition-colors"
+                    >
+                      <span className="font-bold text-sky-300">
+                        {replyTargetMsg.senderName}
+                      </span>
+                      <span className="text-slate-500"> · </span>
+                      <span className="break-words">
+                        {replyTargetMsg.text
+                          ? replyTargetMsg.text.slice(0, 60)
+                          : replyTargetMsg.mediaType === 'video'
+                            ? 'فيديو'
+                            : 'صورة'}
+                      </span>
+                    </button>
+                  )}
                   <RoomMessageMedia
                     mediaType={msg.mediaType}
                     mediaUrl={msg.mediaUrl}
                     mediaThumbUrl={msg.mediaThumbUrl}
                     caption={msg.text}
                   />
-                  {msg.text && (
-                    <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
-                      {msg.text}
-                    </p>
+                  {isEditing ? (
+                    <div className="space-y-2 pt-1">
+                      <textarea
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        maxLength={MESSAGE_CONSTRAINTS.textMaxLength}
+                        rows={2}
+                        aria-label="تعديل الرسالة"
+                        className="w-full min-h-[46px] px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditMessage(msg)}
+                          disabled={isActionBusy || !editDraft.trim()}
+                          className="cyber-btn-primary min-h-[36px] px-4 py-1.5 rounded-xl font-bold text-xs inline-flex items-center justify-center disabled:opacity-60"
+                        >
+                          <span>{isActionBusy ? 'جاري الحفظ...' : 'حفظ'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMessageId(null)}
+                          disabled={isActionBusy}
+                          className="min-h-[36px] px-4 py-1.5 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center justify-center disabled:opacity-60"
+                        >
+                          <span>إلغاء</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {msg.text && (
+                        <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                          {msg.text}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleReplyToMessage(msg)}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors"
+                        >
+                          رد
+                        </button>
+                        {isOwn && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditMessage(msg)}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors"
+                          >
+                            تعديل
+                          </button>
+                        )}
+                        {canDeleteMessage &&
+                          (isConfirmingDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmDeleteMessage(msg)}
+                                disabled={isActionBusy}
+                                className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold text-rose-100 bg-rose-900/60 hover:bg-rose-800/70 border border-rose-400/40 transition-colors disabled:opacity-60"
+                              >
+                                {isActionBusy ? 'جاري الحذف...' : 'تأكيد الحذف؟'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingDeleteId(null)}
+                                disabled={isActionBusy}
+                                className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-200 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-60"
+                              >
+                                إلغاء
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmingDeleteId(msg.id);
+                                setMessageActionError(null);
+                              }}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-300 hover:text-rose-100 hover:bg-rose-400/10 transition-colors"
+                            >
+                              حذف
+                            </button>
+                          ))}
+                      </div>
+                    </>
                   )}
+                  {messageActionError &&
+                    messageActionError.messageId === msg.id && (
+                      <div
+                        role="alert"
+                        className="rounded-lg p-2 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-xs"
+                      >
+                        {messageActionError.text}
+                      </div>
+                    )}
                 </li>
               );
             })}
@@ -1951,6 +2195,25 @@ export function RoomPage({
             <span className="text-amber-300 font-semibold">
               {activeMember.rank}
             </span>
+          </div>
+        )}
+
+        {replyTarget && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#071127] border border-sky-400/25 px-3 py-2 text-xs sm:text-sm">
+            <span className="text-slate-200 min-w-0">
+              <span className="font-bold text-sky-300">
+                الرد على {replyTarget.senderName}:
+              </span>{' '}
+              <span className="break-words">{replyTarget.snippet}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-sky-400/30 bg-[#050d20] text-slate-300 hover:text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>إلغاء</span>
+            </button>
           </div>
         )}
 
@@ -2096,115 +2359,21 @@ export function RoomPage({
     </section>
   );
 
-  const membersSection = (
-    <section
-      aria-label="الأعضاء والرتب"
-      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-400/15">
-        <div className="flex items-center gap-2 font-display font-bold text-lg text-white">
-          <Users className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
-          <h2>قائمة الأعضاء ورتبهم</h2>
-        </div>
-
-        {isCreatorActive && (
-          <button
-            type="button"
-            onClick={() => onOpenJoinRequests(roomId)}
-            className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-          >
-            <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-            <span>
-              طلبات الدخول{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
-            </span>
-          </button>
-        )}
-      </div>
-
-      {memberActionError && (
-        <div
-          role="alert"
-          className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
-        >
-          {memberActionError}
-        </div>
-      )}
-
-      {orderedMembers.length === 0 ? (
-        <p className="text-sm text-slate-400">لا يوجد أعضاء مسجلون حالياً.</p>
-      ) : (
-        <ul className="space-y-2">
-          {orderedMembers.map((member) => {
-            const isBusy = memberBusyId === member.id;
-            return (
-              <li
-                key={member.id}
-                className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-              >
-                <div className="flex flex-wrap items-center gap-2.5 text-sm">
-                  <MemberAvatar
-                    name={member.name}
-                    avatarType={member.avatarType}
-                    avatarIcon={member.avatarIcon}
-                    avatarUrl={member.avatarUrl}
-                    size="sm"
-                    online={onlineMemberIdSet.has(member.id)}
-                  />
-                  <span className="font-display font-bold text-white">
-                    {member.name}
-                  </span>
-                  <span className="text-slate-500" aria-hidden="true">·</span>
-                  <span className="text-amber-300 font-semibold">{member.rank}</span>
-                  {member.isCreator && (
-                    <>
-                      <span className="text-slate-500" aria-hidden="true">·</span>
-                      <span className="text-xs text-emerald-300">منشئ الغرفة</span>
-                    </>
-                  )}
-                </div>
-
-                {isCreatorActive && !member.isCreator && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label={`تغيير رتبة ${member.name}`}
-                      value={member.rank}
-                      onChange={(e) =>
-                        void handleCreatorChangeRank(member, e.target.value)
-                      }
-                      disabled={isBusy}
-                      className="min-h-[38px] px-3 py-1 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
-                    >
-                      {activeRanks.map((r) => (
-                        <option key={r} value={r}>
-                          {r}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleCreatorRemoveMember(member)}
-                      disabled={isBusy}
-                      className="min-h-[38px] px-3 py-1 rounded-xl border border-rose-400/40 bg-rose-950/40 hover:bg-rose-900/60 text-rose-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
-                    >
-                      <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>إخراج</span>
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-
   const shareSection = (
     <section className="space-y-4">
-      <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-        طرق مشاركة الغرفة
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+          طرق مشاركة الغرفة
+        </h2>
+        <button
+          type="button"
+          onClick={() => setSharePanelOpen(false)}
+          aria-label="إغلاق لوحة المشاركة"
+          className="min-h-[36px] min-w-[36px] px-2.5 py-1 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-300 hover:text-white hover:border-[#00b4ff] inline-flex items-center justify-center transition-colors shrink-0"
+        >
+          <X className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* 1. Room Code + Copy */}
@@ -2433,11 +2602,12 @@ export function RoomPage({
                 !needsOnboarding &&
                 isAuthenticatedSession(authSession) &&
                 !isSuspendedSession(authSession) && (
-                  <button
-                    type="button"
-                    onClick={() => setMembersPanelOpen((prev) => !prev)}
-                    aria-expanded={membersPanelOpen}
-                    aria-controls="room-members-panel"
+                  <>
+                    <button
+                      type="button"
+                      onClick={toggleMembersPanel}
+                      aria-expanded={membersPanelOpen}
+                      aria-controls="room-members-panel"
                     className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0"
                   >
                     <Users className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
@@ -2453,6 +2623,17 @@ export function RoomPage({
                       {partitionedMembers.online.length}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={toggleSharePanel}
+                    aria-expanded={sharePanelOpen}
+                    aria-controls="room-share-panel"
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0"
+                  >
+                    <Share2 className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+                    <span>مشاركة</span>
+                  </button>
+                  </>
                 )}
             </div>
             {roomInfo?.description && (
@@ -2471,7 +2652,35 @@ export function RoomPage({
             <RoomMembersPanel
               entries={partitionedMembers.all}
               onClose={() => setMembersPanelOpen(false)}
+              members={members}
+              isCreator={isCreatorActive}
+              activeRanks={activeRanks}
+              pendingRequestsCount={pendingRequestsCount}
+              memberBusyId={memberBusyId}
+              memberActionError={memberActionError}
+              onOpenJoinRequests={() => onOpenJoinRequests(roomId)}
+              onChangeRank={(member, nextRank) =>
+                void handleCreatorChangeRank(member, nextRank)
+              }
+              onRemoveMember={(member) =>
+                void handleCreatorRemoveMember(member)
+              }
             />
+          )}
+
+        {sharePanelOpen &&
+          gateStep === 'unlocked' &&
+          !needsOnboarding &&
+          isAuthenticatedSession(authSession) &&
+          !isSuspendedSession(authSession) && (
+            <div
+              id="room-share-panel"
+              role="region"
+              aria-label="لوحة مشاركة الغرفة"
+              className="mt-6 pt-5 border-t border-sky-400/20"
+            >
+              {shareSection}
+            </div>
           )}
       </section>
 
@@ -2763,21 +2972,10 @@ export function RoomPage({
         </section>
       )}
 
-      {!needsOnboarding &&
-        gateStep === 'unlocked' &&
-        (hasInitialMatch ? (
-          <>
-            {shareSection}
-            {chatSection}
-            {membersSection}
-          </>
-        ) : (
-          <>
-            {chatSection}
-            {membersSection}
-            {shareSection}
-          </>
-        ))}
+      {/* SPEC-ROOMUX R1.1: the chat is the ONLY section in the page scroll
+          flow. Members and share live behind header buttons and never
+          appear by scrolling. */}
+      {!needsOnboarding && gateStep === 'unlocked' && chatSection}
         </>
       )}
     </main>
