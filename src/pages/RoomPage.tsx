@@ -48,12 +48,20 @@ import {
   type RoomMediaType,
 } from '../lib/media';
 import {
+  compareMembersForDisplay,
+  dedupeRoomMembers,
   partitionRoomMembersForPanel,
   PRESENCE_CLOCK_TICK_MS,
   PRESENCE_HEARTBEAT_MS,
+  PRESENCE_TIMEOUT_MS,
   type RoomPresenceRecord,
 } from '../lib/presence';
 import { buildRoomShareUrl, copyText } from '../lib/share';
+import {
+  clearResumeDraft,
+  readResumeState,
+  saveResumeState,
+} from '../services/resume';
 import {
   isAuthenticatedSession,
   isSuspendedSession,
@@ -64,16 +72,19 @@ import {
 import {
   claimPreAllowedMember,
   clearVisitorSessionForRoom,
+  creatorMemberFromUserRoom,
   DEFAULT_ROOM_RANKS,
   findPreAllowedApprovedMember,
   getCreatorSessionForRoom,
   getRoomMemberById,
   getVisitorSessionForRoom,
+  healCreatorDuplicateMembers,
   markRoomPresenceOffline,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
   removeMember,
   repairRoomCodeSync,
+  resolveCreatorDirectEntry,
   saveVisitorSessionForRoom,
   sendRoomMessage,
   submitJoinRequest,
@@ -120,7 +131,6 @@ interface RoomPageProps {
   authSession: AuthSessionState;
   userRooms: UserRoomRecord[];
   initialRoom?: CreatedRoomPayload | null;
-  forceCreatorAccess?: boolean;
   onBackHome: () => void;
   onBackRooms: () => void;
   onCreateAnother: () => void;
@@ -133,7 +143,6 @@ export function RoomPage({
   authSession,
   userRooms,
   initialRoom,
-  forceCreatorAccess = false,
   onBackHome,
   onBackRooms,
   onCreateAnother,
@@ -166,8 +175,11 @@ export function RoomPage({
     return getCreatorSessionForRoom(roomId);
   }, [roomId, syncedUserRoom]);
 
+  // SPEC-SCR §2.2: the creator enters directly — derived from the synced
+  // users/{uid}/rooms entry (role 'creator'), never from an in-memory flag.
   const shouldEnterDirectlyAsCreator =
-    hasInitialMatch || (forceCreatorAccess && Boolean(savedCreatorSession));
+    hasInitialMatch ||
+    (syncedUserRoom?.role === 'creator' && Boolean(savedCreatorSession));
 
   const initialCreatorMember: RoomMemberRecord | null = useMemo(() => {
     if (hasInitialMatch && initialRoom) {
@@ -192,21 +204,11 @@ export function RoomPage({
         updatedAt: null,
       };
     }
-    if (forceCreatorAccess && savedCreatorSession) {
-      return {
-        id: savedCreatorSession.creatorMemberId,
-        name: savedCreatorSession.creatorName,
-        rank: savedCreatorSession.ranks[0] ?? 'قائد',
-        status: 'approved',
-        roomCode: normalizeRoomCode(savedCreatorSession.code),
-        preAllowed: true,
-        isCreator: true,
-        createdAt: null,
-        updatedAt: null,
-      };
+    if (syncedUserRoom?.role === 'creator' && savedCreatorSession) {
+      return creatorMemberFromUserRoom(syncedUserRoom, savedCreatorSession?.creatorMemberId);
     }
     return null;
-  }, [hasInitialMatch, initialRoom, forceCreatorAccess, savedCreatorSession]);
+  }, [hasInitialMatch, initialRoom, syncedUserRoom, savedCreatorSession]);
 
   const [roomInfo, setRoomInfo] = useState<RoomSearchResult | null>(() => {
     if (hasInitialMatch && initialRoom) {
@@ -226,7 +228,7 @@ export function RoomPage({
 
   const [verifiedCode, setVerifiedCode] = useState<string | null>(() => {
     if (hasInitialMatch && initialRoom) return normalizeRoomCode(initialRoom.code);
-    if (forceCreatorAccess && savedCreatorSession) {
+    if (syncedUserRoom?.role === 'creator' && savedCreatorSession) {
       return normalizeRoomCode(savedCreatorSession.code);
     }
     return null;
@@ -294,6 +296,16 @@ export function RoomPage({
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const prevMessageCountRef = useRef<number>(0);
+  // SPEC-SCR §3 (resume): latest draft + uid for the unmount/pagehide
+  // save — refs so the cleanup reads the live values, not a stale closure.
+  const messageTextRef = useRef(messageText);
+  messageTextRef.current = messageText;
+  const currentUidRef = useRef<string | null>(authSession.user?.uid ?? null);
+  currentUidRef.current = authSession.user?.uid ?? null;
+  const resumeRestoredRef = useRef<string | null>(null);
+  const resumeScrollDoneRef = useRef(false);
+  // SPEC-SCR §2.2: heal the creator's duplicate member docs once per visit.
+  const healedRoomRef = useRef<string | null>(null);
 
   const roomUrl = useMemo(() => buildRoomShareUrl(roomId), [roomId]);
 
@@ -327,6 +339,9 @@ export function RoomPage({
   useEffect(() => {
     if (authSession.authReady && !authSession.user) {
       hydratedSyncedRoomRef.current = null;
+      healedRoomRef.current = null;
+      resumeRestoredRef.current = null;
+      resumeScrollDoneRef.current = false;
       setPresences([]);
       setMembersPanelOpen(false);
       if (!hasInitialMatch) {
@@ -367,27 +382,53 @@ export function RoomPage({
 
     let cancelled = false;
 
-    if (
-      syncedUserRoom.role === 'creator' &&
-      forceCreatorAccess &&
-      syncedUserRoom.creatorToken
-    ) {
-      const normalizedSyncedCode = normalizeRoomCode(syncedUserRoom.roomCode);
-      hydratedSyncedRoomRef.current = hydrateKey;
-      setVerifiedCode(normalizedSyncedCode);
-      setIsCreatorActive(true);
-      setActiveMember({
-        id: syncedUserRoom.memberId ?? '',
-        name: syncedUserRoom.memberName || 'منشئ الغرفة',
-        rank: syncedUserRoom.rank || activeRanks[0] || 'قائد',
-        status: 'approved',
-        roomCode: normalizedSyncedCode,
-        preAllowed: true,
-        isCreator: true,
-        createdAt: null,
-        updatedAt: null,
+    // SPEC-SCR §2.2: a synced entry with role 'creator' unlocks directly
+    // on ANY visit — no code, no join request, no in-memory flag.
+    // Fix round (REVIEW N1): the shipped path goes through the tested
+    // resolver contract (resolveCreatorDirectEntry) — no inline
+    // re-implementation that can drift from the tested contract.
+    if (syncedUserRoom.role === 'creator') {
+      const creatorResolution = resolveCreatorDirectEntry({
+        userRoom: syncedUserRoom,
+        uid: authSession.user.uid,
+        fallbackMemberId: savedCreatorSession?.creatorMemberId,
       });
-      setGateStep('unlocked');
+      if (creatorResolution.canEnter && creatorResolution.member) {
+        const normalizedSyncedCode = normalizeRoomCode(syncedUserRoom.roomCode);
+        hydratedSyncedRoomRef.current = hydrateKey;
+        setVerifiedCode(normalizedSyncedCode);
+        setIsCreatorActive(true);
+        setActiveMember(creatorResolution.member);
+        setGateStep('unlocked');
+        return;
+      }
+      // No token on the synced entry: verify against the live member docs
+      // before unlocking — a creator doc deleted server-side must not unlock.
+      hydratedSyncedRoomRef.current = hydrateKey;
+      void verifyRoomCodeAndFetchMembers(
+        roomId,
+        normalizeRoomCode(syncedUserRoom.roomCode)
+      )
+        .then((roomMembers) => {
+          if (cancelled || !authSession.user) return;
+          const liveResolution = resolveCreatorDirectEntry({
+            userRoom: syncedUserRoom,
+            members: roomMembers,
+            uid: authSession.user.uid,
+          });
+          if (!liveResolution.canEnter || !liveResolution.member) return;
+          setVerifiedCode(
+            normalizeRoomCode(
+              liveResolution.member.roomCode || syncedUserRoom.roomCode
+            )
+          );
+          setIsCreatorActive(true);
+          setActiveMember(liveResolution.member);
+          setGateStep('unlocked');
+        })
+        .catch(() => {
+          // Stay at the code gate; the user can proceed manually.
+        });
       return;
     }
 
@@ -398,7 +439,7 @@ export function RoomPage({
     if (syncedUserRoom.role === 'member' && syncedUserRoom.memberId) {
       hydratedSyncedRoomRef.current = hydrateKey;
       void getRoomMemberById(roomId, syncedUserRoom.memberId)
-        .then((member) => {
+        .then(async (member) => {
           if (cancelled || !member) return;
           const liveCode = normalizeRoomCode(
             member.roomCode || syncedUserRoom.roomCode
@@ -419,6 +460,34 @@ export function RoomPage({
               });
             }
           } else {
+            // SPEC-SCR §3.6.3.5: keep the synced entry on the live code —
+            // the members list rule requires entry.roomCode == live code.
+            // A stale entry (e.g. after a creator code repair, which
+            // rewrites member docs but not members' entries) would
+            // otherwise lock this member out of the list he can enter.
+            // Awaited BEFORE unlocking, so the members subscription
+            // (which starts on unlock) always sees a fresh code.
+            if (
+              authSession.user &&
+              normalizeRoomCode(syncedUserRoom.roomCode) !== liveCode
+            ) {
+              try {
+                await upsertUserRoomEntry(authSession.user.uid, {
+                  roomId,
+                  roomName:
+                    roomInfo?.name || syncedUserRoom.roomName || roomId,
+                  role: 'member',
+                  roomCode: liveCode,
+                  memberId: member.id,
+                  memberName: member.name,
+                  rank: member.rank,
+                });
+              } catch {
+                // Entry stays stale; the user can still enter the room.
+                // Best-effort — entry never blocks entry.
+              }
+            }
+            if (cancelled) return;
             setActiveMember(member);
             setGateStep('unlocked');
           }
@@ -449,7 +518,6 @@ export function RoomPage({
     hasInitialMatch,
     syncedUserRoom,
     roomId,
-    forceCreatorAccess,
     gateStep,
     activeRanks,
     roomInfo?.name,
@@ -538,6 +606,15 @@ export function RoomPage({
       pendingRequestId,
       (decision) => {
         if (!decision) return;
+        // SPEC-SCR §2.2: a legacy pending entry for a creator must never
+        // downgrade the synced role to 'member' — the approval confirms
+        // the creator doc. Unlock as creator and leave the entry alone.
+        if (syncedUserRoom?.role === 'creator') {
+          setIsCreatorActive(true);
+          setActiveMember(creatorMemberFromUserRoom(syncedUserRoom, savedCreatorSession?.creatorMemberId));
+          setGateStep('unlocked');
+          return;
+        }
         if (decision.status === 'approved' && decision.memberId) {
           const latestCode = verifiedCode;
           const approvedMember: RoomMemberRecord = {
@@ -608,7 +685,7 @@ export function RoomPage({
     pendingRequestId,
     verifiedCode,
     roomInfo?.name,
-    syncedUserRoom?.roomName,
+    syncedUserRoom,
   ]);
 
   // Real-time messages, members, own member status, and pending requests count once unlocked.
@@ -641,14 +718,15 @@ export function RoomPage({
       }
     );
 
+    // SPEC-SCR §3.6.3.5: every approved member lists every approved
+    // member — the old viewer-only scoping hid everyone except the viewer
+    // (and made the creator tag impossible in the bottom list).
     const unsubMembers = subscribeRoomMembers(
       roomId,
       verifiedCode,
       (list) => {
         setMembers(list);
-      },
-      undefined,
-      isCreatorActive ? undefined : { ownerUserId: uid }
+      }
     );
 
     let unsubOwnMember: (() => void) | undefined;
@@ -931,6 +1009,104 @@ export function RoomPage({
     prevMessageCountRef.current = messages.length;
   }, [messages.length]);
 
+  // SPEC-SCR §2.2: when the creator enters, mark any extra non-creator
+  // APPROVED docs for his uid as 'removed' (rules forbid deleting member
+  // docs, so cleanup reuses the creator-proof batch path). Once per
+  // visit, fire-and-forget — entry never depends on it.
+  // Fix round (REVIEW N2): the token comes from the synced userRooms
+  // entry first, so the heal runs on a fresh device/browser too — the
+  // local creator session is only the fallback.
+  useEffect(() => {
+    if (!isCreatorActive || gateStep !== 'unlocked' || !verifiedCode) return;
+    if (!authSession.user) return;
+    const healToken =
+      syncedUserRoom?.creatorToken ?? savedCreatorSession?.creatorToken;
+    if (!healToken) return;
+    if (members.length === 0) return;
+    const healKey = `${authSession.user.uid}:${roomId}`;
+    if (healedRoomRef.current === healKey) return;
+    healedRoomRef.current = healKey;
+    void healCreatorDuplicateMembers(
+      roomId,
+      verifiedCode,
+      healToken,
+      authSession.user.uid,
+      members
+    ).catch(() => {
+      // Best-effort cleanup; entry never depends on it.
+    });
+  }, [
+    isCreatorActive,
+    gateStep,
+    verifiedCode,
+    authSession.user,
+    syncedUserRoom,
+    savedCreatorSession,
+    members,
+    roomId,
+  ]);
+
+  // SPEC-SCR §3: restore the unsent draft once per room visit, into the
+  // empty input only — never overwrite what the user already typed.
+  useEffect(() => {
+    if (gateStep !== 'unlocked' || !authSession.user) return;
+    const key = `${authSession.user.uid}:${roomId}`;
+    if (resumeRestoredRef.current === key) return;
+    resumeRestoredRef.current = key;
+    const resume = readResumeState(authSession.user.uid);
+    if (resume && resume.roomId === roomId && resume.draft) {
+      setMessageText((prev) => (prev ? prev : resume.draft));
+    }
+  }, [gateStep, authSession.user, roomId]);
+
+  // SPEC-SCR §3: restore the reading position once, after the messages
+  // have loaded (the route-change scroll-to-top and the first-load
+  // auto-scroll both run before this).
+  useEffect(() => {
+    if (gateStep !== 'unlocked' || messagesLoading || messages.length === 0) {
+      return;
+    }
+    if (resumeScrollDoneRef.current) return;
+    resumeScrollDoneRef.current = true;
+    const uid = authSession.user?.uid;
+    if (!uid) return;
+    const resume = readResumeState(uid);
+    if (resume && resume.roomId === roomId && resume.scrollY > 0) {
+      window.scrollTo({ top: resume.scrollY, behavior: 'auto' });
+    }
+  }, [
+    gateStep,
+    messagesLoading,
+    messages.length,
+    authSession.user,
+    roomId,
+  ]);
+
+  // SPEC-SCR §3: remember where the user left off — save on leaving the
+  // room (unmount / tab close). The save reads the live uid via
+  // currentUidRef: after logout the uid is null and nothing is saved,
+  // so logoutAccount's resume clear is never undone by a stale cleanup.
+  useEffect(() => {
+    const uid = authSession.user?.uid;
+    if (!uid || gateStep !== 'unlocked') return;
+    const save = () => {
+      const liveUid = currentUidRef.current;
+      if (!liveUid || liveUid !== uid) return;
+      saveResumeState(liveUid, {
+        roomId,
+        roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+        scrollY: window.scrollY,
+        draft: messageTextRef.current,
+        updatedAt: Date.now(),
+      });
+    };
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [authSession.user, gateStep, roomId, roomInfo?.name]);
+
   const membersById = useMemo(() => {
     const map = new Map<string, RoomMemberRecord>();
     for (const m of members) {
@@ -949,22 +1125,33 @@ export function RoomPage({
     return map;
   }, [presences]);
 
-  const activeApprovedMembers = useMemo(() => {
-    const approved = members.filter((m) => m.status === 'approved');
-    if (approved.length > 0) {
-      return approved;
+  // SPEC-SCR §3.6: ONE deduped, ordered list of distinct people (creator
+  // first, then rank, then name) for the bottom list — the same survivors
+  // as the panel. A duplicate record never becomes a second person.
+  const orderedMembers = useMemo(() => {
+    const deduped = [...dedupeRoomMembers(members)].sort((a, b) =>
+      compareMembersForDisplay(a, b, activeRanks)
+    );
+    if (deduped.length > 0) {
+      return deduped;
     }
     if (!isCreatorActive && activeMember && activeMember.status === 'approved') {
       return [activeMember];
     }
-    return approved;
-  }, [members, isCreatorActive, activeMember]);
+    return deduped;
+  }, [members, isCreatorActive, activeMember, activeRanks]);
 
   const partitionedMembers = useMemo(() => {
     const baseMembers =
       members.length > 0 ? members : activeMember ? [activeMember] : [];
-    return partitionRoomMembersForPanel(baseMembers, presences, presenceNowMs);
-  }, [members, activeMember, presences, presenceNowMs]);
+    return partitionRoomMembersForPanel(
+      baseMembers,
+      presences,
+      presenceNowMs,
+      PRESENCE_TIMEOUT_MS,
+      activeRanks
+    );
+  }, [members, activeMember, presences, presenceNowMs, activeRanks]);
 
   const onlineMemberIdSet = useMemo(
     () => new Set(partitionedMembers.online.map((item) => item.memberId)),
@@ -992,6 +1179,61 @@ export function RoomPage({
 
       setVerifiedCode(candidate);
       setCodeInput('');
+
+      // SPEC-SCR §2.2: the creator enters directly after the code too —
+      // the synced entry or his own creator doc is enough; never the
+      // join-request form. Runs BEFORE the synced-room branch (which
+      // excludes creators) and the own-member lookup (which excludes
+      // creator docs).
+      // Fix round (REVIEW N1): decided through the tested resolver
+      // contract, keeping the old precedence (a live creator doc wins
+      // when present). A synced creator entry WITH a token unlocks
+      // directly (SPEC-SCR §2.2 — either identifier is sufficient); a
+      // synced entry WITHOUT a token is decided by the live member docs
+      // just fetched, exactly like the hydration branch — so a
+      // token-less entry with no live creator doc no longer unlocks
+      // here either.
+      if (authSession.user) {
+        const uid = authSession.user.uid;
+        const creatorFromSynced =
+          syncedUserRoom?.role === 'creator' ? syncedUserRoom : null;
+        const liveResolution = resolveCreatorDirectEntry({
+          members: roomMembers,
+          uid,
+        });
+        let resolvedMember = liveResolution.member;
+        if (!resolvedMember && creatorFromSynced) {
+          resolvedMember = resolveCreatorDirectEntry({
+            userRoom: creatorFromSynced,
+            uid,
+            fallbackMemberId: savedCreatorSession?.creatorMemberId,
+          }).member;
+        }
+        if (resolvedMember) {
+          setIsCreatorActive(true);
+          setActiveMember(resolvedMember);
+          setGateStep('unlocked');
+          // Keep the synced entry as creator — never downgrade it, and
+          // never rewrite it without its token (setDoc replaces the doc).
+          const token =
+            creatorFromSynced?.creatorToken ??
+            savedCreatorSession?.creatorToken;
+          if (token) {
+            void upsertUserRoomEntry(uid, {
+              roomId,
+              roomName:
+                roomInfo?.name || creatorFromSynced?.roomName || roomId,
+              role: 'creator',
+              roomCode: candidate,
+              creatorToken: token,
+              memberId: resolvedMember.id,
+              memberName: resolvedMember.name,
+              rank: resolvedMember.rank,
+            });
+          }
+          return;
+        }
+      }
 
       if (
         syncedUserRoom &&
@@ -1135,23 +1377,6 @@ export function RoomPage({
     } finally {
       setIsVerifying(false);
     }
-  };
-
-  const handleEnterAsCreator = () => {
-    if (!savedCreatorSession) return;
-    setVerifiedCode(normalizeRoomCode(savedCreatorSession.code));
-    setIsCreatorActive(true);
-    setActiveMember({
-      id: savedCreatorSession.creatorMemberId,
-      name: savedCreatorSession.creatorName,
-      rank: savedCreatorSession.ranks[0] ?? 'قائد',
-      status: 'approved',
-      preAllowed: true,
-      isCreator: true,
-      createdAt: null,
-      updatedAt: null,
-    });
-    setGateStep('unlocked');
   };
 
   const handleSubmitJoinRequest = async (e: FormEvent) => {
@@ -1383,6 +1608,11 @@ export function RoomPage({
         ...(uploadedMedia ? uploadedMedia : {}),
       });
       setMessageText('');
+      // SPEC-SCR §3: a sent message is no longer a draft — clear it so
+      // the next visit does not resurrect it.
+      if (authSession.user) {
+        clearResumeDraft(authSession.user.uid);
+      }
       clearPendingMedia();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -1900,11 +2130,11 @@ export function RoomPage({
         </div>
       )}
 
-      {activeApprovedMembers.length === 0 ? (
+      {orderedMembers.length === 0 ? (
         <p className="text-sm text-slate-400">لا يوجد أعضاء مسجلون حالياً.</p>
       ) : (
         <ul className="space-y-2">
-          {activeApprovedMembers.map((member) => {
+          {orderedMembers.map((member) => {
             const isBusy = memberBusyId === member.id;
             return (
               <li
@@ -2212,6 +2442,9 @@ export function RoomPage({
                   >
                     <Users className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
                     <span>الأعضاء</span>
+                    <span className="text-xs font-mono-tabular text-slate-200">
+                      {partitionedMembers.all.length}
+                    </span>
                     <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-emerald-300">
                       <span
                         className="w-2 h-2 rounded-full bg-emerald-400 inline-block"
@@ -2236,8 +2469,7 @@ export function RoomPage({
           isAuthenticatedSession(authSession) &&
           !isSuspendedSession(authSession) && (
             <RoomMembersPanel
-              online={partitionedMembers.online}
-              others={partitionedMembers.others}
+              entries={partitionedMembers.all}
               onClose={() => setMembersPanelOpen(false)}
             />
           )}
@@ -2421,19 +2653,6 @@ export function RoomPage({
                   {isSubmittingRequest ? 'جاري الإرسال...' : 'تقديم طلب الدخول'}
                 </span>
               </button>
-
-              {savedCreatorSession &&
-                verifiedCode &&
-                normalizeRoomCode(savedCreatorSession.code) ===
-                  normalizeRoomCode(verifiedCode) && (
-                <button
-                  type="button"
-                  onClick={handleEnterAsCreator}
-                  className="min-h-[48px] px-4 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold transition-colors"
-                >
-                  الدخول بصفتك منشئ الغرفة
-                </button>
-              )}
             </div>
           </form>
         </section>
