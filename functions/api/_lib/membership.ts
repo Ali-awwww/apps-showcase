@@ -59,15 +59,26 @@ import {
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
 
-export async function isApprovedMemberOrCreator(
+export type MembershipLeg = 'creator' | 'member-pointer' | 'user-query' | 'none';
+
+export interface MembershipCheck {
+  ok: boolean;
+  leg: MembershipLeg;
+}
+
+// SPEC-FIX5 §6 Outcome B — same check as
+// isApprovedMemberOrCreator, but also reports WHICH leg accepted the
+// caller (or 'none'), so the temporary room-messages probe can log
+// the membership outcome without touching auth semantics.
+export async function checkMembershipWithLeg(
   rest: FirestoreRestDeps,
   roomId: string,
   uid: string,
   roomDoc?: FirestoreDoc | null
-): Promise<boolean> {
+): Promise<MembershipCheck> {
   const room = roomDoc ?? (await firestoreRestGetDoc(rest, `rooms/${roomId}`));
-  if (!room) return false;
-  if (room.data.creatorUid === uid) return true;
+  if (!room) return { ok: false, leg: 'none' };
+  if (room.data.creatorUid === uid) return { ok: true, leg: 'creator' };
   // Leg 2 — memberId pointer (SPEC-FIX3 §3.2): resolve membership the
   // way the rules do.
   const entry = await firestoreRestGetDoc(rest, `users/${uid}/rooms/${roomId}`);
@@ -81,7 +92,7 @@ export async function isApprovedMemberOrCreator(
       // the rules' message-write tolerance). userId present but
       // someone else's -> never accept through this leg; fall through
       // to the query leg (which can only match the caller's own uid).
-      if (owner === undefined || owner === uid) return true;
+      if (owner === undefined || owner === uid) return { ok: true, leg: 'member-pointer' };
     }
   }
   // Leg 3 — userId query fallback (unchanged semantics).
@@ -96,5 +107,16 @@ export async function isApprovedMemberOrCreator(
     },
     limit: 5,
   });
-  return docs.some((doc) => doc.data.status === 'approved');
+  return docs.some((doc) => doc.data.status === 'approved')
+    ? { ok: true, leg: 'user-query' }
+    : { ok: false, leg: 'none' };
+}
+
+export async function isApprovedMemberOrCreator(
+  rest: FirestoreRestDeps,
+  roomId: string,
+  uid: string,
+  roomDoc?: FirestoreDoc | null
+): Promise<boolean> {
+  return (await checkMembershipWithLeg(rest, roomId, uid, roomDoc)).ok;
 }

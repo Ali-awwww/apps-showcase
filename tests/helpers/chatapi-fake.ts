@@ -95,6 +95,20 @@ export function makeFakeFetch(db: FakeDb) {
         const want = where.value?.stringValue;
         docs = docs.filter((d) => d.data[field] === want);
       }
+      // SPEC-FIX5 §6 — orderBy-faithful fake: real Firestore EXCLUDES
+      // documents missing ANY orderBy field ("An orderBy() clause
+      // also filters for existence of the given fields"). The old
+      // fake sorted ts-less message docs as 0 and returned them, so
+      // the suite could pass while the live read returned []. Applies
+      // to EVERY collection, not just messages; __name__ is present
+      // on every doc by construction. A field present with a null
+      // value still counts as present (Firestore includes it).
+      const requiredFields = orderBy
+        .map((o) => o.field?.fieldPath)
+        .filter((f): f is string => typeof f === 'string' && f !== '__name__');
+      if (requiredFields.length > 0) {
+        docs = docs.filter((d) => requiredFields.every((f) => f in d.data));
+      }
       if (collectionId === 'messages') {
         docs.sort((a, b) => {
           const ta = (a.data.ts as Date)?.getTime?.() ?? 0;

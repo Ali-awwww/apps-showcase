@@ -18,7 +18,7 @@ import {
   verifyCaller,
   type GuardDeps,
 } from './notify-guard.ts';
-import { isApprovedMemberOrCreator } from './membership.ts';
+import { checkMembershipWithLeg } from './membership.ts';
 
 export interface RoomMessagesPageParams {
   roomId: string;
@@ -34,6 +34,12 @@ export interface RoomMessagesPageResult {
 
 export interface RoomMessagesDeps extends GuardDeps {
   kv?: any;
+  // SPEC-FIX5 §6 Outcome B — injectable probe sink. Production
+  // (thin handler) passes none, so the probe falls back to
+  // console.info (Cloudflare Pages Functions logs). Tests inject a
+  // capturing function. The probe logs ONLY counts/status/shape —
+  // never message contents, tokens, or uids.
+  log?: (line: string) => void;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -74,6 +80,9 @@ export async function fetchRoomMessagesPage(
   deps: RoomMessagesDeps = {}
 ): Promise<RoomMessagesPageResult> {
   const nowMs = deps.nowMs ?? Date.now();
+  // SPEC-FIX5 §6 Outcome B — probe sink: injected `deps.log` in
+  // tests, console.info in production (Functions logs surface it).
+  const log = deps.log ?? ((line: string) => console.info(line));
   const rest = await resolveRestDeps(env, deps);
   if (!rest) {
     return {
@@ -139,7 +148,9 @@ export async function fetchRoomMessagesPage(
     }
     // SPEC-FIX2: the room doc is already fetched above — pass it in so
     // the creator check needs no second read.
-    if (!(await isApprovedMemberOrCreator(rest, roomId, caller.uid, room))) {
+    const membership = await checkMembershipWithLeg(rest, roomId, caller.uid, room);
+    log(`[ChatAPI-Probe room-messages] membership roomId=${roomId} leg=${membership.leg}`); // FIX5-PROBE — TEMPORARY, remove after diagnosis
+    if (!membership.ok) {
       return {
         status: 403,
         payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' },
@@ -214,15 +225,36 @@ export async function fetchRoomMessagesPage(
         before: false,
       };
     }
-    const docs = await firestoreRestRunQuery(
-      rest,
-      `rooms/${roomId}`,
-      structuredQuery
-    );
+    // SPEC-FIX5 §6 Outcome B — probe fact (c): the EXACT
+    // structuredQuery SHAPE sent (collectionId, orderBy fieldPaths +
+    // directions, limit, startAt presence). Shape only — never
+    // startAt values, never document contents.
+    log(
+      `[ChatAPI-Probe room-messages] query roomId=${roomId} collectionId=messages orderBy=${(structuredQuery.orderBy as Array<{ field?: { fieldPath?: string }; direction?: string }>).map((o) => `${o.field?.fieldPath}:${o.direction}`).join(',')} limit=${structuredQuery.limit} startAt=${'startAt' in structuredQuery ? 'present' : 'absent'}`
+    ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
+    let docs: Array<{ id: string; data: Record<string, unknown> }>;
+    try {
+      docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, structuredQuery);
+    } catch (e) {
+      // SPEC-FIX5 §6 Outcome B — probe fact (b) failure leg: HTTP
+      // status + Firestore status string only, never the error body.
+      if (e instanceof FirestoreRestError) {
+        log(
+          `[ChatAPI-Probe room-messages] messages roomId=${roomId} error status=${e.status} firestoreStatus=${e.firestoreStatus ?? 'none'}`
+        ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
+      }
+      throw e;
+    }
     // startAt is inclusive — drop the cursor doc itself.
     const fresh = after ? docs.filter((d) => d.id !== after) : docs;
     const page = fresh.slice(0, limit);
     const hasMore = fresh.length > limit;
+    // SPEC-FIX5 §6 Outcome B — probe fact (b): runQuery success +
+    // EXACT row count returned, limit requested, `after` presence,
+    // computed hasMore. Counts only — never contents.
+    log(
+      `[ChatAPI-Probe room-messages] messages roomId=${roomId} rowCount=${docs.length} limit=${limit} after=${after ? 'present' : 'absent'} hasMore=${hasMore}`
+    ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
 
     // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
     // per poll; KV/Firestore quotas).
