@@ -84,7 +84,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
           creatorToken: 'tok_1234567890abcdef',
           creatorMemberId: 'mem_1',
           creatorName: 'علي',
-          ranks: ['قائد', 'عضو'],
         },
         onBackHome: () => {},
         onBackRooms: () => {},
@@ -134,7 +133,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
           creatorName: 'علي أبو معاذ',
           creatorAvatarType: 'icon',
           creatorAvatarIcon: 'rocket',
-          ranks: ['قائد', 'عضو'],
         },
         onBackHome: () => {},
         onBackRooms: () => {},
@@ -299,9 +297,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         id: 'mem_creator',
         name: 'أبو معاذ',
-        rank: 'قائد',
         status: 'approved',
-        preAllowed: true,
         isCreator: true,
         avatarType: 'icon',
         avatarIcon: 'crown',
@@ -311,9 +307,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         id: 'mem_active',
         name: 'خالد',
-        rank: 'مشرف',
         status: 'approved',
-        preAllowed: false,
         isCreator: false,
         avatarType: 'image',
         avatarUrl: 'https://example.com/khaled.png',
@@ -323,9 +317,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         id: 'mem_stale',
         name: 'طارق',
-        rank: 'عضو',
         status: 'approved',
-        preAllowed: false,
         isCreator: false,
         avatarType: 'icon',
         avatarIcon: 'rocket',
@@ -335,9 +327,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         id: 'mem_never_joined',
         name: 'سعيد',
-        rank: 'عضو',
         status: 'approved',
-        preAllowed: true,
         isCreator: false,
         createdAt: new Date(baseNow - 200_000),
         updatedAt: new Date(baseNow - 200_000),
@@ -351,7 +341,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
         memberId: 'mem_creator',
         uid: 'uid_creator',
         name: 'أبو معاذ',
-        rank: 'قائد',
         isCreator: true,
         isOnline: true,
         avatarType: 'icon',
@@ -364,7 +353,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
         memberId: 'mem_active',
         uid: 'uid_active',
         name: 'خالد',
-        rank: 'مشرف',
         isCreator: false,
         isOnline: true,
         avatarType: 'image',
@@ -377,7 +365,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
         memberId: 'mem_stale',
         uid: 'uid_stale',
         name: 'طارق',
-        rank: 'عضو',
         isCreator: false,
         isOnline: true,
         avatarType: 'icon',
@@ -408,8 +395,9 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
     expect(panelHtml).toContain('data-online-dot="true"');
     expect(panelHtml).toContain('https://example.com/khaled.png');
     expect(panelHtml).toContain('طارق');
-    expect(panelHtml).toContain('قائد');
-    expect(panelHtml).toContain('مشرف');
+    expect(panelHtml).toContain('منشئ الغرفة');
+    expect(panelHtml).not.toContain('مشرف');
+    expect(panelHtml).not.toContain('قائد');
 
     // When خالد leaves the page (isOnline = false), he immediately drops from «متواجدون الآن» to «كل الأعضاء»
     let recordedOfflineWrite: Record<string, unknown> = {};
@@ -419,7 +407,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         memberId: 'mem_active',
         name: 'خالد',
-        rank: 'مشرف',
         isCreator: false,
         isOnline: true,
         avatarType: 'image',
@@ -436,7 +423,6 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
       {
         memberId: 'mem_active',
         name: 'خالد',
-        rank: 'مشرف',
         isCreator: false,
         avatarType: 'image',
         avatarUrl: 'https://example.com/khaled.png',

@@ -280,16 +280,6 @@ export function AccountPage({
                             aria-hidden="true"
                           />
                           <span>{formatRoleLabel(item.role)}</span>
-                          {item.rank && (
-                            <>
-                              <span className="text-slate-500" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="text-amber-300 font-semibold">
-                                {item.rank}
-                              </span>
-                            </>
-                          )}
                         </div>
                       </div>
                     </button>

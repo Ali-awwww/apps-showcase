@@ -23,15 +23,12 @@ async function buildDb() {
     name: 'غرفة الاختبار',
     code: 'CODE1',
     creatorUid: 'uid1',
-    ranks: ['قائد', 'عضو'],
     createdAt: T0,
   });
   db.docs.set('rooms/room1/members/mem1', {
     name: 'علي',
-    rank: 'قائد',
     status: 'approved',
     roomCode: 'CODE1',
-    preAllowed: true,
     isCreator: true,
     userId: 'uid1',
     proofId: 'p1',
@@ -40,10 +37,8 @@ async function buildDb() {
   });
   db.docs.set('rooms/room1/members/mem2', {
     name: 'خالد',
-    rank: 'عضو',
     status: 'approved',
     roomCode: 'CODE1',
-    preAllowed: false,
     isCreator: false,
     userId: 'uid2',
     proofId: 'p2',
@@ -52,7 +47,6 @@ async function buildDb() {
   });
   db.docs.set('rooms/room1/messages/m1', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'مرحباً @khalid',
@@ -62,16 +56,18 @@ async function buildDb() {
   });
   db.docs.set('rooms/room1/messages/m2', {
     senderName: 'خالد',
-    senderRank: 'عضو',
     memberId: 'mem2',
     senderUid: 'uid2',
     text: 'أهلاً',
     roomCode: 'CODE1',
+    // RANKS-REMOVAL §7.2: legacy stored doc that still carries senderRank —
+    // the read API must strip it, so the key-absence assertion below is
+    // non-vacuous (it fails if the field is re-added to the payload).
+    senderRank: 'قائد',
     ts: T1,
   });
   db.docs.set('rooms/room1/messages/m3', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'صورة',
@@ -119,15 +115,12 @@ describe('GET /api/room-messages — identity and scope', () => {
       name: 'غرفة أخرى',
       code: 'CODE2',
       creatorUid: 'uid2',
-      ranks: ['قائد', 'عضو'],
       createdAt: T0,
     });
     db.docs.set('rooms/room2/members/mem9', {
       name: 'علي',
-      rank: 'قائد',
       status: 'approved',
       roomCode: 'CODE2',
-      preAllowed: true,
       isCreator: false,
       userId: 'uid1',
       proofId: 'p9',
@@ -218,6 +211,12 @@ describe('GET /api/room-messages — payload, pagination, fast path', () => {
     expect(p.roomName).toBe('غرفة الاختبار');
     expect(p.messages.map((m: any) => m.id)).toEqual(['m1', 'm2']);
     expect(p.messages[0].mentions).toEqual(['uid2']);
+    // RANKS-REMOVAL §7.2 / §9.7: the read-API payload has NO senderRank key —
+    // m2's stored doc still carries a legacy senderRank, so this fails if
+    // the field is ever re-added to the response.
+    for (const m of p.messages as Array<Record<string, unknown>>) {
+      expect('senderRank' in m).toBe(false);
+    }
     expect(p.hasMore).toBe(true);
     expect(p.nextCursor).toBe('m2');
   });

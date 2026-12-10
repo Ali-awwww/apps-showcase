@@ -14,7 +14,6 @@ export interface RoomPresenceRecord {
   memberId: string;
   uid: string;
   name: string;
-  rank: string;
   isCreator: boolean;
   isOnline: boolean;
   avatarType?: AvatarType;
@@ -27,7 +26,6 @@ export interface RoomPresenceRecord {
 export interface RoomMemberPanelEntry {
   memberId: string;
   name: string;
-  rank: string;
   isCreator: boolean;
   isOnline: boolean;
   avatarType: AvatarType;
@@ -53,12 +51,6 @@ export function isPresenceCurrentlyOnline(
 
 function normalizePersonName(name: string): string {
   return name.trim().toLowerCase();
-}
-
-function rankIndex(rank: string, ranks?: string[]): number {
-  if (!ranks || ranks.length === 0) return Number.MAX_SAFE_INTEGER;
-  const idx = ranks.indexOf(rank);
-  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
 }
 
 /**
@@ -91,27 +83,22 @@ export function dedupeRoomMembers(
 
 /**
  * The one member order used everywhere (SPEC-SCR §3.6.3.2/6): creator
- * first, then by the room's rank list (not alphabetical rank names), then
- * by name. Without a rank list the order falls back to creator, then name.
+ * first, then by name.
  */
 export function compareMembersForDisplay(
   a: RoomMemberRecord,
-  b: RoomMemberRecord,
-  ranks?: string[]
+  b: RoomMemberRecord
 ): number {
   if (a.isCreator !== b.isCreator) {
     return a.isCreator ? -1 : 1;
   }
-  const aRank = rankIndex(a.rank, ranks);
-  const bRank = rankIndex(b.rank, ranks);
-  if (aRank !== bRank) return aRank - bRank;
   return a.name.localeCompare(b.name, 'ar');
 }
 
 /**
  * One unified, deduped, ordered member list for every view (SPEC-SCR
- * §3.6.3.1-3): one entry per distinct person, creator first, then rank,
- * then name. Presence merges onto the surviving entry — by its own doc
+ * §3.6.3.1-3): one entry per distinct person, creator first, then name.
+ * Presence merges onto the surviving entry — by its own doc
  * id, or by any doc id of the same person (e.g. the duplicate doc before
  * the B self-heal runs). A presence record with no approved member doc
  * behind it conjures no entry.
@@ -120,11 +107,10 @@ export function buildMemberPanelEntries(
   members: RoomMemberRecord[],
   presences: RoomPresenceRecord[],
   nowMs: number = Date.now(),
-  timeoutMs: number = PRESENCE_TIMEOUT_MS,
-  ranks?: string[]
+  timeoutMs: number = PRESENCE_TIMEOUT_MS
 ): RoomMemberPanelEntry[] {
   const survivors = [...dedupeRoomMembers(members)].sort((a, b) =>
-    compareMembersForDisplay(a, b, ranks)
+    compareMembersForDisplay(a, b)
   );
 
   const personKey = (m: RoomMemberRecord): string =>
@@ -161,7 +147,6 @@ export function buildMemberPanelEntries(
     return {
       memberId: member.id,
       name: member.name,
-      rank: member.rank,
       isCreator: member.isCreator,
       isOnline: isPresenceCurrentlyOnline(presence, nowMs, timeoutMs),
       avatarType: avatar.avatarType,
@@ -182,14 +167,13 @@ export function partitionRoomMembersForPanel(
   members: RoomMemberRecord[],
   presences: RoomPresenceRecord[],
   nowMs: number = Date.now(),
-  timeoutMs: number = PRESENCE_TIMEOUT_MS,
-  ranks?: string[]
+  timeoutMs: number = PRESENCE_TIMEOUT_MS
 ): {
   all: RoomMemberPanelEntry[];
   online: RoomMemberPanelEntry[];
   others: RoomMemberPanelEntry[];
 } {
-  const all = buildMemberPanelEntries(members, presences, nowMs, timeoutMs, ranks);
+  const all = buildMemberPanelEntries(members, presences, nowMs, timeoutMs);
   return {
     all,
     online: all.filter((e) => e.isOnline),

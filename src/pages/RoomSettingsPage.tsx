@@ -2,13 +2,9 @@ import {
   ArrowRight,
   KeyRound,
   Lock,
-  Plus,
   Save,
   Settings,
-  Shield,
   Sparkles,
-  Trash2,
-  UserPlus,
   Wrench,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
@@ -21,7 +17,6 @@ import {
   type UserRoomRecord,
 } from '../services/auth';
 import {
-  DEFAULT_ROOM_RANKS,
   generateRoomCode,
   getCreatorSessionForRoom,
   getRoomPublicInfo,
@@ -33,12 +28,6 @@ import {
   updateRoomSettings,
   verifyRoomCodeAndFetchMembers,
 } from '../services/rooms';
-
-interface EditableAllowedMember {
-  id?: string;
-  name: string;
-  rank: string;
-}
 
 interface RoomSettingsPageProps {
   roomId: string;
@@ -75,22 +64,6 @@ export function RoomSettingsPage({
     creatorSession?.code ? normalizeRoomCode(creatorSession.code) : ''
   );
   const [reloadTick, setReloadTick] = useState(0);
-  const [ranks, setRanks] = useState<string[]>(
-    creatorSession && creatorSession.ranks.length > 0
-      ? [...creatorSession.ranks]
-      : [...DEFAULT_ROOM_RANKS]
-  );
-  const [newRankInput, setNewRankInput] = useState('');
-
-  const [allowedMembers, setAllowedMembers] = useState<EditableAllowedMember[]>(
-    []
-  );
-  const [memberNameInput, setMemberNameInput] = useState('');
-  const [memberRankInput, setMemberRankInput] = useState<string>(
-    creatorSession?.ranks[creatorSession.ranks.length - 1] ??
-      DEFAULT_ROOM_RANKS[DEFAULT_ROOM_RANKS.length - 1]
-  );
-
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
@@ -114,37 +87,17 @@ export function RoomSettingsPage({
       getRoomPublicInfo(roomId),
       verifyRoomCodeAndFetchMembers(roomId, normalizedCreatorCode),
     ])
-      .then(([info, members]) => {
+      .then(([info]) => {
         if (!active) return;
         if (!info) {
           setLoadError('الغرفة غير موجودة.');
           setIsLoading(false);
           return;
         }
-        const resolvedRanks =
-          info.ranks.length > 0
-            ? info.ranks
-            : creatorSession.ranks.length > 0
-              ? creatorSession.ranks
-              : [...DEFAULT_ROOM_RANKS];
-
         setName(info.name);
         setDescription(info.description ?? '');
         setCode(normalizedCreatorCode);
         setLoadedOldCode(normalizedCreatorCode);
-        setRanks(resolvedRanks);
-        setMemberRankInput(resolvedRanks[resolvedRanks.length - 1]);
-
-        const activeAllowed = members
-          .filter((m) => !m.isCreator && m.preAllowed && m.status === 'approved')
-          .map((m) => ({
-            id: m.id,
-            name: m.name,
-            rank: resolvedRanks.includes(m.rank)
-              ? m.rank
-              : resolvedRanks[resolvedRanks.length - 1],
-          }));
-        setAllowedMembers(activeAllowed);
         setIsLoading(false);
       })
       .catch(() => {
@@ -250,88 +203,6 @@ export function RoomSettingsPage({
     setErrorMsg(null);
   };
 
-  const handleAddRank = () => {
-    const trimmed = newRankInput.trim();
-    if (!trimmed) return;
-    if (trimmed.length > ROOM_CONSTRAINTS.rankMaxLength) {
-      setErrorMsg(
-        `اسم الرتبة يجب ألا يتجاوز ${ROOM_CONSTRAINTS.rankMaxLength} حرفاً.`
-      );
-      return;
-    }
-    if (ranks.length >= ROOM_CONSTRAINTS.ranksMaxCount) {
-      setErrorMsg(
-        `الحد الأقصى للرتب هو ${ROOM_CONSTRAINTS.ranksMaxCount} رتبة.`
-      );
-      return;
-    }
-    if (ranks.some((r) => r.toLowerCase() === trimmed.toLowerCase())) {
-      setErrorMsg('هذه الرتبة مضافة بالفعل.');
-      return;
-    }
-    setRanks((prev) => [...prev, trimmed]);
-    setNewRankInput('');
-    setErrorMsg(null);
-  };
-
-  const handleRemoveRank = (rankToRemove: string) => {
-    if (ranks.length <= 1) {
-      setErrorMsg('يجب الإبقاء على رتبة واحدة على الأقل.');
-      return;
-    }
-    const nextRanks = ranks.filter((r) => r !== rankToRemove);
-    setRanks(nextRanks);
-    const fallbackRank = nextRanks[nextRanks.length - 1];
-    if (memberRankInput === rankToRemove) {
-      setMemberRankInput(fallbackRank);
-    }
-    setAllowedMembers((prev) =>
-      prev.map((m) =>
-        m.rank === rankToRemove ? { ...m, rank: fallbackRank } : m
-      )
-    );
-    setErrorMsg(null);
-  };
-
-  const handleAddAllowedMember = () => {
-    const trimmed = memberNameInput.trim();
-    if (!trimmed) return;
-    if (trimmed.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-      setErrorMsg(
-        `اسم العضو يجب ألا يتجاوز ${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
-      );
-      return;
-    }
-    if (trimmed.toLowerCase() === creatorSession.creatorName.toLowerCase()) {
-      setErrorMsg('منشئ الغرفة مضاف تلقائياً بصفته منشئ الغرفة.');
-      return;
-    }
-    if (
-      allowedMembers.some(
-        (m) => m.name.toLowerCase() === trimmed.toLowerCase()
-      )
-    ) {
-      setErrorMsg('هذا العضو مضاف بالفعل في القائمة.');
-      return;
-    }
-    const resolvedRank = ranks.includes(memberRankInput)
-      ? memberRankInput
-      : ranks[ranks.length - 1];
-    setAllowedMembers((prev) => [...prev, { name: trimmed, rank: resolvedRank }]);
-    setMemberNameInput('');
-    setErrorMsg(null);
-  };
-
-  const handleUpdateAllowedMemberRank = (memberName: string, nextRank: string) => {
-    setAllowedMembers((prev) =>
-      prev.map((m) => (m.name === memberName ? { ...m, rank: nextRank } : m))
-    );
-  };
-
-  const handleRemoveAllowedMember = (memberName: string) => {
-    setAllowedMembers((prev) => prev.filter((m) => m.name !== memberName));
-  };
-
   const handleRepairRoomCode = async () => {
     if (!creatorSession || isRepairing || isSaving) return;
     setIsRepairing(true);
@@ -400,11 +271,6 @@ export function RoomSettingsPage({
       );
       return;
     }
-    if (ranks.length < ROOM_CONSTRAINTS.ranksMinCount) {
-      setErrorMsg('يرجى إضافة رتبة واحدة على الأقل للغرفة.');
-      return;
-    }
-
     setIsSaving(true);
     setErrorMsg(null);
     setRepairNotice(null);
@@ -417,8 +283,6 @@ export function RoomSettingsPage({
         name: trimmedName,
         description: trimmedDesc,
         code: normalizedCode,
-        ranks,
-        allowedMembers,
       });
       onSaved(roomId);
     } catch (err) {
@@ -466,8 +330,7 @@ export function RoomSettingsPage({
             تعديل إعدادات الغرفة
           </h1>
           <p className="text-sm sm:text-base text-slate-300">
-            عدّل اسم الغرفة، والوصف، والرمز، وقائمة الرتب، وأسماء الأعضاء المسموح
-            لهم؛ تُحدَّث التعديلات فوراً وتنعكس على كل من في الغرفة.
+            عدّل اسم الغرفة، والوصف، والرمز؛ تُحدَّث التعديلات فوراً وتنعكس على كل من في الغرفة.
           </p>
         </div>
 
@@ -625,170 +488,6 @@ export function RoomSettingsPage({
                 >
                   {repairNotice.text}
                 </div>
-              )}
-            </div>
-
-            {/* Ranks List */}
-            <div className="pt-4 border-t border-sky-400/15 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <Shield className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                <span>
-                  قائمة الرتب <span className="text-[#00b4ff]">*</span>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {ranks.map((rank, idx) => (
-                  <div
-                    key={rank}
-                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-sm text-slate-100"
-                  >
-                    <span className="text-xs text-sky-400 font-mono-tabular">
-                      {idx + 1}.
-                    </span>
-                    <span>{rank}</span>
-                    {ranks.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveRank(rank)}
-                        aria-label={`حذف رتبة ${rank}`}
-                        className="text-slate-400 hover:text-rose-300 transition-colors p-0.5"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <label htmlFor="edit-new-rank-input" className="sr-only">
-                  إضافة رتبة جديدة
-                </label>
-                <input
-                  id="edit-new-rank-input"
-                  type="text"
-                  value={newRankInput}
-                  onChange={(e) => setNewRankInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddRank();
-                    }
-                  }}
-                  maxLength={ROOM_CONSTRAINTS.rankMaxLength}
-                  placeholder="أضف رتبة جديدة..."
-                  className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddRank}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>إضافة رتبة</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Allowed Members */}
-            <div className="pt-4 border-t border-sky-400/15 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <UserPlus className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                <span>أسماء الأعضاء المسموح لهم</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                <label htmlFor="edit-allowed-member-name" className="sr-only">
-                  اسم العضو المسموح له
-                </label>
-                <input
-                  id="edit-allowed-member-name"
-                  type="text"
-                  value={memberNameInput}
-                  onChange={(e) => setMemberNameInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddAllowedMember();
-                    }
-                  }}
-                  maxLength={MESSAGE_CONSTRAINTS.senderNameMaxLength}
-                  placeholder="اسم العضو..."
-                  className="sm:col-span-2 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none"
-                />
-
-                <label htmlFor="edit-allowed-member-rank" className="sr-only">
-                  رتبة العضو
-                </label>
-                <select
-                  id="edit-allowed-member-rank"
-                  value={
-                    ranks.includes(memberRankInput)
-                      ? memberRankInput
-                      : ranks[ranks.length - 1]
-                  }
-                  onChange={(e) => setMemberRankInput(e.target.value)}
-                  className="sm:col-span-2 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
-                >
-                  {ranks.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={handleAddAllowedMember}
-                  className="sm:col-span-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 hover:text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>إضافة</span>
-                </button>
-              </div>
-
-              {allowedMembers.length > 0 && (
-                <ul className="space-y-2 pt-1">
-                  {allowedMembers.map((m) => (
-                    <li
-                      key={m.name}
-                      className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/20 text-sm"
-                    >
-                      <span className="font-semibold text-slate-100">
-                        {m.name}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <select
-                          aria-label={`رتبة ${m.name}`}
-                          value={
-                            ranks.includes(m.rank)
-                              ? m.rank
-                              : ranks[ranks.length - 1]
-                          }
-                          onChange={(e) =>
-                            handleUpdateAllowedMemberRank(m.name, e.target.value)
-                          }
-                          className="min-h-[38px] px-3 py-1 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
-                        >
-                          {ranks.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAllowedMember(m.name)}
-                          aria-label={`إزالة ${m.name}`}
-                          className="text-slate-400 hover:text-rose-300 transition-colors p-1"
-                        >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
               )}
             </div>
 

@@ -86,15 +86,12 @@ function seedDb(db: FakeDb) {
     name: 'غرفة الاختبار',
     code: 'CODE1',
     creatorUid: 'uid1',
-    ranks: ['قائد', 'عضو'],
     createdAt: T0,
   });
   db.docs.set('rooms/room1/members/mem1', {
     name: 'علي',
-    rank: 'قائد',
     status: 'approved',
     roomCode: 'CODE1',
-    preAllowed: true,
     isCreator: true,
     userId: 'uid1',
     proofId: 'p1',

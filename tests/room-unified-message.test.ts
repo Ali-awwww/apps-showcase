@@ -14,10 +14,8 @@ function makeMember(
   overrides: Partial<RoomMemberRecord> & { id: string; name: string }
 ): RoomMemberRecord {
   return {
-    rank: 'عضو',
     status: 'approved',
     roomCode: 'ABCDEFGH',
-    preAllowed: true,
     isCreator: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -73,10 +71,7 @@ describe('SECFIX-1 FIX-3 — missing room and wrong code show one message', () =
     const start = source.indexOf(
       'export async function verifyRoomCodeAndFetchMembers'
     );
-    const end = source.indexOf(
-      'export function findPreAllowedApprovedMember',
-      start
-    );
+    const end = source.indexOf('export function findCreatorMember', start);
     const fnSource = source.slice(start, end);
     expect(fnSource.includes('الغرفة غير موجودة')).toBe(false);
   });

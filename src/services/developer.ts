@@ -43,19 +43,16 @@ export interface DeveloperRoomSummary {
   creatorUid: string | null;
   creatorName: string;
   creatorUsername: string | null;
-  ranks: string[];
   memberCount: number;
   totalMemberRecords: number;
   messageCount: number;
   createdAt: Date | null;
-  allowedMembers: Array<{ id: string; name: string; rank: string }>;
 }
 
 export interface DeveloperUserRoomLink {
   roomId: string;
   roomName: string;
   role: UserRoomRole;
-  rank?: string;
 }
 
 export interface DeveloperUserSummary {
@@ -265,36 +262,20 @@ export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardD
 
       let creatorMemberName: string | null = null;
       let approvedCount = 0;
-      const allowedMembers: Array<{ id: string; name: string; rank: string }> =
-        [];
 
       for (const mDoc of membersSnap.docs) {
         const m = mDoc.data();
         const isCreator = m.isCreator === true;
         const status = m.status === 'removed' ? 'removed' : 'approved';
         const mName = typeof m.name === 'string' ? m.name : '';
-        const mRank = typeof m.rank === 'string' ? m.rank : '';
 
         if (isCreator && mName) {
           creatorMemberName = mName;
         }
         if (status === 'approved') {
           approvedCount += 1;
-          if (!isCreator && m.preAllowed === true && mName) {
-            allowedMembers.push({
-              id: mDoc.id,
-              name: mName,
-              rank: mRank,
-            });
-          }
         }
       }
-
-      const rawRanks = Array.isArray(data.ranks)
-        ? data.ranks.filter(
-            (r): r is string => typeof r === 'string' && r.trim().length > 0
-          )
-        : [];
 
       const creatorName =
         creatorUser?.displayName ||
@@ -315,12 +296,10 @@ export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardD
         creatorUid,
         creatorName,
         creatorUsername: creatorUser?.username ?? null,
-        ranks: rawRanks,
         memberCount: approvedCount,
         totalMemberRecords: membersSnap.size,
         messageCount,
         createdAt: toDateOrNull(data.createdAt),
-        allowedMembers,
       };
     })
   );
@@ -368,7 +347,6 @@ export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardD
             roomNamesById.get(rId) ||
             (typeof d.roomName === 'string' ? d.roomName : rId),
           role,
-          rank: typeof d.rank === 'string' ? d.rank : undefined,
         });
       }
 
@@ -444,8 +422,6 @@ export async function fetchDeveloperRoomMessages(
       return {
         id: docSnap.id,
         senderName: typeof data.senderName === 'string' ? data.senderName : '',
-        senderRank:
-          typeof data.senderRank === 'string' ? data.senderRank : null,
         memberId: typeof data.memberId === 'string' ? data.memberId : null,
         text: typeof data.text === 'string' ? data.text : '',
         ...extractMessageMediaFields(data),
@@ -994,8 +970,6 @@ export async function developerUpdateRoomSettings(
     name: string;
     description: string;
     code: string;
-    ranks: string[];
-    allowedMembers: Array<{ id?: string; name: string; rank: string }>;
     accounts: DeveloperUserSummary[];
     developer: UserProfileRecord;
   },
@@ -1006,8 +980,6 @@ export async function developerUpdateRoomSettings(
     name,
     description,
     code,
-    ranks,
-    allowedMembers,
     accounts,
     developer,
   } = input;
@@ -1024,8 +996,6 @@ export async function developerUpdateRoomSettings(
     name,
     description,
     code: normalizedCode,
-    ranks,
-    allowedMembers,
     creatorUidOverride: room.creatorUid,
     skipCallerRoomSync: true,
   });
@@ -1050,7 +1020,6 @@ export async function developerUpdateRoomSettings(
   if (description.trim() !== (room.description ?? '')) {
     changes.push('تحديث الوصف');
   }
-  changes.push(`الرتب: ${ranks.length}`);
 
   const baseDetails = `تعديل إعدادات الغرفة (${changes.join(' · ')})`;
 

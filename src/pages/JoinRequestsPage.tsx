@@ -3,7 +3,6 @@ import {
   Check,
   Clock,
   History,
-  Plus,
   PlusCircle,
   UserCheck,
   UserMinus,
@@ -22,16 +21,12 @@ import {
   type UserRoomRecord,
 } from '../services/auth';
 import {
-  addMemberByCreator,
   approveJoinRequest,
   getCreatorRoomsFromStorage,
-  getRoomPublicInfo,
   mergeCreatorSessions,
-  MESSAGE_CONSTRAINTS,
   rejectJoinRequest,
   removeMember,
   subscribeCreatorRoomState,
-  updateMemberRank,
   type JoinRequestWithDecision,
   type MemberHistoryRecord,
   type RoomMemberRecord,
@@ -104,7 +99,6 @@ export function JoinRequestsPage({
     [creatorRooms, selectedRoomId]
   );
 
-  const [ranks, setRanks] = useState<string[]>(() => selectedRoom?.ranks ?? []);
   const [requests, setRequests] = useState<JoinRequestWithDecision[]>([]);
   const [members, setMembers] = useState<RoomMemberRecord[]>([]);
   const [history, setHistory] = useState<MemberHistoryRecord[]>([]);
@@ -112,9 +106,6 @@ export function JoinRequestsPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [approvalRanks, setApprovalRanks] = useState<Record<string, string>>({});
-  const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberRank, setNewMemberRank] = useState('');
 
   useEffect(() => {
     if (!selectedRoom) {
@@ -122,27 +113,10 @@ export function JoinRequestsPage({
       return;
     }
 
-    setRanks(selectedRoom.ranks);
-    setNewMemberRank(
-      selectedRoom.ranks[selectedRoom.ranks.length - 1] ?? ''
-    );
     setIsLoading(true);
     setActionError(null);
 
     let active = true;
-    void getRoomPublicInfo(selectedRoom.roomId)
-      .then((info) => {
-        if (active && info && info.ranks.length > 0) {
-          setRanks(info.ranks);
-          setNewMemberRank((prev) =>
-            info.ranks.includes(prev) ? prev : info.ranks[info.ranks.length - 1]
-          );
-        }
-      })
-      .catch(() => {
-        // Fallback to cached ranks in session.
-      });
-
     const unsub = subscribeCreatorRoomState(
       selectedRoom.roomId,
       selectedRoom.code,
@@ -191,14 +165,11 @@ export function JoinRequestsPage({
     setBusyKey(`req:${item.request.id}`);
     setActionError(null);
     try {
-      const chosenRank =
-        approvalRanks[item.request.id] ?? item.request.requestedRank;
       await approveJoinRequest(
         selectedRoom.roomId,
         selectedRoom.code,
         selectedRoom.creatorToken,
-        item.request,
-        chosenRank
+        item.request
       );
     } catch {
       setActionError('تعذر تنفيذ الموافقة على الطلب.');
@@ -225,28 +196,6 @@ export function JoinRequestsPage({
     }
   };
 
-  const handleChangeMemberRank = async (
-    member: RoomMemberRecord,
-    nextRank: string
-  ) => {
-    if (!selectedRoom || busyKey || nextRank === member.rank) return;
-    setBusyKey(`member:${member.id}`);
-    setActionError(null);
-    try {
-      await updateMemberRank(
-        selectedRoom.roomId,
-        selectedRoom.code,
-        selectedRoom.creatorToken,
-        member,
-        nextRank
-      );
-    } catch {
-      setActionError('تعذر تحديث رتبة العضو.');
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const handleRemoveMember = async (member: RoomMemberRecord) => {
     if (!selectedRoom || busyKey) return;
     setBusyKey(`member:${member.id}`);
@@ -260,35 +209,6 @@ export function JoinRequestsPage({
       );
     } catch {
       setActionError('تعذر إخراج العضو من الغرفة.');
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleAddMember = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedRoom || busyKey) return;
-    const trimmed = newMemberName.trim();
-    if (!trimmed) {
-      setActionError('يرجى إدخال اسم العضو.');
-      return;
-    }
-    setBusyKey('add_member');
-    setActionError(null);
-    try {
-      const rank = ranks.includes(newMemberRank)
-        ? newMemberRank
-        : ranks[ranks.length - 1] ?? 'عضو';
-      await addMemberByCreator(
-        selectedRoom.roomId,
-        selectedRoom.code,
-        selectedRoom.creatorToken,
-        trimmed,
-        rank
-      );
-      setNewMemberName('');
-    } catch {
-      setActionError('تعذر إضافة العضو.');
     } finally {
       setBusyKey(null);
     }
@@ -382,7 +302,7 @@ export function JoinRequestsPage({
             </h1>
             <p className="text-sm sm:text-base text-slate-300">
               راجع طلبات الانضمام لغرفك ووافق عليها أو ارفضها، وأدر الأعضاء
-              ورتبهم مع حفظ السجل الكامل.
+              مع حفظ السجل الكامل.
             </p>
           </div>
 
@@ -463,8 +383,6 @@ export function JoinRequestsPage({
             ) : (
               <ul className="space-y-3">
                 {pendingRequests.map((item) => {
-                  const chosenRank =
-                    approvalRanks[item.request.id] ?? item.request.requestedRank;
                   const isBusy = busyKey === `req:${item.request.id}`;
                   return (
                     <li
@@ -483,10 +401,6 @@ export function JoinRequestsPage({
                           <span className="font-display font-bold text-base text-white">
                             {item.request.name}
                           </span>
-                          <span className="text-slate-500" aria-hidden="true">·</span>
-                          <span className="text-xs text-sky-300 font-semibold">
-                            الرتبة المطلوبة: {item.request.requestedRank}
-                          </span>
                         </div>
                         <p className="text-xs text-slate-400 font-mono-tabular">
                           {formatTime(item.request.createdAt)}
@@ -494,25 +408,6 @@ export function JoinRequestsPage({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          aria-label={`رتبة الموافقة لـ ${item.request.name}`}
-                          value={chosenRank}
-                          onChange={(e) =>
-                            setApprovalRanks((prev) => ({
-                              ...prev,
-                              [item.request.id]: e.target.value,
-                            }))
-                          }
-                          disabled={isBusy}
-                          className="min-h-[42px] px-3 py-1.5 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
-                        >
-                          {ranks.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
-
                         <button
                           type="button"
                           onClick={() => void handleApprove(item)}
@@ -540,58 +435,17 @@ export function JoinRequestsPage({
             )}
           </section>
 
-          {/* Active Members & Ranks */}
+          {/* Active Members */}
           <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-400/15">
               <div className="flex items-center gap-2 font-display font-bold text-lg text-white">
                 <Users className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
-                <h2>قائمة الأعضاء ورتبهم</h2>
+                <h2>قائمة الأعضاء</h2>
               </div>
               <span className="text-xs text-slate-400 font-mono-tabular">
                 {activeMembers.length} عضو نشط
               </span>
             </div>
-
-            <form
-              onSubmit={handleAddMember}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-2.5"
-            >
-              <label htmlFor="add-member-name" className="sr-only">
-                إضافة عضو جديد
-              </label>
-              <input
-                id="add-member-name"
-                type="text"
-                value={newMemberName}
-                onChange={(e) => setNewMemberName(e.target.value)}
-                maxLength={MESSAGE_CONSTRAINTS.senderNameMaxLength}
-                placeholder="أضف عضواً مسموحاً بالاسم..."
-                className="sm:col-span-2 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none"
-              />
-              <label htmlFor="add-member-rank" className="sr-only">
-                رتبة العضو الجديد
-              </label>
-              <select
-                id="add-member-rank"
-                value={ranks.includes(newMemberRank) ? newMemberRank : ranks[ranks.length - 1] ?? ''}
-                onChange={(e) => setNewMemberRank(e.target.value)}
-                className="sm:col-span-2 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
-              >
-                {ranks.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                disabled={busyKey === 'add_member'}
-                className="sm:col-span-1 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
-              >
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>إضافة</span>
-              </button>
-            </form>
 
             {activeMembers.length === 0 ? (
               <p className="text-sm text-slate-400 text-center py-3">
@@ -617,10 +471,6 @@ export function JoinRequestsPage({
                         <span className="font-display font-bold text-white text-base">
                           {member.name}
                         </span>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
-                        <span className="text-sky-300 font-semibold">
-                          {member.rank}
-                        </span>
                         {member.isCreator && (
                           <>
                             <span className="text-slate-500" aria-hidden="true">·</span>
@@ -633,22 +483,6 @@ export function JoinRequestsPage({
 
                       {!member.isCreator && (
                         <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            aria-label={`تغيير رتبة ${member.name}`}
-                            value={member.rank}
-                            onChange={(e) =>
-                              void handleChangeMemberRank(member, e.target.value)
-                            }
-                            disabled={isBusy}
-                            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
-                          >
-                            {ranks.map((r) => (
-                              <option key={r} value={r}>
-                                {r}
-                              </option>
-                            ))}
-                          </select>
-
                           <button
                             type="button"
                             onClick={() => void handleRemoveMember(member)}
@@ -679,8 +513,6 @@ export function JoinRequestsPage({
                     >
                       <span className="font-semibold text-slate-300">{m.name}</span>
                       <span aria-hidden="true">·</span>
-                      <span>آخر رتبة: {m.rank}</span>
-                      <span aria-hidden="true">·</span>
                       <span className="text-rose-300">تم إخراجه</span>
                     </li>
                   ))}
@@ -694,7 +526,7 @@ export function JoinRequestsPage({
             <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
               <div className="flex items-center gap-2 font-display font-bold text-lg text-white pb-3 border-b border-sky-400/15">
                 <History className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
-                <h2>السجل الكامل للطلبات والرتب والأعضاء</h2>
+                <h2>السجل الكامل للطلبات والأعضاء</h2>
               </div>
 
               {resolvedRequests.length > 0 && (
@@ -720,10 +552,6 @@ export function JoinRequestsPage({
                           <span className="font-semibold text-slate-100">
                             {item.request.name}
                           </span>
-                          <span className="text-slate-500" aria-hidden="true">·</span>
-                          <span className="text-slate-300">
-                            الرتبة: {item.decision?.rank ?? item.request.requestedRank}
-                          </span>
                         </div>
                         <span
                           className={
@@ -746,7 +574,7 @@ export function JoinRequestsPage({
                 <div className="space-y-2">
                   <h3 className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                     <UserPlus className="w-4 h-4 text-sky-400" aria-hidden="true" />
-                    <span>سجل الأعضاء والرتب</span>
+                    <span>سجل الأعضاء</span>
                   </h3>
                   <ul className="space-y-1.5">
                     {history.map((ev) => (
@@ -758,10 +586,10 @@ export function JoinRequestsPage({
                           <strong className="text-white">{ev.memberName}</strong>
                           {' · '}
                           {ev.eventType === 'joined'
-                            ? `انضم برتبة ${ev.rank}`
+                            ? 'انضم إلى الغرفة'
                             : ev.eventType === 'rank_changed'
-                              ? `تغيّرت الرتبة من ${ev.previousRank ?? ''} إلى ${ev.rank}`
-                              : `أُخرج من الغرفة (رتبة ${ev.rank})`}
+                              ? 'حُدّثت عضويته'
+                              : 'أُخرج من الغرفة'}
                         </span>
                         <time className="text-slate-400 font-mono-tabular">
                           {formatTime(ev.ts)}

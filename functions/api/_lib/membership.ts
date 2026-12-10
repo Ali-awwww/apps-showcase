@@ -10,10 +10,10 @@
 // and skip the member-doc lookup entirely for creators.
 //
 // Defect 4 (fix 3): the userId query ALSO misses real plain members:
-// member docs created by the create flow (pre-allowed allowlist docs)
-// and by addMemberByCreator carry NO userId field — only the join/claim
-// flows set it. The rules themselves resolve membership through a
-// different linkage: users/{uid}/rooms/{roomId} -> memberId ->
+// member docs created by legacy flows (pre-allowed allowlist docs,
+// now deleted — see SPEC-RANKS-REMOVAL-1.0.0) may carry NO userId
+// field — only the join/claim flows set it. The rules themselves
+// resolve membership through a
 // rooms/{roomId}/members/{memberId} (firestore.rules ~616-632), and the
 // message-write rules explicitly TOLERATE a member doc with no userId
 // (~866-869). The server must not be stricter than the rules for the
@@ -38,15 +38,16 @@
 // entry pointing at ANY member doc id they know. What stops that from
 // granting membership is the member doc itself: a doc whose userId is
 // another uid is rejected by leg 2, and leg 3 only matches the
-// caller's own uid. The residual window is an UNCLAIMED pre-allowed doc
+// caller's own uid. The residual window is an UNCLAIMED legacy doc
 // (no userId): pointing at it passes leg 2. That window pre-exists in
 // the rules themselves — the message-write rules (866-869) accept the
-// same pointer + userId-less doc for posting, and the claim flow
-// (claimPreAllowedMember) binds userId onto the doc as soon as the real
-// owner claims it. Member doc ids are Firestore auto-IDs (20 random
-// chars, never sequential), so the pointer cannot be guessed; it must
-// be learned, and learning it already requires listing the room's
-// pre-allowed docs. This predicate is therefore exactly as strong as
+// same pointer + userId-less doc for posting, and the approval-time
+// reclaim in approveJoinRequest binds userId onto the doc when the
+// creator approves that person's join request. Member doc ids are
+// Firestore auto-IDs (20 random chars, never sequential), so the
+// pointer cannot be guessed; it must be learned, and learning it
+// already requires listing the room's legacy unclaimed docs. This
+// predicate is therefore exactly as strong as
 // the rules' own message-write leg — no weaker, no stronger. Hardening
 // the rules (e.g. requiring the pointer leg to also match userId once
 // claim coverage is complete) is a separate rules follow-up, NOT part

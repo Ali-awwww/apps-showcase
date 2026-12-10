@@ -6,7 +6,6 @@ import { auth } from '../lib/firebase';
 export interface ApiRoomMessage {
   id: string;
   senderName: string;
-  senderRank: string | null;
   text: string;
   ts: string | null;
   edited?: boolean;

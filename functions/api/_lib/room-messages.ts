@@ -46,7 +46,6 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
   return {
     id: doc.id,
     senderName: typeof d.senderName === 'string' ? d.senderName : '',
-    senderRank: typeof d.senderRank === 'string' ? d.senderRank : null,
     text: typeof d.text === 'string' ? d.text : '',
     ts: d.ts instanceof Date ? d.ts.toISOString() : null,
     ...(d.edited === true ? { edited: true } : {}),

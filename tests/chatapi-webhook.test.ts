@@ -49,7 +49,6 @@ describe('deliverWebhookOnce', () => {
   const payload = buildWebhookPayload('room1', 'غرفة', {
     id: 'm1',
     senderName: 'علي',
-    senderRank: 'قائد',
     text: 'مرحباً',
     ts: new Date(1000),
     mentions: [],

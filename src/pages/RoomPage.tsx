@@ -93,13 +93,10 @@ import {
 } from '../services/iconClaims';
 import { notifyMessageCreated } from '../services/notify';
 import {
-  claimPreAllowedMember,
   clearVisitorSessionForRoom,
   creatorMemberFromUserRoom,
-  DEFAULT_ROOM_RANKS,
   deleteMessage,
   editOwnMessage,
-  findPreAllowedApprovedMember,
   getCreatorSessionForRoom,
   getRoomMemberById,
   getVisitorSessionForRoom,
@@ -121,7 +118,6 @@ import {
   subscribeRoomMessages,
   subscribeRoomPresence,
   subscribeRoomPublicInfo,
-  updateMemberRank,
   updateOwnRoomMemberProfile,
   upsertRoomPresence,
   verifyRoomCodeAndFetchMembers,
@@ -192,10 +188,6 @@ export function RoomPage({
         creatorToken: syncedUserRoom.creatorToken,
         creatorMemberId: syncedUserRoom.memberId ?? '',
         creatorName: syncedUserRoom.memberName || 'منشئ الغرفة',
-        ranks: [
-          syncedUserRoom.rank || DEFAULT_ROOM_RANKS[0],
-          ...DEFAULT_ROOM_RANKS.slice(1).filter((d) => d !== syncedUserRoom.rank),
-        ],
       };
     }
     return getCreatorSessionForRoom(roomId);
@@ -212,10 +204,8 @@ export function RoomPage({
       return {
         id: initialRoom.creatorMemberId,
         name: initialRoom.creatorName,
-        rank: initialRoom.ranks[0] ?? 'قائد',
         status: 'approved',
         roomCode: normalizeRoomCode(initialRoom.code),
-        preAllowed: true,
         isCreator: true,
         ...(initialRoom.creatorAvatarType
           ? { avatarType: initialRoom.creatorAvatarType }
@@ -242,7 +232,6 @@ export function RoomPage({
         id: initialRoom.roomId,
         name: initialRoom.name,
         description: initialRoom.description,
-        ranks: initialRoom.ranks,
         createdAt: new Date(),
       };
     }
@@ -279,12 +268,11 @@ export function RoomPage({
     () => authSession.profile?.displayName ?? ''
   );
   const [visitorNameEdited, setVisitorNameEdited] = useState(false);
-  const [requestedRank, setRequestedRank] = useState('');
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): members visible to the joiner,
   // fetched once at code verification — the join picker greys out the
-  // icons they hold. A visitor only sees their own + pre-allowed docs,
+  // icons they hold. A visitor only sees a subset of the members,
   // so this is best-effort UX; the approval-time gate enforces it.
   const [joinMembers, setJoinMembers] = useState<RoomMemberRecord[]>([]);
   const [joinIconOverride, setJoinIconOverride] = useState<string | undefined>(
@@ -374,20 +362,6 @@ export function RoomPage({
   const healedRoomRef = useRef<string | null>(null);
 
   const roomUrl = useMemo(() => buildRoomShareUrl(roomId), [roomId]);
-
-  const activeRanks = useMemo(() => {
-    if (roomInfo && roomInfo.ranks.length > 0) return roomInfo.ranks;
-    if (savedCreatorSession && savedCreatorSession.ranks.length > 0) {
-      return savedCreatorSession.ranks;
-    }
-    return ['قائد', 'نائب', 'مشرف', 'عضو'];
-  }, [roomInfo, savedCreatorSession]);
-
-  useEffect(() => {
-    if (!requestedRank && activeRanks.length > 0) {
-      setRequestedRank(activeRanks[activeRanks.length - 1]);
-    }
-  }, [activeRanks, requestedRank]);
 
   useEffect(() => {
     if (!visitorNameEdited && authSession.profile?.displayName) {
@@ -527,7 +501,6 @@ export function RoomPage({
                 roomCode: liveCode,
                 memberId: member.id,
                 memberName: member.name,
-                rank: member.rank,
               });
             }
           } else {
@@ -551,7 +524,6 @@ export function RoomPage({
                   roomCode: liveCode,
                   memberId: member.id,
                   memberName: member.name,
-                  rank: member.rank,
                 });
               } catch {
                 // Entry stays stale; the user can still enter the room.
@@ -590,7 +562,6 @@ export function RoomPage({
     syncedUserRoom,
     roomId,
     gateStep,
-    activeRanks,
     roomInfo?.name,
   ]);
 
@@ -691,10 +662,8 @@ export function RoomPage({
           const approvedMember: RoomMemberRecord = {
             id: decision.memberId,
             name: decision.name,
-            rank: decision.rank,
             status: 'approved',
             roomCode: latestCode,
-            preAllowed: false,
             isCreator: false,
             createdAt: null,
             updatedAt: null,
@@ -705,7 +674,6 @@ export function RoomPage({
             requestId: pendingRequestId,
             memberId: decision.memberId,
             memberName: decision.name,
-            rank: decision.rank,
             status: 'approved',
           });
           void upsertUserRoomEntry(uid, {
@@ -716,7 +684,6 @@ export function RoomPage({
             memberId: decision.memberId,
             requestId: pendingRequestId,
             memberName: decision.name,
-            rank: decision.rank,
           });
           if (latestCode !== verifiedCode) {
             setVerifiedCode(latestCode);
@@ -729,7 +696,6 @@ export function RoomPage({
             code: verifiedCode,
             requestId: pendingRequestId,
             memberName: decision.name,
-            rank: decision.rank,
             status: 'rejected',
           });
           void upsertUserRoomEntry(uid, {
@@ -739,7 +705,6 @@ export function RoomPage({
             roomCode: verifiedCode,
             requestId: pendingRequestId,
             memberName: decision.name,
-            rank: decision.rank,
           });
           setGateStep('rejected');
         }
@@ -817,7 +782,6 @@ export function RoomPage({
               code: nextCode,
               memberId: updated.id,
               memberName: updated.name,
-              rank: updated.rank,
               status: 'removed',
             });
             void upsertUserRoomEntry(uid, {
@@ -827,7 +791,6 @@ export function RoomPage({
               roomCode: nextCode,
               memberId: updated.id,
               memberName: updated.name,
-              rank: updated.rank,
             });
             setActiveMember(updated);
             setGateStep('removed');
@@ -838,13 +801,9 @@ export function RoomPage({
                 code: nextCode,
                 memberId: updated.id,
                 memberName: updated.name,
-                rank: updated.rank,
                 status: 'approved',
               });
-              if (
-                updated.rank !== activeMember.rank ||
-                nextCode !== verifiedCode
-              ) {
+              if (nextCode !== verifiedCode) {
                 void upsertUserRoomEntry(uid, {
                   roomId,
                   roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
@@ -852,7 +811,6 @@ export function RoomPage({
                   roomCode: nextCode,
                   memberId: updated.id,
                   memberName: updated.name,
-                  rank: updated.rank,
                 });
               }
             }
@@ -888,7 +846,6 @@ export function RoomPage({
     verifiedCode,
     activeMember?.id,
     activeMember?.isCreator,
-    activeMember?.rank,
     isCreatorActive,
     roomInfo?.name,
     syncedUserRoom?.roomName,
@@ -997,7 +954,6 @@ export function RoomPage({
     const presencePayload = {
       memberId: activeMember.id,
       name: activeMember.name,
-      rank: activeMember.rank,
       isCreator: activeMember.isCreator,
       avatarType: effectiveAvatar.avatarType,
       avatarIcon: effectiveAvatar.avatarIcon,
@@ -1059,7 +1015,6 @@ export function RoomPage({
     authSession.profile?.avatarUrl,
     activeMember?.id,
     activeMember?.name,
-    activeMember?.rank,
     activeMember?.status,
     activeMember?.isCreator,
     activeMember?.avatarType,
@@ -1253,10 +1208,9 @@ export function RoomPage({
       baseMembers,
       presences,
       presenceNowMs,
-      PRESENCE_TIMEOUT_MS,
-      activeRanks
+      PRESENCE_TIMEOUT_MS
     );
-  }, [members, activeMember, presences, presenceNowMs, activeRanks]);
+  }, [members, activeMember, presences, presenceNowMs]);
 
   const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
@@ -1342,7 +1296,6 @@ export function RoomPage({
               creatorToken: token,
               memberId: resolvedMember.id,
               memberName: resolvedMember.name,
-              rank: resolvedMember.rank,
             });
           }
           return;
@@ -1417,7 +1370,6 @@ export function RoomPage({
             code: candidate,
             memberId: ownMember.id,
             memberName: ownMember.name,
-            rank: ownMember.rank,
             status: 'approved',
           });
           void upsertUserRoomEntry(uid, {
@@ -1427,49 +1379,10 @@ export function RoomPage({
             roomCode: candidate,
             memberId: ownMember.id,
             memberName: ownMember.name,
-            rank: ownMember.rank,
           });
           setActiveMember(ownMember);
           setGateStep('unlocked');
           return;
-        }
-
-        const profileName = authSession.profile?.displayName?.trim() || '';
-        const preMatch = profileName
-          ? findPreAllowedApprovedMember(roomMembers, profileName)
-          : null;
-        if (preMatch && (!preMatch.userId || preMatch.userId === uid)) {
-          try {
-            if (!preMatch.userId) {
-              await claimPreAllowedMember(roomId, preMatch.id, candidate);
-            }
-            const resolvedMember: RoomMemberRecord = {
-              ...preMatch,
-              userId: uid,
-            };
-            saveVisitorSessionForRoom({
-              roomId,
-              code: candidate,
-              memberId: resolvedMember.id,
-              memberName: resolvedMember.name,
-              rank: resolvedMember.rank,
-              status: 'approved',
-            });
-            void upsertUserRoomEntry(uid, {
-              roomId,
-              roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
-              role: 'member',
-              roomCode: candidate,
-              memberId: resolvedMember.id,
-              memberName: resolvedMember.name,
-              rank: resolvedMember.rank,
-            });
-            setActiveMember(resolvedMember);
-            setGateStep('unlocked');
-            return;
-          } catch {
-            // Fall through to join_request form if claiming fails.
-          }
         }
       }
 
@@ -1502,7 +1415,6 @@ export function RoomPage({
     if (!verifiedCode || isSubmittingRequest) return;
 
     const trimmedName = visitorName.trim();
-    const chosenRank = requestedRank || activeRanks[activeRanks.length - 1];
 
     if (!trimmedName) {
       setRequestError('يرجى إدخال اسمك.');
@@ -1523,7 +1435,6 @@ export function RoomPage({
         roomId,
         verifiedCode,
         trimmedName,
-        chosenRank,
         roomInfo?.name,
         // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): submit the resolved join
         // icon (profile icon when free, else the free pick from the
@@ -1541,29 +1452,16 @@ export function RoomPage({
               }
             : undefined
       );
-      if (result.kind === 'pre_approved') {
-        saveVisitorSessionForRoom({
-          roomId,
-          code: verifiedCode,
-          memberId: result.member.id,
-          memberName: result.member.name,
-          rank: result.member.rank,
-          status: 'approved',
-        });
-        setActiveMember(result.member);
-        setGateStep('unlocked');
-      } else {
         saveVisitorSessionForRoom({
           roomId,
           code: verifiedCode,
           requestId: result.requestId,
           memberName: trimmedName,
-          rank: chosenRank,
           status: 'pending',
         });
         setPendingRequestId(result.requestId);
         setGateStep('pending_approval');
-      }
+
     } catch {
       setRequestError('تعذر إرسال طلب الدخول حالياً. يرجى المحاولة مرة أخرى.');
     } finally {
@@ -1746,7 +1644,6 @@ export function RoomPage({
 
       const { messageId } = await sendRoomMessage(roomId, verifiedCode, {
         senderName: activeMember.name,
-        senderRank: activeMember.rank,
         memberId: activeMember.id,
         senderAvatarType: senderAvatar.avatarType,
         senderAvatarIcon: senderAvatar.avatarIcon,
@@ -1774,7 +1671,7 @@ export function RoomPage({
         msg.includes('Missing or insufficient permissions') ||
         msg.includes('permission-denied')
       ) {
-        setSendError('تعذر الإرسال: انتهت صلاحية عضويتك أو تم تغيير رتبتك.');
+        setSendError('تعذر الإرسال: انتهت صلاحية عضويتك.');
       } else if (msg) {
         setSendError(msg);
       } else {
@@ -1915,27 +1812,6 @@ export function RoomPage({
     }, 2000);
   };
 
-  const handleCreatorChangeRank = async (
-    member: RoomMemberRecord,
-    nextRank: string
-  ) => {
-    if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
-    setMemberBusyId(member.id);
-    setMemberActionError(null);
-    try {
-      await updateMemberRank(
-        roomId,
-        verifiedCode,
-        savedCreatorSession.creatorToken,
-        member,
-        nextRank
-      );
-    } catch {
-      setMemberActionError('تعذر تحديث رتبة العضو.');
-    } finally {
-      setMemberBusyId(null);
-    }
-  };
 
   const handleCreatorRemoveMember = async (member: RoomMemberRecord) => {
     if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
@@ -2229,8 +2105,6 @@ export function RoomPage({
               const livePresence = msg.memberId
                 ? presenceByMemberId.get(msg.memberId)
                 : undefined;
-              const displayRank =
-                liveMember?.rank ?? livePresence?.rank ?? msg.senderRank;
               const senderAvatarType =
                 liveMember?.avatarType ??
                 livePresence?.avatarType ??
@@ -2289,16 +2163,6 @@ export function RoomPage({
                       <span className="font-display font-bold text-sm text-sky-300">
                         {msg.senderName}
                       </span>
-                      {displayRank && (
-                        <>
-                          <span className="text-slate-500" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="text-xs font-semibold text-amber-300">
-                            {displayRank}
-                          </span>
-                        </>
-                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <time className="text-slate-400 font-mono-tabular">
@@ -2467,10 +2331,6 @@ export function RoomPage({
               size="xs"
             />
             <strong className="text-white">{activeMember.name}</strong>
-            <span className="text-slate-500" aria-hidden="true">·</span>
-            <span className="text-amber-300 font-semibold">
-              {activeMember.rank}
-            </span>
           </div>
         )}
 
@@ -2960,14 +2820,10 @@ export function RoomPage({
               onClose={() => setMembersPanelOpen(false)}
               members={members}
               isCreator={isCreatorActive}
-              activeRanks={activeRanks}
               pendingRequestsCount={pendingRequestsCount}
               memberBusyId={memberBusyId}
               memberActionError={memberActionError}
               onOpenJoinRequests={() => onOpenJoinRequests(roomId)}
-              onChangeRank={(member, nextRank) =>
-                void handleCreatorChangeRank(member, nextRank)
-              }
               onRemoveMember={(member) =>
                 void handleCreatorRemoveMember(member)
               }
@@ -3105,8 +2961,8 @@ export function RoomPage({
               تقديم طلب دخول إلى الغرفة
             </h2>
             <p className="text-sm text-slate-300">
-              أدخل اسمك واختر رتبتك لإرسال طلب الانضمام إلى منشئ الغرفة (أو ادخل
-              مباشرة إن كان اسمك ضمن قائمة الأعضاء المسموح لهم).
+              أدخل اسمك لإرسال طلب الانضمام إلى منشئ الغرفة، وستُفتح
+              الغرفة لك تلقائياً فور موافقته على طلبك.
             </p>
           </div>
 
@@ -3138,32 +2994,11 @@ export function RoomPage({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="join-visitor-rank"
-                className="block text-sm font-semibold text-slate-100"
-              >
-                الرتبة المطلوبة <span className="text-[#00b4ff]">*</span>
-              </label>
-              <select
-                id="join-visitor-rank"
-                value={requestedRank}
-                onChange={(e) => setRequestedRank(e.target.value)}
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none"
-              >
-                {activeRanks.map((rank) => (
-                  <option key={rank} value={rank}>
-                    {rank}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): pick your icon for
+                        {/* SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): pick your icon for
                 this room — icons already used here are greyed out and
-                cannot be chosen («مستخدمة»). The joiner only sees
-                their own + pre-allowed members, so approval re-checks
-                against the full list before creating the member. */}
+                cannot be chosen («مستخدمة»). The joiner only sees a
+                subset of the members, so approval re-checks against
+                the full list before creating the member. */}
             {profileJoinIconId && (
               <div className="space-y-2">
                 <p className="text-sm font-semibold text-slate-100">

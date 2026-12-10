@@ -66,10 +66,8 @@ const MEMBER3_UID = 'uid_member3';
 type CannedMember = {
   id: string;
   name: string;
-  rank: string;
   status: 'approved';
   roomCode: string;
-  preAllowed: boolean;
   isCreator: boolean;
   userId?: string;
   createdAt: Date;
@@ -79,7 +77,6 @@ type CannedMember = {
 type CannedMessage = {
   id: string;
   senderName: string;
-  senderRank: string;
   memberId: string;
   senderUid: string;
   text: string;
@@ -90,10 +87,8 @@ type CannedMessage = {
 
 function makeMember(overrides: Partial<CannedMember> & { id: string; name: string }): CannedMember {
   return {
-    rank: 'عضو',
     status: 'approved',
     roomCode: ROOM_CODE,
-    preAllowed: false,
     isCreator: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -104,7 +99,6 @@ function makeMember(overrides: Partial<CannedMember> & { id: string; name: strin
 function makeMessage(overrides: Partial<CannedMessage> & { id: string }): CannedMessage {
   return {
     senderName: 'خالد',
-    senderRank: 'عضو',
     memberId: 'mem_2',
     senderUid: MEMBER_UID,
     text: 'أهلا',
@@ -115,19 +109,19 @@ function makeMessage(overrides: Partial<CannedMessage> & { id: string }): Canned
 
 function defaultMembers(): CannedMember[] {
   return [
-    makeMember({ id: 'mem_creator', name: 'علي', rank: 'قائد', isCreator: true, preAllowed: true, userId: CREATOR_UID }),
-    makeMember({ id: 'mem_2', name: 'خالد', rank: 'عضو', userId: MEMBER_UID }),
-    makeMember({ id: 'mem_3', name: 'سارة', rank: 'مشرف', userId: MEMBER3_UID }),
-    makeMember({ id: 'mem_4', name: 'محمد', rank: 'نائب' }),
-    makeMember({ id: 'mem_5', name: 'ليلى', rank: 'عضو' }),
+    makeMember({ id: 'mem_creator', name: 'علي', isCreator: true, userId: CREATOR_UID }),
+    makeMember({ id: 'mem_2', name: 'خالد', userId: MEMBER_UID }),
+    makeMember({ id: 'mem_3', name: 'سارة', userId: MEMBER3_UID }),
+    makeMember({ id: 'mem_4', name: 'محمد' }),
+    makeMember({ id: 'mem_5', name: 'ليلى' }),
   ];
 }
 
 function defaultMessages(): CannedMessage[] {
   return [
     makeMessage({ id: 'msg_1', text: 'أهلا بالجميع', ts: new Date('2026-01-01T00:00:00Z') }),
-    makeMessage({ id: 'msg_2', senderName: 'علي', senderRank: 'قائد', memberId: 'mem_creator', senderUid: CREATOR_UID, text: 'مرحبا بكم في الغرفة', ts: new Date('2026-01-01T00:01:00Z') }),
-    makeMessage({ id: 'msg_3', senderName: 'سارة', senderRank: 'مشرف', memberId: 'mem_3', senderUid: MEMBER3_UID, text: 'مساء الخير', ts: new Date('2026-01-01T00:02:00Z') }),
+    makeMessage({ id: 'msg_2', senderName: 'علي', memberId: 'mem_creator', senderUid: CREATOR_UID, text: 'مرحبا بكم في الغرفة', ts: new Date('2026-01-01T00:01:00Z') }),
+    makeMessage({ id: 'msg_3', senderName: 'سارة', memberId: 'mem_3', senderUid: MEMBER3_UID, text: 'مساء الخير', ts: new Date('2026-01-01T00:02:00Z') }),
   ];
 }
 
@@ -139,7 +133,6 @@ const sendCalls: Array<{ roomId: string; code: string; input: Record<string, unk
 const editCalls: Array<{ roomId: string; code: string; messageId: string; input: { text: string } }> = [];
 const deleteCalls: Array<{ roomId: string; code: string; messageId: string }> = [];
 const joinRequestsOpened: string[] = [];
-const rankChanges: Array<{ memberId: string; rank: string }> = [];
 const removedMembers: string[] = [];
 
 const noop = () => {};
@@ -168,11 +161,9 @@ const realQrcode: Record<string, unknown> = {
 };
 
 mock.module('../src/services/rooms', () => ({
-  DEFAULT_ROOM_RANKS: ['قائد', 'نائب', 'مشرف', 'عضو'],
   MESSAGE_CONSTRAINTS: {
     senderNameMinLength: 1,
     senderNameMaxLength: 60,
-    senderRankMaxLength: 40,
     textMinLength: 0,
     textMaxLength: 2000,
     codeMinLength: 1,
@@ -180,7 +171,6 @@ mock.module('../src/services/rooms', () => ({
   },
   normalizeRoomCode: (raw: string) =>
     String(raw ?? '').replace(/\s+/g, '').toUpperCase(),
-  claimPreAllowedMember: asyncNoop,
   clearVisitorSessionForRoom: noop,
   creatorMemberFromUserRoom: () => null,
   deleteMessage: async (roomId: string, code: string, messageId: string) => {
@@ -194,7 +184,6 @@ mock.module('../src/services/rooms', () => ({
   ) => {
     editCalls.push({ roomId, code, messageId, input });
   },
-  findPreAllowedApprovedMember: () => null,
   getCreatorSessionForRoom: (roomId: string) =>
     roomId === ROOM_ID
       ? {
@@ -204,7 +193,6 @@ mock.module('../src/services/rooms', () => ({
           creatorToken: 'tok_1234567890abcdef',
           creatorMemberId: 'mem_creator',
           creatorName: 'علي',
-          ranks: ['قائد', 'نائب', 'مشرف', 'عضو'],
         }
       : null,
   getRoomMemberById: async (_roomId: string, memberId: string) =>
@@ -280,7 +268,6 @@ mock.module('../src/services/rooms', () => ({
       id: string;
       name: string;
       description: string;
-      ranks: string[];
       createdAt: Date;
     }) => void
   ) => {
@@ -292,20 +279,10 @@ mock.module('../src/services/rooms', () => ({
         id: roomId,
         name: 'غرفة الاختبار',
         description: 'وصف الغرفة',
-        ranks: ['قائد', 'نائب', 'مشرف', 'عضو'],
         createdAt: new Date('2026-01-01T00:00:00Z'),
       })
     );
     return noop;
-  },
-  updateMemberRank: async (
-    _roomId: string,
-    _code: string,
-    _token: string,
-    member: CannedMember,
-    nextRank: string
-  ) => {
-    rankChanges.push({ memberId: member.id, rank: nextRank });
   },
   updateOwnRoomMemberProfile: asyncNoop,
   upsertRoomPresence: asyncNoop,
@@ -429,7 +406,6 @@ const CREATOR_INITIAL_ROOM = {
   creatorToken: 'tok_1234567890abcdef',
   creatorMemberId: 'mem_creator',
   creatorName: 'علي',
-  ranks: ['قائد', 'نائب', 'مشرف', 'عضو'],
 };
 
 async function mountRoomPage(propsOverrides: Record<string, unknown> = {}) {
@@ -478,7 +454,6 @@ async function mountAsMember() {
         roomCode: ROOM_CODE,
         memberId: 'mem_2',
         memberName: 'خالد',
-        rank: 'عضو',
         updatedAt: new Date('2026-01-01T00:00:00Z'),
       },
     ],
@@ -566,7 +541,6 @@ afterEach(async () => {
   editCalls.length = 0;
   deleteCalls.length = 0;
   joinRequestsOpened.length = 0;
-  rankChanges.length = 0;
   removedMembers.length = 0;
   scrollIntoViewCalls.length = 0;
   scrollToCalls.length = 0;
@@ -613,11 +587,11 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
     for (const name of ['علي', 'خالد', 'سارة', 'محمد', 'ليلى']) {
       expect(panel!.textContent).toContain(name);
     }
-    // Creator controls from the old bottom section: rank select, إخراج,
-    // and the join-requests button.
+    // Creator controls from the old bottom section: إخراج (no rank
+    // control any more) and the join-requests button.
     expect(
-      panel!.querySelector('select[aria-label="تغيير رتبة خالد"]')
-    ).not.toBeNull();
+      panel!.querySelector('select[aria-label^="تغيير رتبة"]')
+    ).toBeNull();
     expect(
       Array.from(panel!.querySelectorAll('button')).some(
         (b) => b.textContent?.trim() === 'إخراج'
@@ -678,25 +652,15 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
     expect(document.body.textContent).toContain('أهلا بالجميع');
   });
 
-  test('creator controls in the panel call through (rank change + remove)', async () => {
+  test('creator controls in the panel call through (remove only; no rank control)', async () => {
     await mountRoomPage();
     await click(
       document.querySelector('button[aria-controls="room-members-panel"]')!
     );
     const panel = document.querySelector('#room-members-panel')!;
-    const select = panel.querySelector<HTMLSelectElement>(
-      'select[aria-label="تغيير رتبة خالد"]'
-    )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        dom.window.HTMLSelectElement.prototype,
-        'value'
-      )!.set!;
-      setter.call(select, 'مشرف');
-      select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-      await sleep(0);
-    });
-    expect(rankChanges).toEqual([{ memberId: 'mem_2', rank: 'مشرف' }]);
+    // RANKS-REMOVAL: no rank <select> exists anywhere in the panel.
+    expect(panel.querySelector('select')).toBeNull();
+    expect(panel.textContent).not.toContain('تغيير رتبة');
     const khaledRow = Array.from(panel.querySelectorAll('li')).find((li) =>
       li.textContent?.includes('خالد')
     )!;
@@ -705,6 +669,23 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
     )!;
     await click(removeBtn);
     expect(removedMembers).toEqual(['mem_2']);
+  });
+
+  test('RANKS-REMOVAL: the message list renders no rank chip and no rank text', async () => {
+    await mountRoomPage();
+    const chat = document.querySelector('section[aria-label="المحادثة"]')!;
+    expect(chat.textContent).toContain('أهلا بالجميع');
+    expect(chat.textContent).toContain('مرحبا بكم في الغرفة');
+    // No rank chip next to any sender name, and no rank word anywhere in
+    // the rendered chat (the canned messages carry no senderRank).
+    expect(chat.textContent).not.toContain('قائد');
+    expect(chat.textContent).not.toContain('مشرف');
+    expect(chat.textContent).not.toContain('نائب');
+    expect(chat.querySelector('select')).toBeNull();
+    for (const id of ['msg_1', 'msg_2', 'msg_3']) {
+      expect(messageLi(id).textContent).not.toContain('قائد');
+      expect(messageLi(id).textContent).not.toContain('مشرف');
+    }
   });
 });
 
@@ -872,7 +853,6 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
       makeMessage({
         id: 'msg_4',
         senderName: 'علي',
-        senderRank: 'قائد',
         memberId: 'mem_creator',
         senderUid: CREATOR_UID,
         text: 'أتفق معك',
@@ -897,7 +877,6 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
       makeMessage({
         id: 'msg_4',
         senderName: 'علي',
-        senderRank: 'قائد',
         memberId: 'mem_creator',
         senderUid: CREATOR_UID,
         text: 'رد على رسالة غير موجودة',

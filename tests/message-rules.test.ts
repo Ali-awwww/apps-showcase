@@ -54,7 +54,6 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
       code: ROOM_CODE,
       creatorToken: 'CREATOR_TOKEN_1234567890ABCD',
       creatorUid: CREATOR_UID,
-      ranks: ['قائد', 'مشرف', 'عضو'],
       createdAt: TS_OLD,
     });
     db.set(`rooms/${OTHER_ROOM_ID}`, {
@@ -63,15 +62,12 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
       code: 'OTHR99',
       creatorToken: 'OTHER_TOKEN_1234567890ABCD',
       creatorUid: OTHER_UID,
-      ranks: ['قائد', 'عضو'],
       createdAt: TS_OLD,
     });
     db.set(`rooms/${ROOM_ID}/members/mem_creator`, {
       name: 'المنشئ',
-      rank: 'قائد',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: true,
       isCreator: true,
       userId: CREATOR_UID,
       proofId: 'init_proof',
@@ -80,10 +76,8 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     });
     db.set(`rooms/${ROOM_ID}/members/mem_member2`, {
       name: 'خالد',
-      rank: 'عضو',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: false,
       isCreator: false,
       userId: MEMBER_UID,
       proofId: 'approve_proof_1',
@@ -92,7 +86,6 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     });
     db.set(`rooms/${ROOM_ID}/messages/msg_1`, {
       senderName: 'خالد',
-      senderRank: 'عضو',
       memberId: 'mem_member2',
       senderUid: MEMBER_UID,
       text: 'مرحبا بالجميع',
@@ -102,7 +95,6 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     // A message that lives ONLY in the other room.
     db.set(`rooms/${OTHER_ROOM_ID}/messages/msg_other`, {
       senderName: 'آخر',
-      senderRank: 'عضو',
       memberId: 'mem_other',
       senderUid: OTHER_UID,
       text: 'رسالة من غرفة أخرى',
@@ -114,7 +106,6 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
       memberId: 'mem_member2',
       memberName: 'خالد',
       eventType: 'joined',
-      rank: 'عضو',
       roomCode: ROOM_CODE,
       proofId: 'hist_proof_1',
       ts: TS_OLD,
@@ -125,7 +116,6 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
   function baseMessage(overrides: Record<string, unknown> = {}) {
     return {
       senderName: 'خالد',
-      senderRank: 'عضو',
       memberId: 'mem_member2',
       senderUid: MEMBER_UID,
       text: 'مرحبا بالجميع',
@@ -142,8 +132,12 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     // (isValidMentions, isValidIconClaim, lastReadAt, botTokens /
     // webhookSecrets / users botTokens+webhooks / iconClaims matches,
     // member self-update claim condition, mentions in owner-edit).
+    // RANKS-REMOVAL (SPEC-RANKS-REMOVAL-1.0.0 §6.9): -57 lines — deleted
+    // isValidRanksList, the pre-allowed discovery/self-claim branches, all
+    // rank-in-ranks checks and rank equality guards, plus the userId-link
+    // tightening comments on message/presence create+update.
     // Update only with a SPEC change.
-    expect(lines).toBe(1058);
+    expect(lines).toBe(1001);
   });
 
   test('owner edit allow; non-owner edit deny', () => {

@@ -28,12 +28,10 @@ function seedRoom(db: FakeDb, creatorUid = 'uid1') {
     name: 'غرفة الاختبار',
     code: 'CODE1',
     creatorUid,
-    ranks: ['قائد', 'عضو'],
     createdAt: T0,
   });
   db.docs.set('rooms/room1/messages/m1', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'مرحباً',
@@ -45,10 +43,8 @@ function seedRoom(db: FakeDb, creatorUid = 'uid1') {
 function memberDoc(userId: string | null, status: string) {
   return {
     name: 'عضو',
-    rank: 'عضو',
     status,
     roomCode: 'CODE1',
-    preAllowed: false,
     isCreator: false,
     ...(userId !== null ? { userId } : {}),
     proofId: 'p',
@@ -66,7 +62,6 @@ function pointerEntry(memberId: string) {
     roomCode: 'CODE1',
     memberId,
     memberName: 'عضو',
-    rank: 'عضو',
     updatedAt: T0,
   };
 }
@@ -168,7 +163,7 @@ describe('FIX3 defect 4 — bot-token create: plain-member linkage', () => {
     expect(res.status).toBe(400);
   });
 
-  test('10. userId-less pre-allowed doc does NOT accept a stranger with no pointer -> 400', async () => {
+  test('10. userId-less legacy unclaimed member doc does NOT accept a stranger with no pointer -> 400', async () => {
     const db = newFakeDb();
     seedRoom(db);
     db.docs.set('rooms/room1/members/mem3', memberDoc(null, 'approved'));
@@ -246,7 +241,6 @@ describe('FIX3 defect 5 — handleNotify accepts plain-member senders', () => {
     db.docs.set('rooms/room1/messages/msg3', {
       senderUid: 'uid3',
       senderName: 'عضو',
-      senderRank: 'عضو',
       text: 'مرحباً',
       ts: T0,
       mentions: [],
@@ -254,7 +248,6 @@ describe('FIX3 defect 5 — handleNotify accepts plain-member senders', () => {
     db.docs.set('rooms/room1/messages/msg2', {
       senderUid: 'uid2',
       senderName: 'عضو',
-      senderRank: 'عضو',
       text: 'مرحباً',
       ts: T0,
       mentions: [],
@@ -308,7 +301,6 @@ describe('FIX3 defect 5 — handleNotify accepts plain-member senders', () => {
     db.docs.set('rooms/room1/messages/msg9', {
       senderUid: 'uid9',
       senderName: 'غريب',
-      senderRank: 'عضو',
       text: 'مرحباً',
       ts: T0,
       mentions: [],
@@ -400,7 +392,7 @@ describe('FIX3 defect 5 — fan-out includes the sender, skips the rest', () => 
       kv,
       'room1',
       'غرفة الاختبار',
-      { id: 'm1', senderName: 'علي', senderUid: 'uid1', senderRank: 'قائد', text: 'hi', ts: T0, mentions: [] },
+      { id: 'm1', senderName: 'علي', senderUid: 'uid1', text: 'hi', ts: T0, mentions: [] },
       {
         deliverFetch: (async (url: string) => {
           delivered.push(url);
@@ -429,7 +421,7 @@ describe('FIX3 defect 5 — fan-out includes the sender, skips the rest', () => 
       kv,
       'room1',
       'غرفة الاختبار',
-      { id: 'm1', senderName: 'علي', senderUid: 'uid1', senderRank: 'قائد', text: 'hi', ts: T0, mentions: [] },
+      { id: 'm1', senderName: 'علي', senderUid: 'uid1', text: 'hi', ts: T0, mentions: [] },
       {
         deliverFetch: (async (url: string) => {
           if (url === 'https://example.com/self') calls++;

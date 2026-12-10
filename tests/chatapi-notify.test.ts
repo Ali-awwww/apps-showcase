@@ -16,7 +16,6 @@ function seed(db: ReturnType<typeof newFakeDb>) {
   db.docs.set('rooms/room1/messages/msg1', {
     senderUid: 'uid1',
     senderName: 'علي',
-    senderRank: 'قائد',
     text: 'مرحباً بالجميع',
     ts: new Date(1779000000000),
     mentions: [],

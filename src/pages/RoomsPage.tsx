@@ -246,7 +246,7 @@ export function RoomsPage({
             </h1>
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
               ابحث عن غرفة بالاسم ثم أدخل رمزها وقدّم طلب دخول لتأكيد عضويتك، أو
-              أنشئ غرفة جديدة بنظام رتب خاص.
+              أنشئ غرفة جديدة.
             </p>
           </div>
 
@@ -388,12 +388,6 @@ export function RoomsPage({
                               ? 'مرفوض'
                               : 'مُخرَج'}
                     </span>
-                    {item.rank && (
-                      <>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
-                        <span className="text-amber-300">{item.rank}</span>
-                      </>
-                    )}
                   </div>
                 </div>
                 <ArrowLeft

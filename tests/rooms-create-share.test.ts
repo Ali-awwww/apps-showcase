@@ -9,13 +9,9 @@ import {
 } from '../src/services/auth';
 import {
   approveJoinRequest,
-  claimPreAllowedMember,
-  DEFAULT_ROOM_RANKS,
   filterRoomsByName,
-  findPreAllowedApprovedMember,
   generateRoomCode,
   mergeCreatorSessions,
-  normalizeRanksList,
   sortMessagesChronologically,
   submitJoinRequest,
   type RoomMemberRecord,
@@ -30,61 +26,13 @@ function setLocation(hash: string, pathname: string, origin = 'https://apps.exam
   };
 }
 
-describe('Room creation, routing, search, members, ranks, join requests, chat, and sharing', () => {
+describe('Room creation, routing, search, members, join requests, chat, and sharing', () => {
   test('generateRoomCode produces unambiguous random codes of requested length', () => {
     const codeA = generateRoomCode(8);
     const codeB = generateRoomCode(8);
     expect(codeA).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
     expect(codeB).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
     expect(codeA).not.toBe(codeB);
-  });
-
-  test('normalizeRanksList trims, deduplicates case-insensitively, and falls back to defaults', () => {
-    expect(normalizeRanksList()).toEqual([...DEFAULT_ROOM_RANKS]);
-    expect(normalizeRanksList([])).toEqual([...DEFAULT_ROOM_RANKS]);
-    expect(
-      normalizeRanksList(['  قائد ', 'نائب', 'قائد', 'مشرف', 'عضو'])
-    ).toEqual(['قائد', 'نائب', 'مشرف', 'عضو']);
-  });
-
-  test('findPreAllowedApprovedMember matches only active approved pre-allowed non-creator members', () => {
-    const members: RoomMemberRecord[] = [
-      {
-        id: 'c1',
-        name: 'أبو معاذ',
-        rank: 'قائد',
-        status: 'approved',
-        preAllowed: true,
-        isCreator: true,
-        createdAt: null,
-        updatedAt: null,
-      },
-      {
-        id: 'm1',
-        name: 'خالد',
-        rank: 'مشرف',
-        status: 'approved',
-        preAllowed: true,
-        isCreator: false,
-        createdAt: null,
-        updatedAt: null,
-      },
-      {
-        id: 'm2',
-        name: 'سعيد',
-        rank: 'عضو',
-        status: 'removed',
-        preAllowed: true,
-        isCreator: false,
-        createdAt: null,
-        updatedAt: null,
-      },
-    ];
-
-    expect(findPreAllowedApprovedMember(members, ' خالد ')?.id).toBe('m1');
-    expect(findPreAllowedApprovedMember(members, 'سعيد')).toBeNull();
-    expect(findPreAllowedApprovedMember(members, 'أبو معاذ')).toBeNull();
-    expect(findPreAllowedApprovedMember(members, 'زائر جديد')).toBeNull();
   });
 
   test('buildRoomShareUrl builds canonical hash link with roomId only', () => {
@@ -153,14 +101,12 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
         id: '1',
         name: 'غرفة المطورين',
         description: 'نقاش عام حول البرمجة',
-        ranks: ['قائد', 'عضو'],
         createdAt: new Date(2000),
       },
       {
         id: '2',
         name: 'دعم التطبيقات',
         description: 'أسئلة حول غرفة المطورين',
-        ranks: ['مشرف', 'عضو'],
         createdAt: new Date(1000),
       },
     ];
@@ -175,7 +121,6 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       {
         id: 'pending',
         senderName: 'علي',
-        senderRank: 'عضو',
         memberId: 'm3',
         text: 'رسالة الآن',
         ts: null,
@@ -183,7 +128,6 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       {
         id: 'm2',
         senderName: 'سعد',
-        senderRank: 'مشرف',
         memberId: 'm2',
         text: 'الثانية',
         ts: new Date(2000),
@@ -191,7 +135,6 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       {
         id: 'm1',
         senderName: 'أحمد',
-        senderRank: 'قائد',
         memberId: 'm1',
         text: 'الأولى',
         ts: new Date(1000),
@@ -230,8 +173,8 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(createSource).toContain('وصف قصير');
     expect(createSource).toContain('توليد رمز');
     expect(createSource).toContain('generateRoomCode');
-    expect(createSource).toContain('قائمة الرتب');
-    expect(createSource).toContain('أسماء الأعضاء المسموح لهم');
+    expect(createSource).not.toContain('قائمة الرتب');
+    expect(createSource).not.toContain('أسماء الأعضاء المسموح لهم');
 
     const joinReqSource = readFileSync(
       new URL('../src/pages/JoinRequestsPage.tsx', import.meta.url),
@@ -240,11 +183,12 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(joinReqSource).toContain('طلبات الدخول');
     expect(joinReqSource).toContain('موافقة');
     expect(joinReqSource).toContain('رفض');
-    expect(joinReqSource).toContain('قائمة الأعضاء ورتبهم');
+    expect(joinReqSource).toContain('قائمة الأعضاء');
+    expect(joinReqSource).not.toContain('قائمة الأعضاء ورتبهم');
     expect(joinReqSource).toContain('إخراج');
     expect(joinReqSource).toContain('approveJoinRequest(');
     expect(joinReqSource).toContain('rejectJoinRequest(');
-    expect(joinReqSource).toContain('updateMemberRank(');
+    expect(joinReqSource).not.toContain('updateMemberRank(');
     expect(joinReqSource).toContain('removeMember(');
 
     const roomSource = readFileSync(
@@ -255,7 +199,7 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(roomSource).toContain('الرمز غير صحيح');
     expect(roomSource).toContain('تقديم طلب دخول');
     expect(roomSource).toContain('رُفض طلبك');
-    expect(roomSource).toContain('displayRank');
+    expect(roomSource).not.toContain('displayRank');
     expect(roomSource).toContain('verifyRoomCodeAndFetchMembers(');
     expect(roomSource).not.toContain('fetchRoomMessages(roomId, candidate)');
     const roomsServiceSource = readFileSync(
@@ -284,8 +228,8 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(settingsSource).toContain('اسم الغرفة');
     expect(settingsSource).toContain('الوصف');
     expect(settingsSource).toContain('رمز الدخول');
-    expect(settingsSource).toContain('قائمة الرتب');
-    expect(settingsSource).toContain('أسماء الأعضاء المسموح لهم');
+    expect(settingsSource).not.toContain('قائمة الرتب');
+    expect(settingsSource).not.toContain('أسماء الأعضاء المسموح لهم');
     expect(settingsSource).toContain('حفظ التعديلات');
     expect(settingsSource).toContain('updateRoomSettings(');
 
@@ -362,7 +306,6 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
           creatorToken: 'TOKEN_1234567890123456',
           memberId: 'm1',
           memberName: 'أحمد',
-          rank: 'قائد',
           updatedAt: null,
         },
       ],
@@ -373,32 +316,14 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     expect(merged[0].code).toBe('XYZ123');
   });
 
-  test('Prompt 16: pre-allowed member enters immediately by claiming userId + updatedAt without creating any join request', async () => {
-    let capturedClaimPatch: { path: string; patch: Record<string, unknown> } | null = null;
-    await claimPreAllowedMember('room_99', 'mem_pre_1', 'live99', {
-      getUid: () => 'uid_khalid',
-      updateMemberDoc: async (path, patch) => {
-        capturedClaimPatch = { path, patch };
-      },
-    });
-    expect(capturedClaimPatch).not.toBeNull();
-    expect(capturedClaimPatch!.path).toBe('rooms/room_99/members/mem_pre_1');
-    expect(Object.keys(capturedClaimPatch!.patch).sort()).toEqual([
-      'updatedAt',
-      'userId',
-    ]);
-    expect(capturedClaimPatch!.patch.userId).toBe('uid_khalid');
-
+  test('RANKS-REMOVAL: a visitor whose name matches a legacy unclaimed member doc still goes through a join request (no instant entry)', async () => {
     let joinRequestCreated = false;
-    let claimedTarget: { roomId: string; memberId: string; code: string } | null =
-      null;
     let syncedUserRoom: Record<string, unknown> | null = null;
 
     const joinRes = await submitJoinRequest(
       'room_99',
       'LIVE99',
       ' خالد ',
-      'عضو',
       'غرفة الاختبار',
       undefined,
       {
@@ -407,21 +332,16 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
           {
             id: 'mem_pre_1',
             name: 'خالد',
-            rank: 'مشرف',
             status: 'approved',
             roomCode: 'LIVE99',
-            preAllowed: true,
             isCreator: false,
             createdAt: null,
             updatedAt: null,
           },
         ],
-        claimPreAllowed: async (roomId, memberId, code) => {
-          claimedTarget = { roomId, memberId, code };
-        },
         createJoinRequestDoc: async () => {
           joinRequestCreated = true;
-          return 'req_unexpected';
+          return 'req_1';
         },
         syncUserRoom: async (_uid, entry) => {
           syncedUserRoom = entry as unknown as Record<string, unknown>;
@@ -429,33 +349,26 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       }
     );
 
-    expect(joinRequestCreated).toBe(false);
-    expect(claimedTarget).toEqual({
-      roomId: 'room_99',
-      memberId: 'mem_pre_1',
-      code: 'LIVE99',
-    });
-    expect(joinRes.kind).toBe('pre_approved');
-    if (joinRes.kind === 'pre_approved') {
-      expect(joinRes.member.id).toBe('mem_pre_1');
-      expect(joinRes.member.rank).toBe('مشرف');
-      expect(joinRes.member.userId).toBe('uid_khalid');
+    expect(joinRequestCreated).toBe(true);
+    expect(joinRes.kind).toBe('pending');
+    if (joinRes.kind === 'pending') {
+      expect(joinRes.requestId).toBe('req_1');
     }
     expect(syncedUserRoom).toEqual({
       roomId: 'room_99',
       roomName: 'غرفة الاختبار',
-      role: 'member',
+      role: 'pending',
       roomCode: 'LIVE99',
-      memberId: 'mem_pre_1',
+      requestId: 'req_1',
       memberName: 'خالد',
-      rank: 'مشرف',
     });
 
     const roomSource = readFileSync(
       new URL('../src/pages/RoomPage.tsx', import.meta.url),
       'utf8'
     );
-    expect(roomSource).toContain('claimPreAllowedMember(');
+    expect(roomSource).not.toContain('claimPreAllowedMember(');
+    expect(roomSource).not.toContain('findPreAllowedApprovedMember(');
   });
 
   test('Prompt 16: submitJoinRequest resolves a taken profile icon to a free icon in the request (REV-B3)', async () => {
@@ -464,7 +377,6 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       'room_99',
       'LIVE99',
       'جديد',
-      'عضو',
       'غرفة الاختبار',
       { avatarType: 'icon', avatarIcon: 'shield' },
       {
@@ -473,10 +385,8 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
           {
             id: 'mem1',
             name: 'علي',
-            rank: 'قائد',
             status: 'approved',
             roomCode: 'LIVE99',
-            preAllowed: false,
             isCreator: true,
             userId: 'uid1',
             avatarType: 'icon',
@@ -487,10 +397,8 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
           {
             id: 'mem2',
             name: 'خالد',
-            rank: 'عضو',
             status: 'approved',
             roomCode: 'LIVE99',
-            preAllowed: false,
             isCreator: false,
             userId: 'uid2',
             avatarType: 'icon',
@@ -515,66 +423,7 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
     ).toBe('sparkles');
   });
 
-  test('Prompt 16: pre-approved join keeps the member icon when the profile icon is taken (REV-B3)', async () => {
-    let avatarUpdateCalled = false;
-    const joinRes = await submitJoinRequest(
-      'room_99',
-      'LIVE99',
-      ' خالد ',
-      'عضو',
-      'غرفة الاختبار',
-      { avatarType: 'icon', avatarIcon: 'shield' },
-      {
-        getUid: () => 'uid_khalid',
-        fetchMembers: async () => [
-          {
-            id: 'mem_pre_1',
-            name: 'خالد',
-            rank: 'مشرف',
-            status: 'approved',
-            roomCode: 'LIVE99',
-            preAllowed: true,
-            isCreator: false,
-            avatarType: 'icon',
-            avatarIcon: 'rocket',
-            createdAt: null,
-            updatedAt: null,
-          },
-          {
-            id: 'mem_other',
-            name: 'علي',
-            rank: 'قائد',
-            status: 'approved',
-            roomCode: 'LIVE99',
-            preAllowed: false,
-            isCreator: true,
-            userId: 'uid1',
-            avatarType: 'icon',
-            avatarIcon: 'shield',
-            createdAt: null,
-            updatedAt: null,
-          },
-        ],
-        claimPreAllowed: async () => {},
-        updateMemberAvatar: async () => {
-          avatarUpdateCalled = true;
-        },
-        createJoinRequestDoc: async () => {
-          throw new Error('must not create a join request');
-        },
-        syncUserRoom: async () => {},
-      }
-    );
-    expect(joinRes.kind).toBe('pre_approved');
-    // The profile icon is taken: the member keeps their own icon —
-    // no avatar overwrite at all (spec §9 F5).
-    expect(avatarUpdateCalled).toBe(false);
-    if (joinRes.kind === 'pre_approved') {
-      expect(joinRes.member.avatarIcon).toBe('rocket');
-    }
-  });
-
-  test('Prompt 16: approveJoinRequest reuses matching pre-allowed or existing member record instead of creating duplicates', async () => {
+  test('Prompt 16: approveJoinRequest reuses a matching legacy unclaimed or existing member record instead of creating duplicates', async () => {
     let seq = 0;
     const opsA: RoomSettingsBatchOp[] = [];
     const resA = await approveJoinRequest(
@@ -584,20 +433,16 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       {
         id: 'req_1',
         name: 'خالد',
-        requestedRank: 'عضو',
         uid: 'uid_khalid',
         createdAt: new Date(1000),
       },
-      'مشرف',
       {
         listMembers: async () => [
           {
             id: 'mem_pre_1',
             name: 'خالد',
-            rank: 'مشرف',
             status: 'approved',
             roomCode: 'LIVE99',
-            preAllowed: true,
             isCreator: false,
             createdAt: null,
             updatedAt: null,
@@ -635,20 +480,16 @@ describe('Room creation, routing, search, members, ranks, join requests, chat, a
       {
         id: 'req_2',
         name: 'خالد',
-        requestedRank: 'عضو',
         uid: 'uid_khalid',
         createdAt: new Date(2000),
       },
-      'مشرف',
       {
         listMembers: async () => [
           {
             id: 'mem_existing_uid',
             name: 'خالد',
-            rank: 'عضو',
             status: 'removed',
             roomCode: 'LIVE99',
-            preAllowed: false,
             isCreator: false,
             userId: 'uid_khalid',
             createdAt: null,

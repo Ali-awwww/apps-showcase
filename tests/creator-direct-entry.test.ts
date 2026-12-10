@@ -16,10 +16,8 @@ function makeMember(
   overrides: Partial<RoomMemberRecord> & { id: string; name: string }
 ): RoomMemberRecord {
   return {
-    rank: 'قائد',
     status: 'approved',
     roomCode: '99',
-    preAllowed: true,
     isCreator: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -89,7 +87,6 @@ describe('creator direct entry resolution (SPEC-SCR §2.2)', () => {
       creatorToken: 'CREATORTOKEN1234567890',
       memberId: 'm_creator',
       memberName: 'علي',
-      rank: 'قائد',
     });
     const resolved = resolveCreatorDirectEntry({
       userRoom,
@@ -177,7 +174,6 @@ describe('creator direct entry resolution (SPEC-SCR §2.2)', () => {
       roomCode: 'ROOM99',
       creatorToken: 'TOKEN1234567890',
       memberName: 'علي',
-      rank: 'قائد',
     } as UserRoomRecord;
     expect(creatorMemberFromUserRoom(entry).id).toBe('');
     expect(
@@ -250,7 +246,7 @@ describe('submitJoinRequest creator guard (SPEC-SCR §2.2)', () => {
     });
     let requestCreated = false;
     await expect(
-      submitJoinRequest('room_1', '99', 'علي', 'قائد', 'غرفة الاختبار', undefined, {
+      submitJoinRequest('room_1', '99', 'علي', 'غرفة الاختبار', undefined, {
         getUid: () => CREATOR_UID,
         fetchMembers: async () => [creator],
         createJoinRequestDoc: async () => {
@@ -274,7 +270,6 @@ describe('submitJoinRequest creator guard (SPEC-SCR §2.2)', () => {
       'room_1',
       '99',
       'علي',
-      'عضو',
       'غرفة الاختبار',
       undefined,
       {
@@ -309,11 +304,9 @@ describe('approveJoinRequest creator-doc match (SPEC-SCR §2.1.6)', () => {
       {
         id: 'req_1',
         name: 'علي',
-        requestedRank: 'قائد',
         uid: CREATOR_UID,
         createdAt: null,
       },
-      undefined,
       {
         listMembers: async () => [creator],
         allocateDocId: () => `proof_${++nextId}`,
@@ -331,7 +324,7 @@ describe('approveJoinRequest creator-doc match (SPEC-SCR §2.1.6)', () => {
           op.collectionPath === 'rooms/room_1/members'
       )
     ).toHaveLength(0);
-    // The creator doc itself is updated (rank/status/proof), not duplicated.
+    // The creator doc itself is updated (status/proof), not duplicated.
     expect(
       ops.filter(
         (op) =>
@@ -354,7 +347,6 @@ describe('healCreatorDuplicateMembers self-heal (SPEC-SCR §2.2)', () => {
     const duplicate = makeMember({
       id: 'm_dup',
       name: 'علي',
-      rank: 'قائد',
       isCreator: false,
       userId: CREATOR_UID,
     });

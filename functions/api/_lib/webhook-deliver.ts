@@ -10,7 +10,6 @@ export interface WebhookEventPayload {
   message: {
     id: string;
     senderName: string;
-    senderRank: string | null;
     text: string;
     ts: string | null;
     mentions: string[];
@@ -24,7 +23,6 @@ export function buildWebhookPayload(
   message: {
     id: string;
     senderName: string;
-    senderRank?: string | null;
     text?: string;
     ts?: Date | null;
     mentions?: string[];
@@ -38,7 +36,6 @@ export function buildWebhookPayload(
     message: {
       id: message.id,
       senderName: message.senderName,
-      senderRank: message.senderRank ?? null,
       text: message.text ?? '',
       ts: message.ts ? message.ts.toISOString() : null,
       mentions: Array.isArray(message.mentions) ? message.mentions : [],

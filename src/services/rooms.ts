@@ -44,8 +44,6 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CREATOR_ROOMS_STORAGE_KEY = 'apps_showcase_creator_rooms_v1';
 const VISITOR_SESSIONS_STORAGE_KEY = 'apps_showcase_visitor_sessions_v1';
 
-export const DEFAULT_ROOM_RANKS = ['قائد', 'نائب', 'مشرف', 'عضو'] as const;
-
 export function normalizeRoomCode(raw: string): string {
   return String(raw ?? '')
     .replace(/[\u0660-\u0669]/g, (ch) =>
@@ -102,15 +100,11 @@ export const ROOM_CONSTRAINTS = {
   // raising it would break messaging in those grandfathered rooms.
   codeMinLength: 8,
   codeMaxLength: 64,
-  ranksMinCount: 1,
-  ranksMaxCount: 20,
-  rankMaxLength: 40,
 } as const;
 
 export const MESSAGE_CONSTRAINTS = {
   senderNameMinLength: 1,
   senderNameMaxLength: 60,
-  senderRankMaxLength: 40,
   textMinLength: 0,
   textMaxLength: 2000,
   codeMinLength: 1,
@@ -121,13 +115,7 @@ export interface RoomSearchResult {
   id: string;
   name: string;
   description: string | null;
-  ranks: string[];
   createdAt: Date | null;
-}
-
-export interface AllowedMemberDraft {
-  name: string;
-  rank: string;
 }
 
 export interface CreateRoomInput {
@@ -138,8 +126,6 @@ export interface CreateRoomInput {
   creatorAvatarType?: AvatarType;
   creatorAvatarIcon?: string;
   creatorAvatarUrl?: string;
-  ranks?: string[];
-  allowedMembers?: AllowedMemberDraft[];
 }
 
 export interface CreateRoomResult {
@@ -147,16 +133,13 @@ export interface CreateRoomResult {
   creatorToken: string;
   creatorMemberId: string;
   creatorName: string;
-  ranks: string[];
 }
 
 export interface RoomMemberRecord {
   id: string;
   name: string;
-  rank: string;
   status: 'approved' | 'removed';
   roomCode?: string;
-  preAllowed: boolean;
   isCreator: boolean;
   userId?: string;
   avatarType?: AvatarType;
@@ -169,7 +152,6 @@ export interface RoomMemberRecord {
 export interface JoinRequestRecord {
   id: string;
   name: string;
-  requestedRank: string;
   uid?: string;
   avatarType?: AvatarType;
   avatarIcon?: PresetAvatarIconId;
@@ -181,7 +163,6 @@ export interface JoinDecisionRecord {
   requestId: string;
   memberId: string | null;
   name: string;
-  rank: string;
   status: 'approved' | 'rejected';
   uid?: string;
   ts: Date | null;
@@ -197,15 +178,12 @@ export interface MemberHistoryRecord {
   memberId: string;
   memberName: string;
   eventType: 'joined' | 'rank_changed' | 'removed';
-  rank: string;
-  previousRank: string | null;
   ts: Date | null;
 }
 
 export interface RoomMessageRecord {
   id: string;
   senderName: string;
-  senderRank: string | null;
   memberId: string | null;
   senderUid?: string;
   senderAvatarType?: AvatarType;
@@ -228,7 +206,6 @@ export interface RoomMessageRecord {
 
 export interface SendMessageInput {
   senderName: string;
-  senderRank: string;
   memberId: string;
   senderAvatarType?: AvatarType;
   senderAvatarIcon?: string;
@@ -253,7 +230,6 @@ export interface CreatorRoomSession {
   creatorToken: string;
   creatorMemberId: string;
   creatorName: string;
-  ranks: string[];
 }
 
 export interface VisitorRoomSession {
@@ -262,7 +238,6 @@ export interface VisitorRoomSession {
   requestId?: string;
   memberId?: string;
   memberName?: string;
-  rank?: string;
   status: 'pending' | 'approved' | 'rejected' | 'removed';
 }
 
@@ -306,10 +281,6 @@ export function mergeCreatorSessions(
         creatorToken: r.creatorToken,
         creatorMemberId: r.memberId ?? '',
         creatorName: r.memberName || 'منشئ الغرفة',
-        ranks: [
-          r.rank || DEFAULT_ROOM_RANKS[0],
-          ...DEFAULT_ROOM_RANKS.slice(1).filter((d) => d !== r.rank),
-        ],
       });
     }
   }
@@ -337,35 +308,6 @@ export async function getRoomMemberById(
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
-}
-
-export function normalizeRanksList(rawRanks?: string[]): string[] {
-  const source = rawRanks && rawRanks.length > 0 ? rawRanks : [...DEFAULT_ROOM_RANKS];
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const item of source) {
-    const trimmed = item.trim();
-    if (!trimmed) continue;
-    if (trimmed.length > ROOM_CONSTRAINTS.rankMaxLength) {
-      throw new Error(
-        `اسم الرتبة يجب ألا يتجاوز ${ROOM_CONSTRAINTS.rankMaxLength} حرفاً.`
-      );
-    }
-    const key = trimmed.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      normalized.push(trimmed);
-    }
-  }
-  if (
-    normalized.length < ROOM_CONSTRAINTS.ranksMinCount ||
-    normalized.length > ROOM_CONSTRAINTS.ranksMaxCount
-  ) {
-    throw new Error(
-      `يجب أن تحتوي الغرفة على رتبة واحدة على الأقل وبحد أقصى ${ROOM_CONSTRAINTS.ranksMaxCount} رتبة.`
-    );
-  }
-  return normalized;
 }
 
 export function getCreatorRoomsFromStorage(): CreatorRoomSession[] {
@@ -461,7 +403,6 @@ export async function createRoom(
     0,
     MESSAGE_CONSTRAINTS.senderNameMaxLength
   );
-  const ranks = normalizeRanksList(input.ranks);
 
   if (
     name.length < ROOM_CONSTRAINTS.nameMinLength ||
@@ -492,7 +433,6 @@ export async function createRoom(
   const creatorToken = generateCreatorToken();
   const creatorMemberRef = doc(collection(db, 'rooms', roomId, 'members'));
   const creatorMemberId = creatorMemberRef.id;
-  const creatorRank = ranks[0];
   const path = `rooms/${roomId}`;
 
   try {
@@ -505,13 +445,11 @@ export async function createRoom(
       code,
       creatorToken,
       creatorUid,
-      ranks,
       createdAt,
     });
     batch.set(searchRef, {
       name,
       ...(description ? { description } : {}),
-      ranks,
       createdAt,
     });
 
@@ -529,10 +467,8 @@ export async function createRoom(
 
     batch.set(creatorMemberRef, {
       name: creatorName,
-      rank: creatorRank,
       status: 'approved',
       roomCode: code,
-      preAllowed: true,
       isCreator: true,
       userId: creatorUid,
       ...(creatorAvatar
@@ -557,7 +493,6 @@ export async function createRoom(
       creatorToken,
       memberId: creatorMemberId,
       memberName: creatorName,
-      rank: creatorRank,
       updatedAt: createdAt,
     });
 
@@ -566,50 +501,10 @@ export async function createRoom(
       memberId: creatorMemberId,
       memberName: creatorName,
       eventType: 'joined',
-      rank: creatorRank,
       roomCode: code,
       proofId: 'initial_room_creation',
       ts: createdAt,
     });
-
-    const seenNames = new Set<string>([creatorName.toLowerCase()]);
-    for (const draft of input.allowedMembers ?? []) {
-      const memberName = draft.name.trim();
-      if (!memberName || memberName.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-        continue;
-      }
-      const key = memberName.toLowerCase();
-      if (seenNames.has(key)) continue;
-      seenNames.add(key);
-
-      const resolvedRank = ranks.includes(draft.rank)
-        ? draft.rank
-        : ranks[ranks.length - 1];
-
-      const memberRef = doc(collection(db, 'rooms', roomId, 'members'));
-      batch.set(memberRef, {
-        name: memberName,
-        rank: resolvedRank,
-        status: 'approved',
-        roomCode: code,
-        preAllowed: true,
-        isCreator: false,
-        proofId: 'initial_room_creation',
-        createdAt,
-        updatedAt: createdAt,
-      });
-
-      const histRef = doc(collection(db, 'rooms', roomId, 'memberHistory'));
-      batch.set(histRef, {
-        memberId: memberRef.id,
-        memberName,
-        eventType: 'joined',
-        rank: resolvedRank,
-        roomCode: code,
-        proofId: 'initial_room_creation',
-        ts: createdAt,
-      });
-    }
 
     await batch.commit();
 
@@ -620,7 +515,6 @@ export async function createRoom(
       creatorToken,
       creatorMemberId,
       creatorName,
-      ranks,
     });
 
     return {
@@ -628,7 +522,6 @@ export async function createRoom(
       creatorToken,
       creatorMemberId,
       creatorName,
-      ranks,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -646,9 +539,6 @@ export async function getRoomPublicInfo(
       return null;
     }
     const data = snap.data();
-    const rawRanks = Array.isArray(data.ranks)
-      ? data.ranks.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-      : [];
     return {
       id: snap.id,
       name: typeof data.name === 'string' ? data.name : '',
@@ -656,7 +546,6 @@ export async function getRoomPublicInfo(
         typeof data.description === 'string' && data.description.length > 0
           ? data.description
           : null,
-      ranks: rawRanks,
       createdAt: toDateOrNull(data.createdAt),
     };
   } catch (error) {
@@ -681,11 +570,6 @@ export function subscribeRoomPublicInfo(
         return;
       }
       const data = snap.data();
-      const rawRanks = Array.isArray(data.ranks)
-        ? data.ranks.filter(
-            (r): r is string => typeof r === 'string' && r.trim().length > 0
-          )
-        : [];
       onInfo({
         id: snap.id,
         name: typeof data.name === 'string' ? data.name : '',
@@ -693,7 +577,6 @@ export function subscribeRoomPublicInfo(
           typeof data.description === 'string' && data.description.length > 0
             ? data.description
             : null,
-        ranks: rawRanks,
         createdAt: toDateOrNull(data.createdAt),
       });
     },
@@ -731,9 +614,6 @@ export async function searchRooms(
     const snapshot = await getDocs(q);
     const results: RoomSearchResult[] = snapshot.docs.map((docSnap) => {
       const data = docSnap.data();
-      const rawRanks = Array.isArray(data.ranks)
-        ? data.ranks.filter((r): r is string => typeof r === 'string')
-        : [];
       return {
         id: docSnap.id,
         name: typeof data.name === 'string' ? data.name : '',
@@ -741,7 +621,6 @@ export async function searchRooms(
           typeof data.description === 'string' && data.description.length > 0
             ? data.description
             : null,
-        ranks: rawRanks,
         createdAt: toDateOrNull(data.createdAt),
       };
     });
@@ -824,10 +703,8 @@ function mapMemberDoc(id: string, data: Record<string, unknown>): RoomMemberReco
   return {
     id,
     name: typeof data.name === 'string' ? data.name : '',
-    rank: typeof data.rank === 'string' ? data.rank : '',
     status: data.status === 'removed' ? 'removed' : 'approved',
     roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
-    preAllowed: Boolean(data.preAllowed),
     isCreator: Boolean(data.isCreator),
     userId: typeof data.userId === 'string' ? data.userId : undefined,
     ...extractAvatarFields(data),
@@ -932,7 +809,6 @@ export async function verifyRoomCodeAndFetchMembers(
   try {
     let members: RoomMemberRecord[] = [];
     let membersDenied = false;
-    let preAllowedDenied = false;
 
     if (deps?.queryMembersByCode) {
       try {
@@ -974,29 +850,6 @@ export async function verifyRoomCodeAndFetchMembers(
               throw ownErr;
             }
           }
-          const preAllowedQ = query(
-            collection(db, path),
-            where('roomCode', '==', code),
-            where('preAllowed', '==', true),
-            where('status', '==', 'approved'),
-            where('isCreator', '==', false)
-          );
-          try {
-            const preSnap = await getDocs(preAllowedQ);
-            for (const docSnap of preSnap.docs) {
-              if (!collected.has(docSnap.id)) {
-                collected.set(
-                  docSnap.id,
-                  mapMemberDoc(docSnap.id, docSnap.data())
-                );
-              }
-            }
-          } catch (preErr) {
-            if (!isPermissionDeniedError(preErr)) {
-              throw preErr;
-            }
-            preAllowedDenied = true;
-          }
           members = Array.from(collected.values());
         }
       }
@@ -1004,7 +857,7 @@ export async function verifyRoomCodeAndFetchMembers(
 
     if (
       membersDenied ||
-      (!roomDocVerified && (members.length === 0 || preAllowedDenied))
+      (!roomDocVerified && members.length === 0)
     ) {
       await verifyMessagesGate();
       return [...members].sort((a, b) => {
@@ -1034,23 +887,6 @@ export async function verifyRoomCodeAndFetchMembers(
   }
 }
 
-export function findPreAllowedApprovedMember(
-  members: RoomMemberRecord[],
-  candidateName: string
-): RoomMemberRecord | null {
-  const needle = candidateName.trim().toLowerCase();
-  if (!needle) return null;
-  return (
-    members.find(
-      (m) =>
-        m.status === 'approved' &&
-        m.preAllowed &&
-        !m.isCreator &&
-        m.name.trim().toLowerCase() === needle
-    ) ?? null
-  );
-}
-
 /**
  * The creator's own member doc, if any: an approved doc with isCreator
  * and userId === uid. (SPEC-SCR §2.2: either the synced userRooms entry
@@ -1076,10 +912,8 @@ export function creatorMemberFromUserRoom(
     // creator session's id so presence/messages never get an empty id.
     id: userRoom.memberId ?? fallbackMemberId ?? '',
     name: userRoom.memberName || 'منشئ الغرفة',
-    rank: userRoom.rank || DEFAULT_ROOM_RANKS[0],
     status: 'approved',
     roomCode: normalizeRoomCode(userRoom.roomCode),
-    preAllowed: true,
     isCreator: true,
     createdAt: null,
     updatedAt: null,
@@ -1135,60 +969,11 @@ export function resolveCreatorDirectEntry(args: {
   return { canEnter: false, member: null, needsMemberLookup: false };
 }
 
-export interface ClaimPreAllowedMemberDeps {
-  getUid?: () => string;
-  updateMemberDoc?: (
-    path: string,
-    patch: Record<string, unknown>
-  ) => Promise<void>;
-}
-
-export async function claimPreAllowedMember(
-  roomId: string,
-  memberId: string,
-  roomCode: string,
-  deps?: ClaimPreAllowedMemberDeps
-): Promise<void> {
-  const validRoomId = assertValidRoomId(roomId);
-  const trimmedMemberId = memberId.trim();
-  const code = normalizeRoomCode(roomCode);
-  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMemberId)) {
-    throw new Error('معرّف العضوية غير صالح.');
-  }
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
-  }
-
-  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
-  const path = `rooms/${validRoomId}/members/${trimmedMemberId}`;
-  const patch: Record<string, unknown> = {
-    userId: uid,
-    updatedAt: deps?.updateMemberDoc ? new Date() : serverTimestamp(),
-  };
-
-  try {
-    if (deps?.updateMemberDoc) {
-      await deps.updateMemberDoc(path, patch);
-    } else {
-      await updateDoc(doc(db, 'rooms', validRoomId, 'members', trimmedMemberId), patch);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export type SubmitJoinResult =
-  | { kind: 'pre_approved'; member: RoomMemberRecord }
-  | { kind: 'pending'; requestId: string };
+export type SubmitJoinResult = { kind: 'pending'; requestId: string };
 
 export interface SubmitJoinRequestDeps {
   getUid?: () => string;
   fetchMembers?: (roomId: string, code: string) => Promise<RoomMemberRecord[]>;
-  claimPreAllowed?: (
-    roomId: string,
-    memberId: string,
-    code: string
-  ) => Promise<void>;
   updateMemberAvatar?: (
     roomId: string,
     memberId: string,
@@ -1214,7 +999,6 @@ export async function submitJoinRequest(
   roomId: string,
   roomCode: string,
   visitorName: string,
-  requestedRank: string,
   roomName?: string,
   avatar?: {
     avatarType?: AvatarType;
@@ -1227,7 +1011,6 @@ export async function submitJoinRequest(
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
   const name = visitorName.trim();
-  const rank = requestedRank.trim();
 
   if (!code) {
     throw new Error('الرمز غير صحيح');
@@ -1236,9 +1019,6 @@ export async function submitJoinRequest(
     throw new Error(
       `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
     );
-  }
-  if (!rank || rank.length > ROOM_CONSTRAINTS.rankMaxLength) {
-    throw new Error('يرجى اختيار رتبة صالحة.');
   }
 
   const hasAvatar = Boolean(
@@ -1271,92 +1051,6 @@ export async function submitJoinRequest(
   }
 
   const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
-  const preAllowedMatch = findPreAllowedApprovedMember(existingMembers, name);
-  if (
-    preAllowedMatch &&
-    (!preAllowedMatch.userId || preAllowedMatch.userId === uid)
-  ) {
-    let claimSucceeded = Boolean(preAllowedMatch.userId === uid);
-    if (!preAllowedMatch.userId) {
-      try {
-        if (deps?.claimPreAllowed) {
-          await deps.claimPreAllowed(validRoomId, preAllowedMatch.id, code);
-        } else {
-          await claimPreAllowedMember(validRoomId, preAllowedMatch.id, code);
-        }
-        claimSucceeded = true;
-      } catch (claimErr) {
-        if (!isPermissionDeniedError(claimErr)) {
-          throw claimErr;
-        }
-      }
-    }
-
-    if (claimSucceeded) {
-      let resolvedMember: RoomMemberRecord = {
-        ...preAllowedMatch,
-        userId: uid,
-      };
-      // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): a pre-approved join must NOT
-      // replace the member's own icon with a taken profile icon — the
-      // member keeps their icon. Only overwrite the avatar when the
-      // profile icon is free among the OTHER members (uploaded images
-      // are outside reservation and always pass through).
-      const profileIconFree =
-        !normalizedAvatar ||
-        normalizedAvatar.avatarType !== 'icon' ||
-        !isPresetAvatarIconId(normalizedAvatar.avatarIcon) ||
-        chooseIconForJoin(
-          existingMembers.filter((m) => m.id !== preAllowedMatch.id),
-          normalizedAvatar.avatarIcon
-        ) === normalizedAvatar.avatarIcon;
-      if (normalizedAvatar && profileIconFree) {
-        try {
-          if (deps?.updateMemberAvatar) {
-            await deps.updateMemberAvatar(validRoomId, preAllowedMatch.id, code, {
-              name: preAllowedMatch.name,
-              avatarType: normalizedAvatar.avatarType,
-              avatarIcon: normalizedAvatar.avatarIcon,
-              avatarUrl: normalizedAvatar.avatarUrl,
-            });
-          } else {
-            await updateOwnRoomMemberProfile(
-              validRoomId,
-              preAllowedMatch.id,
-              code,
-              {
-                name: preAllowedMatch.name,
-                avatarType: normalizedAvatar.avatarType,
-                avatarIcon: normalizedAvatar.avatarIcon,
-                avatarUrl: normalizedAvatar.avatarUrl,
-              }
-            );
-          }
-          resolvedMember = {
-            ...resolvedMember,
-            avatarType: normalizedAvatar.avatarType,
-            avatarIcon: normalizedAvatar.avatarIcon,
-            ...(normalizedAvatar.avatarUrl
-              ? { avatarUrl: normalizedAvatar.avatarUrl }
-              : {}),
-          };
-        } catch {
-          // Non-fatal fallback: pre-approved entry still succeeds after userId claim.
-        }
-      }
-      await syncEntry(uid, {
-        roomId: validRoomId,
-        roomName: roomName?.trim() || validRoomId,
-        role: 'member',
-        roomCode: code,
-        memberId: resolvedMember.id,
-        memberName: resolvedMember.name,
-        rank: resolvedMember.rank,
-      });
-      return { kind: 'pre_approved', member: resolvedMember };
-    }
-  }
-
   // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join flow picks a free icon
   // (chooseIconForJoin) — a taken profile icon never travels into the
   // request as-is. The requester only sees the members visible to them,
@@ -1377,7 +1071,6 @@ export async function submitJoinRequest(
 
   const requestPayload: Record<string, unknown> = {
     name,
-    requestedRank: rank,
     roomCode: code,
     uid,
     ...(joinAvatar
@@ -1401,7 +1094,6 @@ export async function submitJoinRequest(
       roomCode: code,
       requestId,
       memberName: name,
-      rank,
     });
     return { kind: 'pending', requestId };
   }
@@ -1417,7 +1109,6 @@ export async function submitJoinRequest(
       roomCode: code,
       requestId: reqRef.id,
       memberName: name,
-      rank,
     });
     return { kind: 'pending', requestId: reqRef.id };
   } catch (error) {
@@ -1447,7 +1138,6 @@ export function subscribeJoinDecision(
         requestId: typeof data.requestId === 'string' ? data.requestId : requestId,
         memberId: typeof data.memberId === 'string' ? data.memberId : null,
         name: typeof data.name === 'string' ? data.name : '',
-        rank: typeof data.rank === 'string' ? data.rank : '',
         status: data.status === 'approved' ? 'approved' : 'rejected',
         uid: typeof data.uid === 'string' ? data.uid : undefined,
         ts: toDateOrNull(data.ts),
@@ -1602,8 +1292,6 @@ export function subscribeCreatorRoomState(
         return {
           id: d.id,
           name: typeof data.name === 'string' ? data.name : '',
-          requestedRank:
-            typeof data.requestedRank === 'string' ? data.requestedRank : '',
           uid: typeof data.uid === 'string' ? data.uid : undefined,
           ...extractAvatarFields(data),
           createdAt: toDateOrNull(data.createdAt),
@@ -1626,7 +1314,6 @@ export function subscribeCreatorRoomState(
           requestId,
           memberId: typeof data.memberId === 'string' ? data.memberId : null,
           name: typeof data.name === 'string' ? data.name : '',
-          rank: typeof data.rank === 'string' ? data.rank : '',
           status: data.status === 'approved' ? 'approved' : 'rejected',
           uid: typeof data.uid === 'string' ? data.uid : undefined,
           ts: toDateOrNull(data.ts),
@@ -1667,9 +1354,6 @@ export function subscribeCreatorRoomState(
             memberName:
               typeof data.memberName === 'string' ? data.memberName : '',
             eventType,
-            rank: typeof data.rank === 'string' ? data.rank : '',
-            previousRank:
-              typeof data.previousRank === 'string' ? data.previousRank : null,
             ts: toDateOrNull(data.ts),
           };
         })
@@ -1712,7 +1396,6 @@ export async function approveJoinRequest(
   roomCode: string,
   creatorToken: string,
   request: JoinRequestRecord,
-  chosenRank?: string,
   deps?: ApproveJoinRequestDeps
 ): Promise<{ memberId: string }> {
   const validRoomId = assertValidRoomId(roomId);
@@ -1720,7 +1403,6 @@ export async function approveJoinRequest(
   if (!code) {
     throw new Error('الرمز غير صحيح');
   }
-  const rank = (chosenRank || request.requestedRank).trim();
   const path = `rooms/${validRoomId}/decisions/${request.id}`;
 
   let requesterUid = request.uid;
@@ -1778,7 +1460,7 @@ export async function approveJoinRequest(
         (m) =>
           !m.isCreator &&
           !m.userId &&
-          m.preAllowed &&
+          m.status === 'approved' &&
           m.name.trim().toLowerCase() === requestNameLower
       )
     : undefined;
@@ -1847,7 +1529,7 @@ export async function approveJoinRequest(
         docId: memberProofId,
         data: {
           creatorToken,
-          action: 'update_member_rank',
+          action: 'approve_request',
           targetId: matchedMember.id,
           ts: '__SERVER_TIMESTAMP__',
         },
@@ -1857,7 +1539,6 @@ export async function approveJoinRequest(
         collectionPath: membersPath,
         docId: matchedMember.id,
         data: {
-          rank,
           status: 'approved',
           roomCode: code,
           ...(matchedMember.userId ? {} : { userId: requesterUid }),
@@ -1883,23 +1564,6 @@ export async function approveJoinRequest(
             memberId: matchedMember.id,
             memberName: matchedMember.name,
             eventType: 'joined',
-            rank,
-            roomCode: code,
-            proofId: memberProofId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        });
-      } else if (matchedMember.rank !== rank) {
-        ops.push({
-          kind: 'set',
-          collectionPath: historyPath,
-          docId: allocateDocId(historyPath),
-          data: {
-            memberId: matchedMember.id,
-            memberName: matchedMember.name,
-            eventType: 'rank_changed',
-            rank,
-            previousRank: matchedMember.rank,
             roomCode: code,
             proofId: memberProofId,
             ts: '__SERVER_TIMESTAMP__',
@@ -1925,10 +1589,8 @@ export async function approveJoinRequest(
         docId: targetMemberId,
         data: {
           name: request.name,
-          rank,
           status: 'approved',
           roomCode: code,
-          preAllowed: false,
           isCreator: false,
           userId: requesterUid,
           ...(resolvedAvatar
@@ -1953,7 +1615,6 @@ export async function approveJoinRequest(
           memberId: targetMemberId,
           memberName: request.name,
           eventType: 'joined',
-          rank,
           roomCode: code,
           proofId: memberProofId,
           ts: '__SERVER_TIMESTAMP__',
@@ -1969,7 +1630,6 @@ export async function approveJoinRequest(
         requestId: request.id,
         memberId: targetMemberId,
         name: request.name,
-        rank,
         status: 'approved',
         uid: requesterUid,
         proofId: decisionProofId,
@@ -2044,7 +1704,6 @@ export async function rejectJoinRequest(
     batch.set(decisionRef, {
       requestId: request.id,
       name: request.name,
-      rank: request.requestedRank,
       status: 'rejected',
       uid: requesterUid,
       proofId: proofRef.id,
@@ -2054,119 +1713,6 @@ export async function rejectJoinRequest(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function addMemberByCreator(
-  roomId: string,
-  roomCode: string,
-  creatorToken: string,
-  memberName: string,
-  rank: string
-): Promise<{ memberId: string }> {
-  const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
-  }
-  const trimmedName = memberName.trim();
-  const trimmedRank = rank.trim();
-  if (!trimmedName || trimmedName.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-    throw new Error('يرجى إدخال اسم عضو صالح.');
-  }
-
-  const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const memberRef = doc(collection(db, 'rooms', validRoomId, 'members'));
-  const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-  const path = `rooms/${validRoomId}/members/${memberRef.id}`;
-
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.set(proofRef, {
-      creatorToken,
-      action: 'add_member',
-      targetId: memberRef.id,
-      ts,
-    });
-    batch.set(memberRef, {
-      name: trimmedName,
-      rank: trimmedRank,
-      status: 'approved',
-      roomCode: code,
-      preAllowed: true,
-      isCreator: false,
-      proofId: proofRef.id,
-      createdAt: ts,
-      updatedAt: ts,
-    });
-    batch.set(histRef, {
-      memberId: memberRef.id,
-      memberName: trimmedName,
-      eventType: 'joined',
-      rank: trimmedRank,
-      roomCode: code,
-      proofId: proofRef.id,
-      ts,
-    });
-
-    await batch.commit();
-    return { memberId: memberRef.id };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function updateMemberRank(
-  roomId: string,
-  roomCode: string,
-  creatorToken: string,
-  member: RoomMemberRecord,
-  newRank: string
-): Promise<void> {
-  const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
-  }
-  const trimmedRank = newRank.trim();
-  if (!trimmedRank || trimmedRank === member.rank) return;
-  const path = `rooms/${validRoomId}/members/${member.id}`;
-
-  const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const memberRef = doc(db, 'rooms', validRoomId, 'members', member.id);
-  const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.set(proofRef, {
-      creatorToken,
-      action: 'update_member_rank',
-      targetId: member.id,
-      ts,
-    });
-    batch.update(memberRef, {
-      rank: trimmedRank,
-      proofId: proofRef.id,
-      updatedAt: ts,
-    });
-    batch.set(histRef, {
-      memberId: member.id,
-      memberName: member.name,
-      eventType: 'rank_changed',
-      rank: trimmedRank,
-      previousRank: member.rank,
-      roomCode: code,
-      proofId: proofRef.id,
-      ts,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2206,7 +1752,6 @@ export async function removeMember(
       memberId: member.id,
       memberName: member.name,
       eventType: 'removed',
-      rank: member.rank,
       roomCode: code,
       proofId: proofRef.id,
       ts,
@@ -2306,7 +1851,6 @@ export async function healCreatorDuplicateMembers(
         memberId: dup.id,
         memberName: dup.name,
         eventType: 'removed',
-        rank: dup.rank,
         roomCode: code,
         proofId,
         ts: '__SERVER_TIMESTAMP__',
@@ -2325,8 +1869,6 @@ export interface UpdateRoomSettingsInput {
   name: string;
   description?: string;
   code: string;
-  ranks: string[];
-  allowedMembers: Array<{ id?: string; name: string; rank: string }>;
   creatorUidOverride?: string | null;
   skipCallerRoomSync?: boolean;
 }
@@ -2336,7 +1878,6 @@ export interface UpdateRoomSettingsResult {
   name: string;
   description: string | null;
   code: string;
-  ranks: string[];
   creatorMemberId: string;
   creatorName: string;
 }
@@ -2357,7 +1898,6 @@ export interface RoomDocMeta {
   name?: string;
   description?: string | null;
   code: string;
-  ranks?: string[];
   creatorUid?: string | null;
 }
 
@@ -2457,7 +1997,6 @@ export async function updateRoomSettings(
   const name = input.name.trim();
   const description = input.description?.trim() ?? '';
   const creatorToken = input.creatorToken.trim();
-  const ranks = normalizeRanksList(input.ranks);
 
   if (
     name.length < ROOM_CONSTRAINTS.nameMinLength ||
@@ -2543,9 +2082,6 @@ export async function updateRoomSettings(
             description:
               typeof data.description === 'string' ? data.description : null,
             code: typeof data.code === 'string' ? data.code : '',
-            ranks: Array.isArray(data.ranks)
-              ? data.ranks.filter((r): r is string => typeof r === 'string')
-              : undefined,
             creatorUid:
               typeof data.creatorUid === 'string' ? data.creatorUid : null,
           };
@@ -2681,37 +2217,6 @@ export async function updateRoomSettings(
   const creatorMemberId = creatorMember?.id ?? '';
   const creatorName = creatorMember?.name ?? 'منشئ الغرفة';
 
-  const existingPreAllowedActive = existingMembers.filter(
-    (m) => !m.isCreator && m.preAllowed && m.status === 'approved'
-  );
-  const otherMembers = existingMembers.filter(
-    (m) => !m.isCreator && !(m.preAllowed && m.status === 'approved')
-  );
-
-  // Deduplicate desired allowedMembers against creator name and case-insensitive duplicates.
-  const desiredAllowed: Array<{ id?: string; name: string; rank: string }> = [];
-  const seenDesiredNames = new Set<string>([creatorName.toLowerCase()]);
-  for (const item of input.allowedMembers) {
-    const trimmedName = item.name.trim();
-    if (
-      !trimmedName ||
-      trimmedName.length > MESSAGE_CONSTRAINTS.senderNameMaxLength
-    ) {
-      continue;
-    }
-    const key = trimmedName.toLowerCase();
-    if (seenDesiredNames.has(key)) continue;
-    seenDesiredNames.add(key);
-    const resolvedRank = ranks.includes(item.rank)
-      ? item.rank
-      : ranks[ranks.length - 1];
-    desiredAllowed.push({
-      id: item.id,
-      name: trimmedName,
-      rank: resolvedRank,
-    });
-  }
-
   const defaultBatcher = makeFirestoreBatchCommitter();
   const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
   const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
@@ -2719,17 +2224,13 @@ export async function updateRoomSettings(
 
   const proofsPath = `rooms/${validRoomId}/creatorProofs`;
   const membersPath = `rooms/${validRoomId}/members`;
-  const historyPath = `rooms/${validRoomId}/memberHistory`;
-  const creatorRank = ranks[0];
 
   // Build rollback tracking for multi-batch resilience.
   interface RollbackMemberEntry {
     memberId: string;
     isNew: boolean;
     prevStatus: 'approved' | 'removed';
-    prevRank: string;
     prevCode: string;
-    prevPreAllowed: boolean;
   }
   const rollbackMembers: RollbackMemberEntry[] = [];
   const rollbackSubDocs: SubcollectionCodeDoc[] = [];
@@ -2755,7 +2256,6 @@ export async function updateRoomSettings(
         name,
         description: description ? description : '__DELETE_FIELD__',
         code: newCode,
-        ranks,
         proofId: roomProofId,
         updatedAt: '__SERVER_TIMESTAMP__',
       },
@@ -2767,7 +2267,6 @@ export async function updateRoomSettings(
       data: {
         name,
         description: description ? description : '__DELETE_FIELD__',
-        ranks,
         updatedAt: '__SERVER_TIMESTAMP__',
       },
     },
@@ -2786,24 +2285,28 @@ export async function updateRoomSettings(
         creatorToken,
         ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
         memberName: creatorName,
-        rank: creatorRank,
         updatedAt: '__SERVER_TIMESTAMP__',
       },
     });
   }
 
-  // Keep every [proof, member, optionalHistory] tuple atomic within its group.
+  // Keep every [proof, member] tuple atomic within its group.
+  // Member sync here is roomCode-only: removing members is NOT done
+  // here any more (the creator uses removeMember).
   const memberGroups: Array<{
     ops: RoomSettingsBatchOp[];
     rollback: RollbackMemberEntry;
   }> = [];
 
-  if (
-    creatorMember &&
-    (creatorMember.rank !== creatorRank ||
-      codeChanged ||
-      normalizeRoomCode(creatorMember.roomCode ?? '') !== newCode)
-  ) {
+  const syncMemberRoomCode = (
+    member: RoomMemberRecord
+  ): { ops: RoomSettingsBatchOp[]; rollback: RollbackMemberEntry } | null => {
+    if (
+      !codeChanged &&
+      normalizeRoomCode(member.roomCode ?? '') === newCode
+    ) {
+      return null;
+    }
     const proofId = allocateDocId(proofsPath);
     const ops: RoomSettingsBatchOp[] = [
       {
@@ -2812,376 +2315,42 @@ export async function updateRoomSettings(
         docId: proofId,
         data: {
           creatorToken,
-          action: 'update_member_rank',
-          targetId: creatorMember.id,
+          action: 'update_room_settings',
+          targetId: member.id,
           ts: '__SERVER_TIMESTAMP__',
         },
       },
       {
         kind: 'update',
         collectionPath: membersPath,
-        docId: creatorMember.id,
+        docId: member.id,
         data: {
-          rank: creatorRank,
           roomCode: newCode,
           proofId,
           updatedAt: '__SERVER_TIMESTAMP__',
         },
       },
     ];
-    if (creatorMember.rank !== creatorRank) {
-      ops.push({
-        kind: 'set',
-        collectionPath: historyPath,
-        docId: allocateDocId(historyPath),
-        data: {
-          memberId: creatorMember.id,
-          memberName: creatorMember.name,
-          eventType: 'rank_changed',
-          rank: creatorRank,
-          previousRank: creatorMember.rank,
-          roomCode: newCode,
-          proofId,
-          ts: '__SERVER_TIMESTAMP__',
-        },
-      });
-    }
-    memberGroups.push({
+    return {
       ops,
       rollback: {
-        memberId: creatorMember.id,
+        memberId: member.id,
         isNew: false,
-        prevStatus: creatorMember.status,
-        prevRank: creatorMember.rank,
-        prevCode: creatorMember.roomCode ?? oldCode,
-        prevPreAllowed: creatorMember.preAllowed,
+        prevStatus: member.status,
+        prevCode: member.roomCode ?? oldCode,
       },
-    });
+    };
+  };
+
+  if (creatorMember) {
+    const synced = syncMemberRoomCode(creatorMember);
+    if (synced) memberGroups.push(synced);
   }
 
-  const handledExistingIds = new Set<string>();
-
-  for (const existingMember of existingPreAllowedActive) {
-    const matched =
-      desiredAllowed.find(
-        (d) =>
-          (d.id && d.id === existingMember.id) ||
-          d.name.toLowerCase() === existingMember.name.toLowerCase()
-      ) ?? null;
-
-    if (matched) {
-      handledExistingIds.add(matched.name.toLowerCase());
-      const nextRank = matched.rank;
-      if (
-        nextRank !== existingMember.rank ||
-        codeChanged ||
-        normalizeRoomCode(existingMember.roomCode ?? '') !== newCode
-      ) {
-        const proofId = allocateDocId(proofsPath);
-        const ops: RoomSettingsBatchOp[] = [
-          {
-            kind: 'set',
-            collectionPath: proofsPath,
-            docId: proofId,
-            data: {
-              creatorToken,
-              action: 'update_member_rank',
-              targetId: existingMember.id,
-              ts: '__SERVER_TIMESTAMP__',
-            },
-          },
-          {
-            kind: 'update',
-            collectionPath: membersPath,
-            docId: existingMember.id,
-            data: {
-              rank: nextRank,
-              roomCode: newCode,
-              proofId,
-              updatedAt: '__SERVER_TIMESTAMP__',
-            },
-          },
-        ];
-        if (nextRank !== existingMember.rank) {
-          ops.push({
-            kind: 'set',
-            collectionPath: historyPath,
-            docId: allocateDocId(historyPath),
-            data: {
-              memberId: existingMember.id,
-              memberName: existingMember.name,
-              eventType: 'rank_changed',
-              rank: nextRank,
-              previousRank: existingMember.rank,
-              roomCode: newCode,
-              proofId,
-              ts: '__SERVER_TIMESTAMP__',
-            },
-          });
-        }
-        memberGroups.push({
-          ops,
-          rollback: {
-            memberId: existingMember.id,
-            isNew: false,
-            prevStatus: existingMember.status,
-            prevRank: existingMember.rank,
-            prevCode: existingMember.roomCode ?? oldCode,
-            prevPreAllowed: existingMember.preAllowed,
-          },
-        });
-      }
-    } else {
-      const safeRank = ranks.includes(existingMember.rank)
-        ? existingMember.rank
-        : ranks[ranks.length - 1];
-      const proofId = allocateDocId(proofsPath);
-      const ops: RoomSettingsBatchOp[] = [
-        {
-          kind: 'set',
-          collectionPath: proofsPath,
-          docId: proofId,
-          data: {
-            creatorToken,
-            action: 'remove_member',
-            targetId: existingMember.id,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'update',
-          collectionPath: membersPath,
-          docId: existingMember.id,
-          data: {
-            status: 'removed',
-            rank: safeRank,
-            roomCode: newCode,
-            proofId,
-            updatedAt: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'set',
-          collectionPath: historyPath,
-          docId: allocateDocId(historyPath),
-          data: {
-            memberId: existingMember.id,
-            memberName: existingMember.name,
-            eventType: 'removed',
-            rank: safeRank,
-            roomCode: newCode,
-            proofId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-      ];
-      memberGroups.push({
-        ops,
-        rollback: {
-          memberId: existingMember.id,
-          isNew: false,
-          prevStatus: existingMember.status,
-          prevRank: existingMember.rank,
-          prevCode: existingMember.roomCode ?? oldCode,
-          prevPreAllowed: existingMember.preAllowed,
-        },
-      });
-    }
-  }
-
-  for (const m of otherMembers) {
-    const desiredMatch =
-      m.status === 'approved'
-        ? desiredAllowed.find(
-            (d) =>
-              !handledExistingIds.has(d.name.toLowerCase()) &&
-              d.name.toLowerCase() === m.name.toLowerCase()
-          )
-        : undefined;
-
-    if (desiredMatch) {
-      handledExistingIds.add(desiredMatch.name.toLowerCase());
-      const proofId = allocateDocId(proofsPath);
-      const ops: RoomSettingsBatchOp[] = [
-        {
-          kind: 'set',
-          collectionPath: proofsPath,
-          docId: proofId,
-          data: {
-            creatorToken,
-            action: 'update_member_rank',
-            targetId: m.id,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'update',
-          collectionPath: membersPath,
-          docId: m.id,
-          data: {
-            preAllowed: true,
-            rank: desiredMatch.rank,
-            roomCode: newCode,
-            proofId,
-            updatedAt: '__SERVER_TIMESTAMP__',
-          },
-        },
-      ];
-      if (desiredMatch.rank !== m.rank) {
-        ops.push({
-          kind: 'set',
-          collectionPath: historyPath,
-          docId: allocateDocId(historyPath),
-          data: {
-            memberId: m.id,
-            memberName: m.name,
-            eventType: 'rank_changed',
-            rank: desiredMatch.rank,
-            previousRank: m.rank,
-            roomCode: newCode,
-            proofId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        });
-      }
-      memberGroups.push({
-        ops,
-        rollback: {
-          memberId: m.id,
-          isNew: false,
-          prevStatus: m.status,
-          prevRank: m.rank,
-          prevCode: m.roomCode ?? oldCode,
-          prevPreAllowed: m.preAllowed,
-        },
-      });
-      continue;
-    }
-
-    const rankWasRemoved = !ranks.includes(m.rank);
-    const targetRank = rankWasRemoved ? ranks[ranks.length - 1] : m.rank;
-    if (
-      codeChanged ||
-      normalizeRoomCode(m.roomCode ?? '') !== newCode ||
-      (m.status === 'approved' && rankWasRemoved)
-    ) {
-      const proofId = allocateDocId(proofsPath);
-      const ops: RoomSettingsBatchOp[] = [
-        {
-          kind: 'set',
-          collectionPath: proofsPath,
-          docId: proofId,
-          data: {
-            creatorToken,
-            action: 'update_member_rank',
-            targetId: m.id,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'update',
-          collectionPath: membersPath,
-          docId: m.id,
-          data: {
-            rank: targetRank,
-            roomCode: newCode,
-            proofId,
-            updatedAt: '__SERVER_TIMESTAMP__',
-          },
-        },
-      ];
-      if (m.status === 'approved' && rankWasRemoved) {
-        ops.push({
-          kind: 'set',
-          collectionPath: historyPath,
-          docId: allocateDocId(historyPath),
-          data: {
-            memberId: m.id,
-            memberName: m.name,
-            eventType: 'rank_changed',
-            rank: targetRank,
-            previousRank: m.rank,
-            roomCode: newCode,
-            proofId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        });
-      }
-      memberGroups.push({
-        ops,
-        rollback: {
-          memberId: m.id,
-          isNew: false,
-          prevStatus: m.status,
-          prevRank: m.rank,
-          prevCode: m.roomCode ?? oldCode,
-          prevPreAllowed: m.preAllowed,
-        },
-      });
-    }
-  }
-
-  for (const draft of desiredAllowed) {
-    if (handledExistingIds.has(draft.name.toLowerCase())) {
-      continue;
-    }
-    const proofId = allocateDocId(proofsPath);
-    const memberId = allocateDocId(membersPath);
-    const histId = allocateDocId(historyPath);
-
-    memberGroups.push({
-      ops: [
-        {
-          kind: 'set',
-          collectionPath: proofsPath,
-          docId: proofId,
-          data: {
-            creatorToken,
-            action: 'add_member',
-            targetId: memberId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'set',
-          collectionPath: membersPath,
-          docId: memberId,
-          data: {
-            name: draft.name,
-            rank: draft.rank,
-            status: 'approved',
-            roomCode: newCode,
-            preAllowed: true,
-            isCreator: false,
-            proofId,
-            createdAt: '__SERVER_TIMESTAMP__',
-            updatedAt: '__SERVER_TIMESTAMP__',
-          },
-        },
-        {
-          kind: 'set',
-          collectionPath: historyPath,
-          docId: histId,
-          data: {
-            memberId,
-            memberName: draft.name,
-            eventType: 'joined',
-            rank: draft.rank,
-            roomCode: newCode,
-            proofId,
-            ts: '__SERVER_TIMESTAMP__',
-          },
-        },
-      ],
-      rollback: {
-        memberId,
-        isNew: true,
-        prevStatus: 'approved',
-        prevRank: draft.rank,
-        prevCode: oldCode,
-        prevPreAllowed: true,
-      },
-    });
+  for (const m of existingMembers) {
+    if (m.isCreator) continue;
+    const synced = syncMemberRoomCode(m);
+    if (synced) memberGroups.push(synced);
   }
 
   const allPrimaryGroups: RoomSettingsBatchOp[][] = [
@@ -3224,7 +2393,6 @@ export async function updateRoomSettings(
         creatorToken,
         creatorMemberId,
         creatorName,
-        ranks,
       });
     }
 
@@ -3233,7 +2401,6 @@ export async function updateRoomSettings(
       name,
       description: description || null,
       code: newCode,
-      ranks,
       creatorMemberId,
       creatorName,
     };
@@ -3247,11 +2414,6 @@ export async function updateRoomSettings(
           liveRoomMeta?.description !== undefined
             ? liveRoomMeta.description
             : description || null;
-        const prevRanks =
-          liveRoomMeta?.ranks && liveRoomMeta.ranks.length > 0
-            ? liveRoomMeta.ranks
-            : ranks;
-
         const rbRoomProofId = allocateDocId(proofsPath);
         const rbCoreGroup: RoomSettingsBatchOp[] = [
           {
@@ -3273,7 +2435,6 @@ export async function updateRoomSettings(
               name: prevRoomName,
               description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
               code: oldCode,
-              ranks: prevRanks,
               proofId: rbRoomProofId,
               updatedAt: '__SERVER_TIMESTAMP__',
             },
@@ -3285,7 +2446,6 @@ export async function updateRoomSettings(
             data: {
               name: prevRoomName,
               description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
-              ranks: prevRanks,
               updatedAt: '__SERVER_TIMESTAMP__',
             },
           },
@@ -3304,7 +2464,6 @@ export async function updateRoomSettings(
               creatorToken,
               ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
               memberName: creatorName,
-              rank: prevRanks[0],
               updatedAt: '__SERVER_TIMESTAMP__',
             },
           });
@@ -3313,9 +2472,6 @@ export async function updateRoomSettings(
         const rbMemberGroups: RoomSettingsBatchOp[][] = [];
         for (const m of existingMembers) {
           const proofId = allocateDocId(proofsPath);
-          const safePrevRank = prevRanks.includes(m.rank)
-            ? m.rank
-            : prevRanks[prevRanks.length - 1];
           const prevCode = m.roomCode ?? oldCode;
           rbMemberGroups.push([
             {
@@ -3324,7 +2480,7 @@ export async function updateRoomSettings(
               docId: proofId,
               data: {
                 creatorToken,
-                action: 'update_member_rank',
+                action: 'update_room_settings',
                 targetId: m.id,
                 ts: '__SERVER_TIMESTAMP__',
               },
@@ -3335,15 +2491,12 @@ export async function updateRoomSettings(
               docId: m.id,
               data: m.isCreator
                 ? {
-                    rank: safePrevRank,
                     roomCode: prevCode,
                     proofId,
                     updatedAt: '__SERVER_TIMESTAMP__',
                   }
                 : {
                     status: m.status,
-                    preAllowed: m.preAllowed,
-                    rank: safePrevRank,
                     roomCode: prevCode,
                     proofId,
                     updatedAt: '__SERVER_TIMESTAMP__',
@@ -3356,7 +2509,6 @@ export async function updateRoomSettings(
         for (const added of rollbackMembers) {
           if (!added.isNew) continue;
           const proofId = allocateDocId(proofsPath);
-          const safePrevRank = prevRanks[prevRanks.length - 1];
           rbMemberGroups.push([
             {
               kind: 'set',
@@ -3375,7 +2527,6 @@ export async function updateRoomSettings(
               docId: added.memberId,
               data: {
                 status: 'removed',
-                rank: safePrevRank,
                 roomCode: oldCode,
                 proofId,
                 updatedAt: '__SERVER_TIMESTAMP__',
@@ -3435,7 +2586,7 @@ export interface RepairRoomCodeDeps {
   readCreatorUserRoom?: (
     uid: string,
     roomId: string
-  ) => Promise<{ exists: boolean; roomCode?: string; memberId?: string; memberName?: string; roomName?: string; rank?: string } | null>;
+  ) => Promise<{ exists: boolean; roomCode?: string; memberId?: string; memberName?: string; roomName?: string } | null>;
   listAllMembers?: (roomId: string) => Promise<RoomMemberRecord[]>;
   listSubcollectionDocs?: (
     roomId: string,
@@ -3477,9 +2628,6 @@ export async function repairRoomCodeSync(
             description:
               typeof data.description === 'string' ? data.description : null,
             code: typeof data.code === 'string' ? data.code : '',
-            ranks: Array.isArray(data.ranks)
-              ? data.ranks.filter((r): r is string => typeof r === 'string')
-              : undefined,
             creatorUid:
               typeof data.creatorUid === 'string' ? data.creatorUid : null,
           };
@@ -3496,7 +2644,6 @@ export async function repairRoomCodeSync(
     memberId?: string;
     memberName?: string;
     roomName?: string;
-    rank?: string;
   } | null = null;
   if (targetUserRoomsUid) {
     try {
@@ -3515,7 +2662,6 @@ export async function repairRoomCodeSync(
               memberName:
                 typeof d.memberName === 'string' ? d.memberName : undefined,
               roomName: typeof d.roomName === 'string' ? d.roomName : undefined,
-              rank: typeof d.rank === 'string' ? d.rank : undefined,
             };
           })();
     } catch (err) {
@@ -3651,11 +2797,6 @@ export async function repairRoomCodeSync(
     .flat()
     .filter((item) => item.roomCode !== targetCode);
 
-  const validRanks =
-    roomMeta?.ranks && roomMeta.ranks.length > 0
-      ? normalizeRanksList(roomMeta.ranks)
-      : [...DEFAULT_ROOM_RANKS];
-
   const defaultBatcher = makeFirestoreBatchCommitter();
   const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
   const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
@@ -3693,7 +2834,6 @@ export async function repairRoomCodeSync(
             ? roomMeta.description
             : '__DELETE_FIELD__',
           code: targetCode,
-          ranks: validRanks,
           proofId: roomProofId,
           updatedAt: '__SERVER_TIMESTAMP__',
         },
@@ -3707,7 +2847,6 @@ export async function repairRoomCodeSync(
           description: roomMeta.description
             ? roomMeta.description
             : '__DELETE_FIELD__',
-          ranks: validRanks,
           updatedAt: '__SERVER_TIMESTAMP__',
         },
       }
@@ -3734,23 +2873,17 @@ export async function repairRoomCodeSync(
           : {}),
         memberName:
           creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
-        rank: validRanks[0],
         updatedAt: '__SERVER_TIMESTAMP__',
       },
     });
   }
 
   const membersNeedingSync = allMembers.filter(
-    (m) =>
-      m.roomCode !== targetCode ||
-      (roomMeta?.ranks && roomMeta.ranks.length > 0 && !validRanks.includes(m.rank))
+    (m) => m.roomCode !== targetCode
   );
 
   const memberGroups: RoomSettingsBatchOp[][] = membersNeedingSync.map((m) => {
     const proofId = allocateDocId(proofsPath);
-    const safeRank = validRanks.includes(m.rank)
-      ? m.rank
-      : validRanks[validRanks.length - 1];
     return [
       {
         kind: 'set',
@@ -3758,7 +2891,7 @@ export async function repairRoomCodeSync(
         docId: proofId,
         data: {
           creatorToken,
-          action: 'update_member_rank',
+          action: 'update_room_settings',
           targetId: m.id,
           ts: '__SERVER_TIMESTAMP__',
         },
@@ -3768,7 +2901,6 @@ export async function repairRoomCodeSync(
         collectionPath: membersPath,
         docId: m.id,
         data: {
-          rank: safeRank,
           roomCode: targetCode,
           proofId,
           updatedAt: '__SERVER_TIMESTAMP__',
@@ -3806,7 +2938,6 @@ export async function repairRoomCodeSync(
         creatorMember?.id || userRoomMeta?.memberId || '',
       creatorName:
         creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
-      ranks: validRanks,
     });
   }
 
@@ -3839,7 +2970,6 @@ function mapMessageDoc(
   return {
     id,
     senderName: typeof data.senderName === 'string' ? data.senderName : '',
-    senderRank: typeof data.senderRank === 'string' ? data.senderRank : null,
     memberId: typeof data.memberId === 'string' ? data.memberId : null,
     ...(typeof data.senderUid === 'string'
       ? { senderUid: data.senderUid }
@@ -4034,7 +3164,6 @@ export async function sendRoomMessage(
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
   const senderName = input.senderName.trim();
-  const senderRank = input.senderRank.trim();
   const memberId = input.memberId.trim();
   const text = (input.text ?? '').trim();
 
@@ -4051,9 +3180,6 @@ export async function sendRoomMessage(
     throw new Error(
       `يجب أن يكون اسم المرسل بين ${MESSAGE_CONSTRAINTS.senderNameMinLength} و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
     );
-  }
-  if (!senderRank || senderRank.length > MESSAGE_CONSTRAINTS.senderRankMaxLength) {
-    throw new Error('الرتبة غير صالحة.');
   }
   if (!memberId || !ROOM_CONSTRAINTS.idPattern.test(memberId)) {
     throw new Error('معرّف العضوية غير صالح.');
@@ -4162,7 +3288,6 @@ export async function sendRoomMessage(
 
   const payload: Record<string, unknown> = {
     senderName,
-    senderRank,
     memberId,
     senderUid,
     ...(senderAvatar
@@ -4489,7 +3614,6 @@ function mapPresenceDoc(
     memberId: typeof data.memberId === 'string' ? data.memberId : id,
     uid: typeof data.uid === 'string' ? data.uid : '',
     name: typeof data.name === 'string' ? data.name : '',
-    rank: typeof data.rank === 'string' ? data.rank : '',
     isCreator: Boolean(data.isCreator),
     isOnline: data.isOnline === true,
     ...avatar,
@@ -4501,7 +3625,6 @@ function mapPresenceDoc(
 export interface RoomPresencePayload {
   memberId: string;
   name: string;
-  rank: string;
   isCreator: boolean;
   isOnline: boolean;
   avatarType?: AvatarType;
@@ -4527,7 +3650,6 @@ export async function upsertRoomPresence(
   const memberId = payload.memberId.trim();
   const code = normalizeRoomCode(roomCode);
   const name = payload.name.trim();
-  const rank = payload.rank.trim() || 'عضو';
 
   if (!ROOM_CONSTRAINTS.idPattern.test(memberId)) {
     throw new Error('معرّف العضوية غير صالح.');
@@ -4551,7 +3673,6 @@ export async function upsertRoomPresence(
     memberId,
     uid,
     name,
-    rank,
     isCreator: Boolean(payload.isCreator),
     isOnline: Boolean(payload.isOnline),
     avatarType: avatar.avatarType,

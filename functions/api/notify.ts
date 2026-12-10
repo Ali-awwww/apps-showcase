@@ -140,7 +140,6 @@ export async function handleNotify(
           id: messageId,
           senderName: typeof message.data.senderName === 'string' ? message.data.senderName : '',
           senderUid,
-          senderRank: typeof message.data.senderRank === 'string' ? message.data.senderRank : null,
           text: typeof message.data.text === 'string' ? message.data.text : '',
           ts: message.data.ts instanceof Date ? message.data.ts : null,
           mentions,

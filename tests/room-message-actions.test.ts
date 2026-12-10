@@ -21,7 +21,6 @@ function makeMessage(
 ): RoomMessageRecord {
   return {
     senderName: 'خالد',
-    senderRank: 'عضو',
     memberId: 'mem_member2',
     senderUid: MEMBER_UID,
     text: 'مرحبا بالجميع',
@@ -205,7 +204,6 @@ describe('deleteMessage (SPEC-ROOMUX R3.1)', () => {
 describe('sendRoomMessage with replyToMessageId (SPEC-ROOMUX R3.1)', () => {
   const baseInput = {
     senderName: 'خالد',
-    senderRank: 'عضو',
     memberId: 'mem_member2',
   };
 

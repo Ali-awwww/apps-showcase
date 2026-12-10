@@ -270,7 +270,6 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
       'LIVE99',
       {
         senderName: 'أبو معاذ',
-        senderRank: 'قائد',
         memberId: 'mem_1',
         mediaType: 'image',
         mediaUrl:
@@ -297,7 +296,6 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
       'LIVE99',
       {
         senderName: 'أبو معاذ',
-        senderRank: 'قائد',
         memberId: 'mem_1',
         text: 'شرح سريع للواجهة',
         mediaType: 'video',
@@ -328,7 +326,6 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
         'LIVE99',
         {
           senderName: 'أبو معاذ',
-          senderRank: 'قائد',
           memberId: 'mem_1',
           mediaType: 'image',
           mediaUrl: 'http://insecure.example.com/pic.jpg',

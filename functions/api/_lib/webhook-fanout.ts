@@ -124,7 +124,6 @@ export async function fanOutMessageWebhooks(
     id: string;
     senderName: string;
     senderUid: string;
-    senderRank?: string | null;
     text?: string;
     ts?: Date | null;
     mentions?: string[];

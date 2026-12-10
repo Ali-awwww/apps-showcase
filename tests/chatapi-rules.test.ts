@@ -62,15 +62,12 @@ describe('ChatAPI rules (SPEC-CHATAPI-1.0.0 §8 / §9.5)', () => {
       code: ROOM_CODE,
       creatorToken: 'CREATOR_TOKEN_1234567890ABCD',
       creatorUid: CREATOR_UID,
-      ranks: ['قائد', 'مشرف', 'عضو'],
       createdAt: TS_OLD,
     });
     db.set(`rooms/${ROOM_ID}/members/mem_creator`, {
       name: 'المنشئ',
-      rank: 'قائد',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: true,
       isCreator: true,
       userId: CREATOR_UID,
       avatarType: 'icon',
@@ -81,10 +78,8 @@ describe('ChatAPI rules (SPEC-CHATAPI-1.0.0 §8 / §9.5)', () => {
     });
     db.set(`rooms/${ROOM_ID}/members/mem_member2`, {
       name: 'خالد',
-      rank: 'عضو',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: false,
       isCreator: false,
       userId: MEMBER_UID,
       avatarType: 'icon',
@@ -100,12 +95,10 @@ describe('ChatAPI rules (SPEC-CHATAPI-1.0.0 §8 / §9.5)', () => {
       roomCode: ROOM_CODE,
       memberName: 'خالد',
       memberId: 'mem_member2',
-      rank: 'عضو',
       updatedAt: TS_OLD,
     });
     db.set(`rooms/${ROOM_ID}/messages/msg_1`, {
       senderName: 'خالد',
-      senderRank: 'عضو',
       memberId: 'mem_member2',
       senderUid: MEMBER_UID,
       text: 'مرحبا بالجميع',
@@ -118,7 +111,6 @@ describe('ChatAPI rules (SPEC-CHATAPI-1.0.0 §8 / §9.5)', () => {
   function baseMessage(overrides: Record<string, unknown> = {}) {
     return {
       senderName: 'خالد',
-      senderRank: 'عضو',
       memberId: 'mem_member2',
       senderUid: MEMBER_UID,
       text: 'مرحبا بالجميع',

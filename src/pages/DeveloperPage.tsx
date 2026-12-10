@@ -5,7 +5,6 @@ import {
   ClipboardList,
   KeyRound,
   MessageSquare,
-  Plus,
   RefreshCw,
   Save,
   Search,
@@ -14,7 +13,6 @@ import {
   Sparkles,
   Terminal,
   Trash2,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -47,7 +45,6 @@ import {
   type DeveloperUserSummary,
 } from '../services/developer';
 import {
-  DEFAULT_ROOM_RANKS,
   generateRoomCode,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
@@ -161,15 +158,6 @@ export function DeveloperPage({
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editCode, setEditCode] = useState('');
-  const [editRanks, setEditRanks] = useState<string[]>([...DEFAULT_ROOM_RANKS]);
-  const [editNewRank, setEditNewRank] = useState('');
-  const [editAllowedMembers, setEditAllowedMembers] = useState<
-    Array<{ id?: string; name: string; rank: string }>
-  >([]);
-  const [editMemberName, setEditMemberName] = useState('');
-  const [editMemberRank, setEditMemberRank] = useState<string>(
-    DEFAULT_ROOM_RANKS[DEFAULT_ROOM_RANKS.length - 1]
-  );
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -334,96 +322,10 @@ export function DeveloperPage({
   };
 
   const openEditRoom = (room: DeveloperRoomSummary) => {
-    const resolvedRanks =
-      room.ranks.length > 0 ? [...room.ranks] : [...DEFAULT_ROOM_RANKS];
     setEditingRoom(room);
     setEditName(room.name);
     setEditDescription(room.description ?? '');
     setEditCode(room.code);
-    setEditRanks(resolvedRanks);
-    setEditNewRank('');
-    setEditAllowedMembers(
-      room.allowedMembers.map((m) => ({
-        id: m.id,
-        name: m.name,
-        rank: resolvedRanks.includes(m.rank)
-          ? m.rank
-          : resolvedRanks[resolvedRanks.length - 1],
-      }))
-    );
-    setEditMemberName('');
-    setEditMemberRank(resolvedRanks[resolvedRanks.length - 1]);
-    setEditError(null);
-  };
-
-  const handleAddEditRank = () => {
-    const trimmed = editNewRank.trim();
-    if (!trimmed) return;
-    if (trimmed.length > ROOM_CONSTRAINTS.rankMaxLength) {
-      setEditError(
-        `اسم الرتبة يجب ألا يتجاوز ${ROOM_CONSTRAINTS.rankMaxLength} حرفاً.`
-      );
-      return;
-    }
-    if (editRanks.length >= ROOM_CONSTRAINTS.ranksMaxCount) {
-      setEditError(
-        `الحد الأقصى للرتب هو ${ROOM_CONSTRAINTS.ranksMaxCount} رتبة.`
-      );
-      return;
-    }
-    if (editRanks.some((r) => r.toLowerCase() === trimmed.toLowerCase())) {
-      setEditError('هذه الرتبة مضافة بالفعل.');
-      return;
-    }
-    setEditRanks((prev) => [...prev, trimmed]);
-    setEditNewRank('');
-    setEditError(null);
-  };
-
-  const handleRemoveEditRank = (rankToRemove: string) => {
-    if (editRanks.length <= 1) {
-      setEditError('يجب الإبقاء على رتبة واحدة على الأقل.');
-      return;
-    }
-    const nextRanks = editRanks.filter((r) => r !== rankToRemove);
-    const fallback = nextRanks[nextRanks.length - 1];
-    setEditRanks(nextRanks);
-    if (editMemberRank === rankToRemove) {
-      setEditMemberRank(fallback);
-    }
-    setEditAllowedMembers((prev) =>
-      prev.map((m) =>
-        m.rank === rankToRemove ? { ...m, rank: fallback } : m
-      )
-    );
-    setEditError(null);
-  };
-
-  const handleAddEditAllowedMember = () => {
-    const trimmed = editMemberName.trim();
-    if (!trimmed) return;
-    if (trimmed.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-      setEditError(
-        `اسم العضو يجب ألا يتجاوز ${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
-      );
-      return;
-    }
-    if (
-      editAllowedMembers.some(
-        (m) => m.name.toLowerCase() === trimmed.toLowerCase()
-      )
-    ) {
-      setEditError('هذا العضو مضاف بالفعل في القائمة.');
-      return;
-    }
-    const resolvedRank = editRanks.includes(editMemberRank)
-      ? editMemberRank
-      : editRanks[editRanks.length - 1];
-    setEditAllowedMembers((prev) => [
-      ...prev,
-      { name: trimmed, rank: resolvedRank },
-    ]);
-    setEditMemberName('');
     setEditError(null);
   };
 
@@ -453,11 +355,6 @@ export function DeveloperPage({
       );
       return;
     }
-    if (editRanks.length < ROOM_CONSTRAINTS.ranksMinCount) {
-      setEditError('يجب أن تحتوي الغرفة على رتبة واحدة على الأقل.');
-      return;
-    }
-
     setIsSavingEdit(true);
     setEditError(null);
     setActionNotice(null);
@@ -468,8 +365,6 @@ export function DeveloperPage({
         name: trimmedName,
         description: trimmedDesc,
         code: normalizedCode,
-        ranks: editRanks,
-        allowedMembers: editAllowedMembers,
         accounts: data.accounts,
         developer: developerProfile,
       });
@@ -1002,11 +897,6 @@ export function DeveloperPage({
                                       <span className="text-sky-300">
                                         {formatRoleBadge(r.role)}
                                       </span>
-                                      {r.rank && (
-                                        <span className="text-amber-300">
-                                          ({r.rank})
-                                        </span>
-                                      )}
                                     </span>
                                   ))}
                                 </div>
@@ -1192,11 +1082,6 @@ export function DeveloperPage({
                             <span className="font-display font-bold text-sm text-sky-300">
                               {msg.senderName}
                             </span>
-                            {msg.senderRank && (
-                              <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-200 font-semibold">
-                                {msg.senderRank}
-                              </span>
-                            )}
                             <span className="text-slate-400 font-mono-tabular">
                               {formatDateTime(msg.ts)}
                             </span>
@@ -1366,163 +1251,6 @@ export function DeveloperPage({
                     <span>توليد رمز</span>
                   </button>
                 </div>
-              </div>
-
-              {/* Ranks */}
-              <div className="space-y-2.5 pt-2 border-t border-sky-400/15">
-                <p className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                  <Shield className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                  <span>قائمة الرتب</span>
-                </p>
-
-                <div className="flex flex-wrap gap-2">
-                  {editRanks.map((rank, idx) => (
-                    <span
-                      key={rank}
-                      className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-[#050d20] border border-sky-400/30 text-xs sm:text-sm text-slate-100"
-                    >
-                      <span className="text-sky-400 font-mono-tabular">
-                        {idx + 1}.
-                      </span>
-                      <span>{rank}</span>
-                      {editRanks.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveEditRank(rank)}
-                          aria-label={`حذف رتبة ${rank}`}
-                          className="text-slate-400 hover:text-rose-300"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={editNewRank}
-                    onChange={(e) => setEditNewRank(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddEditRank();
-                      }
-                    }}
-                    maxLength={ROOM_CONSTRAINTS.rankMaxLength}
-                    placeholder="إضافة رتبة جديدة..."
-                    aria-label="إضافة رتبة جديدة"
-                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddEditRank}
-                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-4 h-4" aria-hidden="true" />
-                    <span>إضافة</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Allowed Members */}
-              <div className="space-y-2.5 pt-2 border-t border-sky-400/15">
-                <p className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                  <UserPlus
-                    className="w-4 h-4 text-[#00b4ff]"
-                    aria-hidden="true"
-                  />
-                  <span>الأعضاء المسموح لهم مسبقاً</span>
-                </p>
-
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                  <input
-                    type="text"
-                    value={editMemberName}
-                    onChange={(e) => setEditMemberName(e.target.value)}
-                    placeholder="اسم العضو..."
-                    aria-label="اسم العضو المسموح له"
-                    className="sm:col-span-2 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
-                  />
-                  <select
-                    aria-label="رتبة العضو المسموح له"
-                    value={
-                      editRanks.includes(editMemberRank)
-                        ? editMemberRank
-                        : editRanks[editRanks.length - 1]
-                    }
-                    onChange={(e) => setEditMemberRank(e.target.value)}
-                    className="sm:col-span-2 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
-                  >
-                    {editRanks.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleAddEditAllowedMember}
-                    className="sm:col-span-1 min-h-[40px] px-3 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1"
-                  >
-                    <Plus className="w-4 h-4" aria-hidden="true" />
-                    <span>إضافة</span>
-                  </button>
-                </div>
-
-                {editAllowedMembers.length > 0 && (
-                  <ul className="space-y-1.5">
-                    {editAllowedMembers.map((m) => (
-                      <li
-                        key={m.name}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/20 text-xs sm:text-sm"
-                      >
-                        <span className="font-semibold text-slate-100">
-                          {m.name}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <select
-                            aria-label={`رتبة ${m.name}`}
-                            value={
-                              editRanks.includes(m.rank)
-                                ? m.rank
-                                : editRanks[editRanks.length - 1]
-                            }
-                            onChange={(e) =>
-                              setEditAllowedMembers((prev) =>
-                                prev.map((item) =>
-                                  item.name === m.name
-                                    ? { ...item, rank: e.target.value }
-                                    : item
-                                )
-                              )
-                            }
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#071127] border border-sky-400/30 text-white text-xs"
-                          >
-                            {editRanks.map((r) => (
-                              <option key={r} value={r}>
-                                {r}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditAllowedMembers((prev) =>
-                                prev.filter((item) => item.name !== m.name)
-                              )
-                            }
-                            aria-label={`إزالة ${m.name}`}
-                            className="text-slate-400 hover:text-rose-300 p-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
 
               {editError && (

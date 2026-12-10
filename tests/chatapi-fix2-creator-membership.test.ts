@@ -25,12 +25,10 @@ function seedRoom(db: FakeDb, creatorUid = 'uid1') {
     name: 'غرفة الاختبار',
     code: 'CODE1',
     creatorUid,
-    ranks: ['قائد', 'عضو'],
     createdAt: T0,
   });
   db.docs.set('rooms/room1/messages/m1', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'مرحباً',
@@ -42,10 +40,8 @@ function seedRoom(db: FakeDb, creatorUid = 'uid1') {
 function memberDoc(userId: string, status: string) {
   return {
     name: 'عضو',
-    rank: 'عضو',
     status,
     roomCode: 'CODE1',
-    preAllowed: false,
     isCreator: false,
     userId,
     proofId: 'p',

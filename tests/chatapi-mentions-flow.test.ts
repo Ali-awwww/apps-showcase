@@ -14,7 +14,6 @@ const OTHER_UID = 'uid_other';
 function makeMessage(overrides: Partial<RoomMessageRecord> & { id: string }): RoomMessageRecord {
   return {
     senderName: 'خالد',
-    senderRank: 'عضو',
     memberId: 'mem_member2',
     senderUid: MEMBER_UID,
     text: 'مرحبا',
@@ -31,7 +30,6 @@ describe('sendRoomMessage with mentions', () => {
       'LIVE99',
       {
         senderName: 'خالد',
-        senderRank: 'عضو',
         memberId: 'mem_member2',
         text: 'مرحباً @khalid',
         mentions: [OTHER_UID],
@@ -51,7 +49,6 @@ describe('sendRoomMessage with mentions', () => {
         'LIVE99',
         {
           senderName: 'خالد',
-          senderRank: 'عضو',
           memberId: 'mem_member2',
           text: 'أنا @me',
           mentions: [MEMBER_UID],
@@ -71,7 +68,6 @@ describe('sendRoomMessage with mentions', () => {
       'LIVE99',
       {
         senderName: 'خالد',
-        senderRank: 'عضو',
         memberId: 'mem_member2',
         text: 'مرحباً @other و @خالد',
         mentionCandidates: [
@@ -96,7 +92,7 @@ describe('sendRoomMessage with mentions', () => {
     await sendRoomMessage(
       ROOM_ID,
       'LIVE99',
-      { senderName: 'خالد', senderRank: 'عضو', memberId: 'mem_member2', text: 'عادي' },
+      { senderName: 'خالد', memberId: 'mem_member2', text: 'عادي' },
       {
         getSenderUid: () => MEMBER_UID,
         writeMessageDoc: async (_roomId, payload) => {

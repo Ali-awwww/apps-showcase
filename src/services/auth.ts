@@ -90,7 +90,6 @@ export interface UserRoomRecord {
   memberId?: string;
   requestId?: string;
   memberName: string;
-  rank?: string;
   // SPEC-CHATAPI-1.0.0 §8: last time this user read this room — the
   // watermark for the unread-mention «@» badge.
   lastReadAt?: Date | null;
@@ -1840,7 +1839,6 @@ export async function upsertUserRoomEntry(
     if (entry.creatorToken) payload.creatorToken = entry.creatorToken;
     if (entry.memberId) payload.memberId = entry.memberId;
     if (entry.requestId) payload.requestId = entry.requestId;
-    if (entry.rank) payload.rank = entry.rank;
 
     await setDoc(doc(db, 'users', uid, 'rooms', entry.roomId), payload);
   } catch (error) {
@@ -1886,7 +1884,6 @@ export function subscribeUserRooms(
               typeof data.requestId === 'string' ? data.requestId : undefined,
             memberName:
               typeof data.memberName === 'string' ? data.memberName : '',
-            rank: typeof data.rank === 'string' ? data.rank : undefined,
             lastReadAt: toDateOrNull(data.lastReadAt),
             updatedAt: toDateOrNull(data.updatedAt),
           };

@@ -139,9 +139,6 @@ describe('Firestore security rules & blueprint invariants', () => {
     );
     expect(rulesText).toContain(`data.code.size() <= ${room.code.maxLength}`);
     expect(rulesText).toContain(
-      `data.requestedRank.size() <= ${req.requestedRank.maxLength}`
-    );
-    expect(rulesText).toContain(
       `data.senderName.size() <= ${msg.senderName.maxLength}`
     );
     expect(rulesText).toContain(`data.text.size() <= ${msg.text.maxLength}`);
@@ -238,22 +235,18 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       code: roomCode,
       creatorToken: CREATOR_TOKEN,
       creatorUid: CREATOR_UID,
-      ranks: ['قائد', 'مشرف', 'عضو'],
       createdAt: TS_OLD,
     });
     db.set(`roomSearch/${ROOM_ID}`, {
       name: 'غرفة الاختبار',
       description: 'وصف الغرفة',
-      ranks: ['قائد', 'مشرف', 'عضو'],
       createdAt: TS_OLD,
     });
 
     db.set(`rooms/${ROOM_ID}/members/mem_creator`, {
       name: 'المنشئ',
-      rank: 'قائد',
       status: 'approved',
       roomCode,
-      preAllowed: true,
       isCreator: true,
       userId: CREATOR_UID,
       proofId: 'init_proof',
@@ -262,10 +255,8 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     });
     db.set(`rooms/${ROOM_ID}/members/mem_member2`, {
       name: 'خالد',
-      rank: 'عضو',
       status: 'approved',
       roomCode,
-      preAllowed: false,
       isCreator: false,
       userId: MEMBER_UID,
       proofId: 'approve_proof_1',
@@ -275,7 +266,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
 
     db.set(`rooms/${ROOM_ID}/joinRequests/req_member2`, {
       name: 'خالد',
-      requestedRank: 'عضو',
       roomCode,
       uid: MEMBER_UID,
       createdAt: TS_OLD,
@@ -284,7 +274,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       requestId: 'req_member2',
       memberId: 'mem_member2',
       name: 'خالد',
-      rank: 'عضو',
       status: 'approved',
       uid: MEMBER_UID,
       proofId: 'decision_proof_1',
@@ -292,7 +281,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     });
     db.set(`rooms/${ROOM_ID}/messages/msg_1`, {
       senderName: 'خالد',
-      senderRank: 'عضو',
       memberId: 'mem_member2',
       senderUid: MEMBER_UID,
       text: 'مرحبا بالجميع',
@@ -335,7 +323,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/joinRequests/req_new_1`,
         {
           name: 'زائر جديد',
-          requestedRank: 'عضو',
           roomCode: 'LIVE99',
           uid: VISITOR_UID,
           createdAt: TS_NOW,
@@ -353,7 +340,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/joinRequests/req_bad_1`,
         {
           name: 'زائر جديد',
-          requestedRank: 'عضو',
           roomCode: 'WRONG_CODE',
           uid: VISITOR_UID,
           createdAt: TS_NOW,
@@ -371,7 +357,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/messages/msg_ok`,
         {
           senderName: 'خالد',
-          senderRank: 'عضو',
           memberId: 'mem_member2',
           senderUid: MEMBER_UID,
           text: 'رسالة بالرمز الصحيح',
@@ -391,7 +376,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/messages/msg_bad_code`,
         {
           senderName: 'خالد',
-          senderRank: 'عضو',
           memberId: 'mem_member2',
           senderUid: MEMBER_UID,
           text: 'رسالة برمز خاطئ',
@@ -425,7 +409,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/joinRequests/req_stale`,
         {
           name: 'زائر',
-          requestedRank: 'عضو',
           roomCode: 'OLD11',
           uid: VISITOR_UID,
           createdAt: TS_NOW,
@@ -442,7 +425,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         `rooms/${ROOM_ID}/messages/msg_stale`,
         {
           senderName: 'خالد',
-          senderRank: 'عضو',
           memberId: 'mem_member2',
           senderUid: MEMBER_UID,
           text: 'محاولة بالرمز القديم',
@@ -475,7 +457,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       code: 'NEW77',
       creatorToken: CREATOR_TOKEN,
       creatorUid: CREATOR_UID,
-      ranks: ['قائد', 'عضو'],
       proofId: 'proof_edit_1',
       createdAt: TS_OLD,
       updatedAt: TS_NOW,
@@ -483,7 +464,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     const nextSearchData = {
       name: 'اسم جديد',
       description: 'وصف محدث',
-      ranks: ['قائد', 'عضو'],
       createdAt: TS_OLD,
       updatedAt: TS_NOW,
     };
@@ -620,7 +600,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     // Storing roomCode inside a newly created decision is forbidden by rules
     db.set(`rooms/${ROOM_ID}/joinRequests/req_v3`, {
       name: 'زائر ٣',
-      requestedRank: 'عضو',
       roomCode: 'LIVE99',
       uid: VISITOR_UID,
       createdAt: TS_OLD,
@@ -642,7 +621,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         {
           requestId: 'req_v3',
           name: 'زائر ٣',
-          rank: 'عضو',
           status: 'rejected',
           uid: VISITOR_UID,
           roomCode: 'LIVE99',
@@ -661,7 +639,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         {
           requestId: 'req_v3',
           name: 'زائر ٣',
-          rank: 'عضو',
           status: 'rejected',
           uid: VISITOR_UID,
           proofId: 'dec_proof_v3',
@@ -692,6 +669,18 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       )
     ).toBe(false);
     // Member can read their own record (get and userId-scoped list); creator can read all members
+    // RANKS-REMOVAL: the list needs the approved-member anchor (SPEC-SCR
+    // §3.6.3.5) — the member's synced users/{uid}/rooms entry pointing at
+    // their approved member doc. The old pre-allowed list alternative is gone.
+    db.set(`users/${MEMBER_UID}/rooms/${ROOM_ID}`, {
+      roomId: ROOM_ID,
+      roomName: 'غرفة الاختبار',
+      role: 'member',
+      roomCode: 'LIVE99',
+      memberId: 'mem_member2',
+      memberName: 'خالد',
+      updatedAt: TS_OLD,
+    });
     expect(
       evaluator.canGet(
         db,
@@ -755,7 +744,6 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       memberId: 'mem_member2',
       uid: MEMBER_UID,
       name: 'خالد',
-      rank: 'عضو',
       isCreator: false,
       isOnline: true,
       avatarType: 'icon',
@@ -874,17 +862,15 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       )
     ).toBe(false);
 
-    // Member can update their own name/avatar on members/{memberId}, but cannot change rank or status
+    // Member can update their own name/avatar on members/{memberId}, but cannot change status (rank no longer exists)
     expect(
       evaluator.canUpdate(
         db,
         `rooms/${ROOM_ID}/members/mem_member2`,
         {
           name: 'خالد الجديد',
-          rank: 'عضو',
           status: 'approved',
           roomCode: 'LIVE99',
-          preAllowed: false,
           isCreator: false,
           userId: MEMBER_UID,
           avatarType: 'image',
@@ -900,20 +886,20 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       )
     ).toBe(true);
 
+    // A member cannot change their own status: only name/avatar are self-editable.
     expect(
       evaluator.canUpdate(
         db,
         `rooms/${ROOM_ID}/members/mem_member2`,
         {
           name: 'خالد الجديد',
-          rank: 'قائد',
-          status: 'approved',
+          status: 'removed',
           roomCode: 'LIVE99',
-          preAllowed: false,
           isCreator: false,
           userId: MEMBER_UID,
-          avatarType: 'icon',
+          avatarType: 'image',
           avatarIcon: 'shield',
+          avatarUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/avatar.png',
           proofId: 'approve_proof_1',
           createdAt: TS_OLD,
           updatedAt: TS_NOW,
@@ -1095,169 +1081,92 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     ).toBe(false);
   });
 
-  test('allows pre-allowed member discovery and strict userId + updatedAt self-claim while blocking hijack or tampering (Prompt 16)', () => {
+  test('RANKS-REMOVAL: no pre-allowed member discovery — an unclaimed legacy member doc is NOT listable/gettable by room code alone; self-claim write denied (Prompt 16 rewritten)', () => {
     const db = buildSeedDatabase('LIVE99');
 
-    // Add one already-claimed pre-allowed member and one unclaimed pre-allowed member (no userId yet)
-    db.set(`rooms/${ROOM_ID}/members/mem_pre_claimed`, {
-      name: 'أحمد',
-      rank: 'مشرف',
-      status: 'approved',
-      roomCode: 'LIVE99',
-      preAllowed: true,
-      isCreator: false,
-      userId: MEMBER_UID,
-      proofId: 'init_proof',
-      createdAt: TS_OLD,
-      updatedAt: TS_OLD,
-    });
-    const preUnclaimed = {
+    // A legacy approved member doc with no userId (the old pre-allowed
+    // shape, stored before the removal). The rules no longer treat it
+    // as discoverable by room code.
+    const legacyUnclaimed = {
       name: 'سلمان',
-      rank: 'مشرف',
       status: 'approved',
       roomCode: 'LIVE99',
-      preAllowed: true,
       isCreator: false,
       proofId: 'init_proof',
       createdAt: TS_OLD,
       updatedAt: TS_OLD,
     };
-    db.set(`rooms/${ROOM_ID}/members/mem_pre_unclaimed`, preUnclaimed);
+    db.set(`rooms/${ROOM_ID}/members/mem_legacy_unclaimed`, legacyUnclaimed);
 
-    // 1. Visitor with live roomCode can list pre-allowed approved non-creator members even when another pre-allowed doc is already claimed,
-    //    and can get the unclaimed pre-allowed doc. Wrong roomCode or suspended user is denied.
+    // 1. A visitor with the live room code CANNOT list members at all,
+    //    and CANNOT get the unclaimed doc — room code alone unlocks nothing.
     expect(
       evaluator.canList(
         db,
         `rooms/${ROOM_ID}/members`,
-        {
-          roomCode: 'LIVE99',
-          preAllowed: true,
-          status: 'approved',
-          isCreator: false,
-        },
+        { roomCode: 'LIVE99' },
         { uid: VISITOR_UID },
-        NOW
-      )
-    ).toBe(true);
-    expect(
-      evaluator.canList(
-        db,
-        `rooms/${ROOM_ID}/members`,
-        {
-          roomCode: 'WRONG',
-          preAllowed: true,
-          status: 'approved',
-          isCreator: false,
-        },
-        { uid: VISITOR_UID },
-        NOW
-      )
-    ).toBe(false);
-    expect(
-      evaluator.canList(
-        db,
-        `rooms/${ROOM_ID}/members`,
-        {
-          roomCode: 'LIVE99',
-          preAllowed: true,
-          status: 'approved',
-          isCreator: false,
-        },
-        { uid: SUSPENDED_UID },
         NOW
       )
     ).toBe(false);
     expect(
       evaluator.canGet(
         db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        `rooms/${ROOM_ID}/members/mem_legacy_unclaimed`,
         { uid: VISITOR_UID },
-        NOW
-      )
-    ).toBe(true);
-
-    // 2. Claiming cannot modify name/rank/status or spoof another uid, and cannot happen with wrong roomCode
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        { ...preUnclaimed, userId: VISITOR_UID, rank: 'قائد', updatedAt: TS_NOW },
-        { uid: VISITOR_UID },
-        [],
         NOW
       )
     ).toBe(false);
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        { ...preUnclaimed, userId: VISITOR_UID, name: 'اسم مزيّف', updatedAt: TS_NOW },
-        { uid: VISITOR_UID },
-        [],
-        NOW
-      )
-    ).toBe(false);
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        { ...preUnclaimed, userId: OTHER_USER_UID, updatedAt: TS_NOW },
-        { uid: VISITOR_UID },
-        [],
-        NOW
-      )
-    ).toBe(false);
-
-    // 3. Updating strictly userId = auth.uid and updatedAt = request.time SUCCEEDS
-    const claimedDoc = {
-      ...preUnclaimed,
-      userId: VISITOR_UID,
-      updatedAt: TS_NOW,
-    };
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        claimedDoc,
-        { uid: VISITOR_UID },
-        [],
-        NOW
-      )
-    ).toBe(true);
-
-    // 4. Once claimed, another user CANNOT read (get) or steal/re-claim the member record
-    db.set(`rooms/${ROOM_ID}/members/mem_pre_unclaimed`, claimedDoc);
     expect(
       evaluator.canGet(
         db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
+        `rooms/${ROOM_ID}/members/mem_legacy_unclaimed`,
         { uid: OTHER_USER_UID },
         NOW
       )
     ).toBe(false);
+
+    // 2. Only the creator and the developer can read the unclaimed doc.
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/members/mem_legacy_unclaimed`,
+        { uid: CREATOR_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/members/mem_legacy_unclaimed`,
+        { uid: DEVELOPER_UID },
+        NOW
+      )
+    ).toBe(true);
+
+    // 3. Self-claim is gone: a visitor cannot attach their own userId to
+    //    the unclaimed doc (the old self-claim branch is deleted).
     expect(
       evaluator.canUpdate(
         db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        { ...claimedDoc, userId: OTHER_USER_UID, updatedAt: TS_NOW },
-        { uid: OTHER_USER_UID },
+        `rooms/${ROOM_ID}/members/mem_legacy_unclaimed`,
+        { ...legacyUnclaimed, userId: VISITOR_UID, updatedAt: TS_NOW },
+        { uid: VISITOR_UID },
         [],
         NOW
       )
     ).toBe(false);
 
-    // 5. Claimed owner CAN now send messages and update their own avatar/name
+    // 4. The unclaimed doc does not let a stranger send messages either.
     expect(
       evaluator.canCreate(
         db,
-        `rooms/${ROOM_ID}/messages/msg_pre_1`,
+        `rooms/${ROOM_ID}/messages/msg_legacy_1`,
         {
           senderName: 'سلمان',
-          senderRank: 'مشرف',
-          memberId: 'mem_pre_unclaimed',
+          memberId: 'mem_legacy_unclaimed',
           senderUid: VISITOR_UID,
-          text: 'دخلت فوراً بدون طلب',
+          text: 'محاولة دخول',
           roomCode: 'LIVE99',
           ts: TS_NOW,
         },
@@ -1265,46 +1174,9 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         [],
         NOW
       )
-    ).toBe(true);
-    // SPEC-CHATAPI-1.0.0 §9 F5: changing to a preset icon needs a claim
-    // for the new icon in this member's name (the client creates it
-    // first via changeOwnRoomIcon); without it the same update is denied.
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        {
-          ...claimedDoc,
-          avatarType: 'icon',
-          avatarIcon: 'rocket',
-          updatedAt: TS_NOW,
-        },
-        { uid: VISITOR_UID },
-        [],
-        NOW
-      )
     ).toBe(false);
-    db.set(`rooms/${ROOM_ID}/iconClaims/rocket`, {
-      memberId: 'mem_pre_unclaimed',
-      userId: VISITOR_UID,
-      createdAt: TS_NOW,
-    });
-    expect(
-      evaluator.canUpdate(
-        db,
-        `rooms/${ROOM_ID}/members/mem_pre_unclaimed`,
-        {
-          ...claimedDoc,
-          avatarType: 'icon',
-          avatarIcon: 'rocket',
-          updatedAt: TS_NOW,
-        },
-        { uid: VISITOR_UID },
-        [],
-        NOW
-      )
-    ).toBe(true);
   });
+
 });
 
 describe('Developer claim lifecycle, isDeveloper escalation & username reservation race (Prompt 21)', () => {
@@ -1356,6 +1228,7 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
     });
     return db;
   }
+
 
   test('enforces developer claim lifecycle: absent claim blocks client bootstrap & privileges, pinned claim blocks second user and split-brain spoofing', () => {
     const emptyDb = new Map<string, Record<string, unknown>>();
@@ -1836,7 +1709,6 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
           code: 'MEDIA1',
           creatorToken: 'CREATOR_TOKEN_1234567890ABCD',
           creatorUid: DEV_UID,
-          ranks: ['قائد', 'عضو'],
           createdAt: TS_OLD,
         },
       ],
@@ -1857,10 +1729,8 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
         'rooms/room_media_rules/members/mem_alpha',
         {
           name: 'ألفا',
-          rank: 'عضو',
           status: 'approved',
           roomCode: 'MEDIA1',
-          preAllowed: false,
           isCreator: false,
           userId: USER_A,
           proofId: 'proof_1',
@@ -1880,7 +1750,6 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
     // 1. Approved member can send image without text, image with caption, and video with mediaThumbUrl
     const imgNoText = {
       senderName: 'ألفا',
-      senderRank: 'عضو',
       memberId: 'mem_alpha',
       senderUid: USER_A,
       mediaType: 'image',
@@ -1905,7 +1774,6 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
         'rooms/room_media_rules/messages/m_vid_1',
         {
           senderName: 'ألفا',
-          senderRank: 'عضو',
           memberId: 'mem_alpha',
           senderUid: USER_A,
           text: 'فيديو توضيحي',
@@ -1928,7 +1796,6 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
         'rooms/room_media_rules/messages/m_non_member',
         {
           senderName: 'بيتا',
-          senderRank: 'عضو',
           memberId: 'mem_fake',
           senderUid: USER_B,
           mediaType: 'image',
@@ -1994,7 +1861,6 @@ describe('Developer claim lifecycle, isDeveloper escalation & username reservati
         'rooms/room_media_rules/messages/m_empty',
         {
           senderName: 'ألفا',
-          senderRank: 'عضو',
           memberId: 'mem_alpha',
           senderUid: USER_A,
           roomCode: 'MEDIA1',

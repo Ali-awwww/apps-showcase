@@ -6,23 +6,21 @@ import { MemberAvatar, PresetAvatarGlyph } from './MemberAvatar';
 
 interface RoomMembersPanelProps {
   // One unified list for every view (SPEC-SCR §3.6.3.2): the same
-  // deduped, ordered set as the bottom «قائمة الأعضاء ورتبهم» — creator
-  // first, then rank, then name. Presence is only a green dot on the
+  // deduped, ordered set as the bottom «قائمة الأعضاء» — creator
+  // first, then name. Presence is only a green dot on the
   // row, never a separate list.
   entries: RoomMemberPanelEntry[];
   onClose: () => void;
   // SPEC-ROOMUX R1.2: full-list mode — the same creator controls the old
-  // bottom section had (rank <select>, «إخراج», «طلبات الدخول»). `members`
+  // bottom section had («إخراج», «طلبات الدخول»). `members`
   // carries the member docs so the callbacks receive the record; the
   // rendered rows still come from `entries` (one row per distinct person).
   members?: RoomMemberRecord[];
   isCreator?: boolean;
-  activeRanks?: string[];
   pendingRequestsCount?: number;
   memberBusyId?: string | null;
   memberActionError?: string | null;
   onOpenJoinRequests?: () => void;
-  onChangeRank?: (member: RoomMemberRecord, nextRank: string) => void;
   onRemoveMember?: (member: RoomMemberRecord) => void;
   // SPEC-CHATAPI-1.0.0 §9 F5: «تغيير أيقونتي في هذه الغرفة» — the
   // viewer picks a free preset icon; used ones are greyed out.
@@ -40,12 +38,10 @@ export function RoomMembersPanel({
   onClose,
   members,
   isCreator,
-  activeRanks,
   pendingRequestsCount,
   memberBusyId,
   memberActionError,
   onOpenJoinRequests,
-  onChangeRank,
   onRemoveMember,
   activeMemberId,
   activeMemberIconId,
@@ -61,7 +57,7 @@ export function RoomMembersPanel({
     memberById.set(m.id, m);
   }
   const showCreatorControls = Boolean(
-    isCreator && members && onChangeRank && onRemoveMember
+    isCreator && members && onRemoveMember
   );
   return (
     <div
@@ -221,33 +217,16 @@ export function RoomMembersPanel({
                       <p className="font-display font-bold text-sm text-slate-100 truncate">
                         {entry.name}
                       </p>
-                      <p className="text-xs text-amber-300 font-semibold truncate">
-                        {entry.rank}
-                        {entry.isCreator && (
-                          <span className="text-emerald-300"> · منشئ الغرفة</span>
-                        )}
-                      </p>
+                      {entry.isCreator && (
+                        <p className="text-xs text-emerald-300 font-semibold truncate">
+                          منشئ الغرفة
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   {showControls && (
                     <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        aria-label={`تغيير رتبة ${entry.name}`}
-                        value={entry.rank}
-                        onChange={(e) =>
-                          onChangeRank!(record, e.target.value)
-                        }
-                        disabled={isBusy}
-                        className="min-h-[38px] px-3 py-1 rounded-xl bg-[#071127] border border-sky-400/30 text-white text-xs sm:text-sm focus:border-[#00b4ff] focus:outline-none"
-                      >
-                        {(activeRanks ?? [entry.rank]).map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-
                       <button
                         type="button"
                         onClick={() => onRemoveMember!(record)}

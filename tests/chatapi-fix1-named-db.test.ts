@@ -31,15 +31,12 @@ function seedDb(db: FakeDb, flagOn = true) {
     name: 'غرفة الاختبار',
     code: 'CODE1',
     creatorUid: 'uid1',
-    ranks: ['قائد', 'عضو'],
     createdAt: T0,
   });
   db.docs.set('rooms/room1/members/mem1', {
     name: 'علي',
-    rank: 'قائد',
     status: 'approved',
     roomCode: 'CODE1',
-    preAllowed: true,
     isCreator: true,
     userId: 'uid1',
     proofId: 'p1',
@@ -48,7 +45,6 @@ function seedDb(db: FakeDb, flagOn = true) {
   });
   db.docs.set('rooms/room1/messages/m1', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'مرحباً',
@@ -57,7 +53,6 @@ function seedDb(db: FakeDb, flagOn = true) {
   });
   db.docs.set('rooms/room1/messages/m2', {
     senderName: 'علي',
-    senderRank: 'قائد',
     memberId: 'mem1',
     senderUid: 'uid1',
     text: 'أهلاً',

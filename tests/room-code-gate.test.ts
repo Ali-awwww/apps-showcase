@@ -12,10 +12,8 @@ function makeMember(
   overrides: Partial<RoomMemberRecord> & { id: string; name: string }
 ): RoomMemberRecord {
   return {
-    rank: 'عضو',
     status: 'approved',
     roomCode: '99',
-    preAllowed: true,
     isCreator: false,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
@@ -68,7 +66,6 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           makeMember({
             id: 'creator-1',
             name: 'أبو معاذ',
-            rank: 'قائد',
             isCreator: true,
             roomCode: '99',
           }),
@@ -110,8 +107,6 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           creatorToken: 'TOKEN_1234567890123456',
           name: 'غرفة الاختبار',
           code: 'NEW77777',
-          ranks: ['قائد', 'عضو'],
-          allowedMembers: [{ id: 'member-2', name: 'خالد', rank: 'عضو' }],
         },
         {
           getCallerUid: () => 'uid-creator',
@@ -122,21 +117,18 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           readRoomDoc: async () => ({
             name: 'غرفة الاختبار',
             code: dbState.roomCode,
-            ranks: ['قائد', 'عضو'],
             creatorUid: 'uid-creator',
           }),
           listAllMembers: async () => [
             makeMember({
               id: 'creator-1',
               name: 'أبو معاذ',
-              rank: 'قائد',
               isCreator: true,
               roomCode: 'LIVE9999',
             }),
             makeMember({
               id: 'member-2',
               name: 'خالد',
-              rank: 'عضو',
               roomCode: 'LIVE9999',
             }),
           ],
@@ -198,8 +190,6 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           creatorToken: 'TOKEN_1234567890123456',
           name: 'غرفة ٩٩',
           code: ' ٩٩٩٩٩٩٩٩ ',
-          ranks: ['قائد', 'عضو'],
-          allowedMembers: [{ id: 'member-2', name: 'خالد', rank: 'عضو' }],
         },
         {
           getCallerUid: () => 'uid-creator',
@@ -207,21 +197,18 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           readRoomDoc: async () => ({
             name: 'غرفة ٩٩',
             code: 'OLD11111',
-            ranks: ['قائد', 'عضو'],
             creatorUid: 'uid-creator',
           }),
           listAllMembers: async () => [
             makeMember({
               id: 'creator-1',
               name: 'أبو معاذ',
-              rank: 'قائد',
               isCreator: true,
               roomCode: 'OLD11111',
             }),
             makeMember({
               id: 'member-2',
               name: 'خالد',
-              rank: 'عضو',
               roomCode: 'OLD11111',
             }),
           ],
@@ -280,7 +267,6 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
         readRoomDoc: async () => ({
           name: 'غرفة 99',
           code: '99',
-          ranks: ['قائد', 'عضو'],
           creatorUid: 'uid-creator',
         }),
         readCreatorUserRoom: async () => ({
@@ -289,26 +275,22 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           memberId: 'creator-1',
           memberName: 'أبو معاذ',
           roomName: 'غرفة 99',
-          rank: 'قائد',
         }),
         listAllMembers: async () => [
           makeMember({
             id: 'creator-1',
             name: 'أبو معاذ',
-            rank: 'قائد',
             isCreator: true,
             roomCode: dbState.memberCodes.get('creator-1'),
           }),
           makeMember({
             id: 'member-2',
             name: 'خالد',
-            rank: 'عضو',
             roomCode: dbState.memberCodes.get('member-2'),
           }),
           makeMember({
             id: 'member-3',
             name: 'سعد',
-            rank: 'عضو',
             roomCode: dbState.memberCodes.get('member-3'),
           }),
         ],
@@ -480,7 +462,6 @@ describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
           makeMember({
             id: 'mem-creator',
             name: 'علي',
-            rank: 'قائد',
             isCreator: true,
             roomCode: 'LIVE9999',
           }),
@@ -502,7 +483,6 @@ describe('Visitor Room Code Gate via Messages List (Prompt 17)', () => {
           makeMember({
             id: 'mem-creator',
             name: 'علي',
-            rank: 'قائد',
             isCreator: true,
             roomCode: 'LIVE9999',
           }),

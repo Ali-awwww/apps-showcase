@@ -193,13 +193,11 @@ describe('approveJoinRequest claims the new member icon (best effort)', () => {
       {
         id: 'req_1',
         name: 'خالد',
-        requestedRank: 'عضو',
         uid: 'uid_khalid',
         avatarType: 'icon',
         avatarIcon: 'sparkles',
         createdAt: new Date(1000),
       },
-      'عضو',
       {
         ...base,
         ensureIconClaim: async (roomId: string, memberId: string, uid: string, iconId: string) => {
@@ -220,13 +218,11 @@ describe('approveJoinRequest claims the new member icon (best effort)', () => {
       {
         id: 'req_2',
         name: 'سارة',
-        requestedRank: 'عضو',
         uid: 'uid_sara',
         avatarType: 'icon',
         avatarIcon: 'crown',
         createdAt: new Date(2000),
       },
-      'عضو',
       {
         ...base,
         ensureIconClaim: async () => {
@@ -248,10 +244,8 @@ describe('approveJoinRequest never creates a duplicate icon (REV-B3)', () => {
     return {
       id,
       name: `عضو ${id}`,
-      rank: 'عضو',
       status,
       roomCode: 'LIVE99',
-      preAllowed: false,
       isCreator: false,
       userId: uid,
       avatarType: 'icon',
@@ -277,13 +271,11 @@ describe('approveJoinRequest never creates a duplicate icon (REV-B3)', () => {
       {
         id: 'req_1',
         name: 'جديد',
-        requestedRank: 'عضو',
         uid: requestUid,
         avatarType: 'icon',
         avatarIcon: requestIcon as 'shield',
         createdAt: new Date(1000),
       },
-      'عضو',
       {
         listMembers: async () => members,
         allocateDocId: () => `doc_${++seq}`,

@@ -16,17 +16,14 @@ import {
 import type { RoomMemberRecord } from '../src/services/rooms';
 import { FirestoreRulesEvaluator, simTimestamp } from './helpers/rulesEvaluator';
 
-const ROOM_RANKS = ['قائد', 'نائب', 'مشرف', 'عضو'];
 const baseNow = Date.now();
 
 function makeMember(
   overrides: Partial<RoomMemberRecord> & { id: string; name: string }
 ): RoomMemberRecord {
   return {
-    rank: 'عضو',
     status: 'approved',
     roomCode: '99',
-    preAllowed: false,
     isCreator: false,
     createdAt: new Date(baseNow - 100_000),
     updatedAt: new Date(baseNow - 100_000),
@@ -41,7 +38,6 @@ function makePresence(
     id: overrides.memberId,
     uid: 'uid_x',
     name: 'عضو',
-    rank: 'عضو',
     isCreator: false,
     isOnline: true,
     roomCode: '99',
@@ -57,7 +53,6 @@ function aliTeamsMembers(): RoomMemberRecord[] {
     makeMember({
       id: 'm_ali_creator',
       name: 'علي',
-      rank: 'قائد',
       isCreator: true,
       userId: 'uid_ali',
       createdAt: new Date(baseNow - 500_000),
@@ -65,7 +60,6 @@ function aliTeamsMembers(): RoomMemberRecord[] {
     makeMember({
       id: 'm_ali_dup',
       name: 'علي',
-      rank: 'قائد',
       isCreator: false,
       userId: 'uid_ali',
       createdAt: new Date(baseNow - 400_000),
@@ -114,16 +108,16 @@ describe('dedupeRoomMembers (SPEC-SCR §3.6.3.3)', () => {
   });
 });
 
-describe('member order: creator first, then rank, then name (SPEC-SCR §3.6.3.6)', () => {
-  test('compareMembersForDisplay follows the room rank list, not alphabetical rank names', () => {
+describe('member order: creator first, then name (SPEC-SCR §3.6.3.6)', () => {
+  test('compareMembersForDisplay orders creator first, then by name (no ranks)', () => {
     const members = [
-      makeMember({ id: 'a', name: 'طارق', rank: 'عضو' }),
-      makeMember({ id: 'b', name: 'خالد', rank: 'مشرف' }),
-      makeMember({ id: 'c', name: 'علي', rank: 'قائد', isCreator: true }),
-      makeMember({ id: 'd', name: 'سعيد', rank: 'عضو' }),
+      makeMember({ id: 'a', name: 'طارق' }),
+      makeMember({ id: 'b', name: 'خالد' }),
+      makeMember({ id: 'c', name: 'علي', isCreator: true }),
+      makeMember({ id: 'd', name: 'سعيد' }),
     ];
     const sorted = [...members].sort((x, y) =>
-      compareMembersForDisplay(x, y, ROOM_RANKS)
+      compareMembersForDisplay(x, y)
     );
     expect(sorted.map((m) => m.name)).toEqual([
       'علي',
@@ -131,11 +125,15 @@ describe('member order: creator first, then rank, then name (SPEC-SCR §3.6.3.6)
       'سعيد',
       'طارق',
     ]);
-    // Without a rank list the order falls back to creator first, then name.
-    const sortedNoRanks = [...members].sort((x, y) =>
+    // The creator wins even when his name sorts last.
+    const creatorLast = [
+      makeMember({ id: 'a', name: 'أحمد' }),
+      makeMember({ id: 'b', name: 'يوسف', isCreator: true }),
+    ];
+    const sorted2 = [...creatorLast].sort((x, y) =>
       compareMembersForDisplay(x, y)
     );
-    expect(sortedNoRanks[0]?.name).toBe('علي');
+    expect(sorted2.map((m) => m.name)).toEqual(['يوسف', 'أحمد']);
   });
 });
 
@@ -143,7 +141,7 @@ describe('partitionRoomMembersForPanel: one set, one order (SPEC-SCR §3.6.3.1-3
   test('the Ali-teams room counts FIVE distinct people; online is a filtered view of the same ordered list', () => {
     const members = aliTeamsMembers();
     const presences = [
-      makePresence({ memberId: 'm_ali_creator', uid: 'uid_ali', name: 'علي', rank: 'قائد', isCreator: true }),
+      makePresence({ memberId: 'm_ali_creator', uid: 'uid_ali', name: 'علي', isCreator: true }),
       makePresence({ memberId: 'm_fareem', uid: 'uid_fareem', name: 'فريم' }),
       makePresence({ memberId: 'm_sanad', uid: 'uid_sanad', name: 'سند' }),
       makePresence({ memberId: 'm_mouadh', uid: 'uid_mouadh', name: 'معاذ' }),
@@ -152,8 +150,6 @@ describe('partitionRoomMembersForPanel: one set, one order (SPEC-SCR §3.6.3.1-3
       members,
       presences,
       baseNow,
-      undefined,
-      ROOM_RANKS
     );
     expect(partitioned.all).toHaveLength(5);
     expect(partitioned.all.map((e) => e.name)).toEqual([
@@ -217,7 +213,7 @@ describe('partitionRoomMembersForPanel: one set, one order (SPEC-SCR §3.6.3.1-3
   test('presence attached to the duplicate doc id still marks the surviving entry online', () => {
     const members = aliTeamsMembers();
     const presences = [
-      makePresence({ memberId: 'm_ali_dup', uid: 'uid_ali', name: 'علي', rank: 'قائد' }),
+      makePresence({ memberId: 'm_ali_dup', uid: 'uid_ali', name: 'علي' }),
     ];
     const entries = buildMemberPanelEntries(members, presences, baseNow);
     const ali = entries.filter((e) => e.name === 'علي');
@@ -232,12 +228,10 @@ describe('RoomMembersPanel: one list, creator tag (SPEC-SCR §3.6.3.2/4)', () =>
     const entries: RoomMemberPanelEntry[] = partitionRoomMembersForPanel(
       aliTeamsMembers(),
       [
-        makePresence({ memberId: 'm_ali_creator', uid: 'uid_ali', name: 'علي', rank: 'قائد', isCreator: true }),
+        makePresence({ memberId: 'm_ali_creator', uid: 'uid_ali', name: 'علي', isCreator: true }),
         makePresence({ memberId: 'm_sanad', uid: 'uid_sanad', name: 'سند' }),
       ],
       baseNow,
-      undefined,
-      ROOM_RANKS
     ).all;
     const html = renderToStaticMarkup(
       React.createElement(RoomMembersPanel, { entries, onClose: () => {} })
@@ -327,15 +321,12 @@ describe('members list rules: approved members can list, others cannot (SPEC-SCR
       code: ROOM_CODE,
       creatorToken: 'CREATOR_TOKEN_1234567890ABCD',
       creatorUid: CREATOR_UID,
-      ranks: ['قائد', 'مشرف', 'عضو'],
       createdAt: TS_OLD,
     });
     db.set(`rooms/${ROOM_ID}/members/mem_creator`, {
       name: 'المنشئ',
-      rank: 'قائد',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: true,
       isCreator: true,
       userId: CREATOR_UID,
       proofId: 'init_proof',
@@ -344,10 +335,8 @@ describe('members list rules: approved members can list, others cannot (SPEC-SCR
     });
     db.set(`rooms/${ROOM_ID}/members/mem_member2`, {
       name: 'خالد',
-      rank: 'عضو',
       status: 'approved',
       roomCode: ROOM_CODE,
-      preAllowed: false,
       isCreator: false,
       userId: MEMBER_UID,
       proofId: 'approve_proof_1',
@@ -444,10 +433,8 @@ describe('members list rules: approved members can list, others cannot (SPEC-SCR
     const db = buildDb();
     db.set(`rooms/${ROOM_ID}/members/mem_removed`, {
       name: 'مطرود',
-      rank: 'عضو',
       status: 'removed',
       roomCode: ROOM_CODE,
-      preAllowed: false,
       isCreator: false,
       userId: VISITOR_UID,
       proofId: 'p2',
