@@ -94,11 +94,13 @@ describe('handleNotify', () => {
     expect(second.payload.deduped).toBe(true);
   });
 
-  test('fans out to webhooks when webhooksEnabled, excluding the sender', async () => {
+  test('fans out to webhooks when webhooksEnabled, INCLUDING the sender (SPEC-FIX3 §4.1)', async () => {
     const db = newFakeDb();
     seed(db);
     db.docs.set('platformConfig/chatapi', { webhooksEnabled: true });
-    // uid1 also has a webhook — it must NOT receive their own message.
+    // uid1 also has a webhook — SPEC-FIX3 amends the old
+    // sender-exclusion: a webhook is a room event-feed subscription,
+    // so the sender's own webhook DOES receive their own message.
     db.docs.set('users/uid1/webhooks/whSelf', {
       url: 'https://example.com/self',
       rooms: ['room1'],
@@ -124,10 +126,10 @@ describe('handleNotify', () => {
       }
     );
     expect(res.status).toBe(200);
-    expect(delivered).toEqual(['https://example.com/hook']);
+    expect(delivered).toEqual(['https://example.com/self', 'https://example.com/hook']);
     const webhooks = res.payload.webhooks as any;
-    expect(webhooks.attempted).toBe(1);
-    expect(webhooks.delivered).toBe(1);
+    expect(webhooks.attempted).toBe(2);
+    expect(webhooks.delivered).toBe(2);
     expect(webhooks.failed).toBe(0);
   });
 

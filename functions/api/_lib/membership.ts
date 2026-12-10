@@ -1,15 +1,56 @@
-// SPEC-FIX2-1.0.0 — shared room-membership check for the ChatAPI
-// server paths (bot tokens, room-messages read, webhook create).
+// SPEC-FIX2-1.0.0 + SPEC-FIX3-1.0.0 — shared room-membership check
+// for the ChatAPI server paths (bot tokens, room-messages read,
+// webhook create, notify).
 //
-// Defect 3: the three paths only queried rooms/{roomId}/members for
-// userId == uid with status 'approved', so a room CREATOR whose member
-// doc is missing, carries a stale uid, or is marked 'removed' was
-// rejected as a non-member. The room doc itself carries creatorUid, and
-// the creator is definitionally an approved member — check it first
+// Defect 3 (fix 2): the three paths only queried rooms/{roomId}/members
+// for userId == uid with status 'approved', so a room CREATOR whose
+// member doc is missing, carries a stale uid, or is marked 'removed'
+// was rejected as a non-member. The room doc itself carries creatorUid,
+// and the creator is definitionally an approved member — check it first
 // and skip the member-doc lookup entirely for creators.
 //
-// Non-creator semantics are unchanged: an approved member doc is
-// required; a non-member or removed member is still rejected.
+// Defect 4 (fix 3): the userId query ALSO misses real plain members:
+// member docs created by the create flow (pre-allowed allowlist docs)
+// and by addMemberByCreator carry NO userId field — only the join/claim
+// flows set it. The rules themselves resolve membership through a
+// different linkage: users/{uid}/rooms/{roomId} -> memberId ->
+// rooms/{roomId}/members/{memberId} (firestore.rules ~616-632), and the
+// message-write rules explicitly TOLERATE a member doc with no userId
+// (~866-869). The server must not be stricter than the rules for the
+// same action, so the pointer leg below mirrors the rules.
+//
+// Leg order (accept iff ANY leg holds):
+//   1. Creator: room doc missing -> false; creatorUid == uid -> true.
+//   2. MemberId pointer: read users/{uid}/rooms/{roomId}; if it carries
+//      a string memberId, direct-read that member doc; accept iff the
+//      doc exists AND status == 'approved' AND (userId is absent OR
+//      userId == uid). A doc whose userId belongs to someone else is
+//      NEVER accepted through this leg.
+//   3. userId query (fallback, unchanged semantics): the existing
+//      runQuery on rooms/{roomId}/members where userId == uid, true iff
+//      some doc has status == 'approved' — for members whose synced
+//      users/{uid}/rooms entry is missing entirely (legacy).
+//
+// Forgery analysis (see BUILD-FIX3.md for the full write-up): the
+// users/{uid}/rooms entries are owner-writable under the rules
+// (shape-only: isValidUserRoomEntry, no check that the memberId
+// resolves to a doc owned by the writer), so a user CAN self-write an
+// entry pointing at ANY member doc id they know. What stops that from
+// granting membership is the member doc itself: a doc whose userId is
+// another uid is rejected by leg 2, and leg 3 only matches the
+// caller's own uid. The residual window is an UNCLAIMED pre-allowed doc
+// (no userId): pointing at it passes leg 2. That window pre-exists in
+// the rules themselves — the message-write rules (866-869) accept the
+// same pointer + userId-less doc for posting, and the claim flow
+// (claimPreAllowedMember) binds userId onto the doc as soon as the real
+// owner claims it. Member doc ids are Firestore auto-IDs (20 random
+// chars, never sequential), so the pointer cannot be guessed; it must
+// be learned, and learning it already requires listing the room's
+// pre-allowed docs. This predicate is therefore exactly as strong as
+// the rules' own message-write leg — no weaker, no stronger. Hardening
+// the rules (e.g. requiring the pointer leg to also match userId once
+// claim coverage is complete) is a separate rules follow-up, NOT part
+// of this fix: no firestore.rules changes here.
 import {
   firestoreRestGetDoc,
   firestoreRestRunQuery,
@@ -26,6 +67,23 @@ export async function isApprovedMemberOrCreator(
   const room = roomDoc ?? (await firestoreRestGetDoc(rest, `rooms/${roomId}`));
   if (!room) return false;
   if (room.data.creatorUid === uid) return true;
+  // Leg 2 — memberId pointer (SPEC-FIX3 §3.2): resolve membership the
+  // way the rules do.
+  const entry = await firestoreRestGetDoc(rest, `users/${uid}/rooms/${roomId}`);
+  const memberId =
+    entry && typeof entry.data.memberId === 'string' ? entry.data.memberId : null;
+  if (memberId) {
+    const member = await firestoreRestGetDoc(rest, `rooms/${roomId}/members/${memberId}`);
+    if (member && member.data.status === 'approved') {
+      const owner = member.data.userId;
+      // userId absent -> unclaimed pre-allowed doc: accept (mirrors
+      // the rules' message-write tolerance). userId present but
+      // someone else's -> never accept through this leg; fall through
+      // to the query leg (which can only match the caller's own uid).
+      if (owner === undefined || owner === uid) return true;
+    }
+  }
+  // Leg 3 — userId query fallback (unchanged semantics).
   const docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
     from: [{ collectionId: 'members' }],
     where: {

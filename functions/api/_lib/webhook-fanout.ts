@@ -1,9 +1,15 @@
 // SPEC-CHATAPI-1.0.0 §9 F4 + §3.2 (M7) — webhook fan-out, run by
 // /api/notify after a message is written. Recipients come from
-// Firestore only (never from the client): approved members except the
-// sender, each member's own enabled + active webhooks scoped to this
-// room. Delivery is deduped per (messageId, webhookId) in KV, retried
-// 3 times, and auto-pauses the webhook after 5 consecutive failures.
+// Firestore only (never from the client): every approved member's
+// enabled + active webhooks scoped to this room, INCLUDING the
+// sender's own (SPEC-FIX3 §4.1 amendment — a webhook is a room
+// event-feed subscription the owner explicitly registered, not a push
+// notification; sender-exclusion made the feature fail its own purpose
+// in the live test, where the owner was the sender and the only
+// member, so zero targets were collected. A webhook POST cannot itself
+// post messages, so including the sender cannot loop). Delivery is
+// deduped per (messageId, webhookId) in KV, retried 3 times, and
+// auto-pauses the webhook after 5 consecutive failures.
 // FCM is NOT sent here — SPEC-NOTIF builds it later (see notify.ts).
 import {
   firestoreRestGetDoc,
@@ -41,41 +47,70 @@ interface WebhookTarget {
   consecutiveFailures: number;
 }
 
+// Shared per-webhook gate: enabled + active + scoped to this room,
+// with a resolvable secret. Returns the delivery target or null.
+async function webhookToTarget(
+  rest: FirestoreRestDeps,
+  hook: { id: string; data: Record<string, unknown> },
+  ownerUid: string,
+  roomId: string
+): Promise<WebhookTarget | null> {
+  const data = hook.data;
+  if (data.enabled === false) return null;
+  if (data.status === 'paused') return null;
+  const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+  if (!rooms.includes(roomId)) return null;
+  const url = typeof data.url === 'string' ? data.url : '';
+  if (!url) return null;
+  const secretDoc = await firestoreRestGetDoc(rest, `webhookSecrets/${hook.id}`);
+  const secret =
+    secretDoc && typeof secretDoc.data.secret === 'string'
+      ? (secretDoc.data.secret as string)
+      : null;
+  if (!secret) return null;
+  return {
+    webhookId: hook.id,
+    ownerUid,
+    url,
+    secret,
+    consecutiveFailures:
+      typeof data.consecutiveFailures === 'number' ? data.consecutiveFailures : 0,
+  };
+}
+
 async function collectTargets(
   rest: FirestoreRestDeps,
   roomId: string,
   senderUid: string
 ): Promise<WebhookTarget[]> {
-  const members = await firestoreRestList(rest, `rooms/${roomId}/members`);
   const targets: WebhookTarget[] = [];
+  const seen = new Set<string>();
+  const add = (target: WebhookTarget | null) => {
+    if (target && !seen.has(target.webhookId)) {
+      seen.add(target.webhookId);
+      targets.push(target);
+    }
+  };
+  const members = await firestoreRestList(rest, `rooms/${roomId}/members`);
   for (const member of members) {
     if (member.data.status !== 'approved') continue;
     const uid = typeof member.data.userId === 'string' ? member.data.userId : null;
-    if (!uid || uid === senderUid) continue;
+    if (!uid) continue;
     const webhooks = await firestoreRestList(rest, `users/${uid}/webhooks`);
     for (const hook of webhooks) {
-      const data = hook.data;
-      if (data.enabled === false) continue;
-      if (data.status === 'paused') continue;
-      const rooms = Array.isArray(data.rooms) ? data.rooms : [];
-      if (!rooms.includes(roomId)) continue;
-      const url = typeof data.url === 'string' ? data.url : '';
-      if (!url) continue;
-      const secretDoc = await firestoreRestGetDoc(rest, `webhookSecrets/${hook.id}`);
-      const secret =
-        secretDoc && typeof secretDoc.data.secret === 'string'
-          ? (secretDoc.data.secret as string)
-          : null;
-      if (!secret) continue;
-      targets.push({
-        webhookId: hook.id,
-        ownerUid: uid,
-        url,
-        secret,
-        consecutiveFailures:
-          typeof data.consecutiveFailures === 'number' ? data.consecutiveFailures : 0,
-      });
+      add(await webhookToTarget(rest, hook, uid, roomId));
     }
+  }
+  // SPEC-FIX3 defect 5: the member scan above can only reach webhook
+  // owners whose member doc carries userId. A sender whose doc has no
+  // userId (defect-4 shape) would still get zero targets — but the
+  // sender IS known by uid here, and /api/notify already verified
+  // their approved membership before calling fan-out, so list their
+  // own webhooks directly. Dedupe by webhookId keeps a sender who IS
+  // reachable by the scan at exactly one delivery.
+  const senderHooks = await firestoreRestList(rest, `users/${senderUid}/webhooks`);
+  for (const hook of senderHooks) {
+    add(await webhookToTarget(rest, hook, senderUid, roomId));
   }
   return targets;
 }

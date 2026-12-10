@@ -12,8 +12,8 @@
 // background; the next poll reads the message from Firestore anyway).
 import {
   firestoreRestGetDoc,
-  firestoreRestRunQuery,
 } from './_lib/firestore-rest.ts';
+import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
   isChatApiFlagEnabled,
   resolveRestDeps,
@@ -87,18 +87,11 @@ export async function handleNotify(
   if (!room) {
     return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
   }
-  const members = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
-    from: [{ collectionId: 'members' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'userId' },
-        op: 'EQUAL',
-        value: { stringValue: uid },
-      },
-    },
-    limit: 5,
-  });
-  if (!members.some((m) => m.data.status === 'approved')) {
+  // SPEC-FIX3 defect 4/5 break A: the old inline userId runQuery here
+  // rejected plain members whose doc carries no userId (and creators
+  // with no member doc at all). Use the shared helper — the room doc
+  // is already fetched above, so this adds no extra read.
+  if (!(await isApprovedMemberOrCreator(rest, roomId, uid, room))) {
     return { status: 403, payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' } };
   }
 
