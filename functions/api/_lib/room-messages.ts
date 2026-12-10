@@ -256,6 +256,60 @@ export async function fetchRoomMessagesPage(
       `[ChatAPI-Probe room-messages] messages roomId=${roomId} rowCount=${docs.length} limit=${limit} after=${after ? 'present' : 'absent'} hasMore=${hasMore}`
     ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
 
+    // SPEC-FIX5-DIAG §4 — TEMPORARY diagnostic (remove with the fix).
+    // The live ordered query returned 0 rows although docs exist, and
+    // the code-level diagnosis (§2) found the sent request correct — so
+    // observe live: (a) the EXACT scope strings the runQuery uses,
+    // (b) whether the same query WITHOUT orderBy matches docs,
+    // (c) whether the members leg-3 query matches. Runs ONLY when the
+    // ordered query returned 0 rows, AFTER the real probe lines above,
+    // so the real behaviour is observed first and unchanged. Counts and
+    // strings only — never contents, tokens, or uids. A diagnostic
+    // failure never fails the read.
+    if (docs.length === 0) {
+      const diagParent = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}`;
+      log(
+        `[ChatAPI-Diag room-messages] scope roomId=${roomId} parent=${diagParent} databaseId=${databaseIdOf(rest)} projectId=${rest.projectId}`
+      ); // FIX5-DIAG — TEMPORARY, remove after diagnosis
+      try {
+        const noOrder = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
+          from: [{ collectionId: 'messages' }],
+          limit: after ? limit + 2 : limit + 1,
+        });
+        log(
+          `[ChatAPI-Diag room-messages] noOrderByMessages roomId=${roomId} rowCount=${noOrder.length} limit=${after ? limit + 2 : limit + 1}`
+        ); // FIX5-DIAG — TEMPORARY, remove after diagnosis
+      } catch (e) {
+        if (e instanceof FirestoreRestError) {
+          log(
+            `[ChatAPI-Diag room-messages] noOrderByMessages roomId=${roomId} error status=${e.status} firestoreStatus=${e.firestoreStatus ?? 'none'}`
+          ); // FIX5-DIAG — TEMPORARY, remove after diagnosis
+        }
+      }
+      try {
+        const members = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
+          from: [{ collectionId: 'members' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'userId' },
+              op: 'EQUAL',
+              value: { stringValue: caller.uid },
+            },
+          },
+          limit: 5,
+        });
+        log(
+          `[ChatAPI-Diag room-messages] membersQuery roomId=${roomId} rowCount=${members.length} limit=5`
+        ); // FIX5-DIAG — TEMPORARY, remove after diagnosis
+      } catch (e) {
+        if (e instanceof FirestoreRestError) {
+          log(
+            `[ChatAPI-Diag room-messages] membersQuery roomId=${roomId} error status=${e.status} firestoreStatus=${e.firestoreStatus ?? 'none'}`
+          ); // FIX5-DIAG — TEMPORARY, remove after diagnosis
+        }
+      }
+    }
+
     // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
     // per poll; KV/Firestore quotas).
     if (
