@@ -9,6 +9,7 @@ import {
   firestoreRestGetDoc,
   firestoreRestList,
   firestoreRestPatch,
+  type FirestoreRestDeps,
 } from './_lib/firestore-rest.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
@@ -155,32 +156,23 @@ export async function createBotToken(
 
 // Revocation is deliberately NOT gated on the kill-switch: revoking must
 // always work, especially while the API is stopped.
-export async function revokeBotToken(
-  env: any,
-  body: { tokenId?: unknown },
-  authHeader: string | null | undefined,
-  deps: GuardDeps = {}
+// SPEC-DEVTOKENS §4.5 — the core revoke logic is owner-parametrised so
+// the developer endpoint can revoke a target user's token through the
+// same two-doc patch; revokeBotToken below keeps the owner behaviour
+// exactly (same statuses, same messages).
+export async function revokeBotTokenFor(
+  rest: FirestoreRestDeps,
+  ownerUid: string,
+  tokenId: string
 ): Promise<BotTokenResult> {
-  const uid = await requireIdTokenUid(authHeader, deps);
-  if (!uid) {
-    return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
-  }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
-    return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
-  }
-  const tokenId = typeof body?.tokenId === 'string' ? body.tokenId.trim() : '';
-  if (!tokenId) {
-    return { status: 400, payload: { ok: false, error: 'معرّف الرمز غير صالح.' } };
-  }
   try {
-    const userDoc = await firestoreRestGetDoc(rest, `users/${uid}/botTokens/${tokenId}`);
+    const userDoc = await firestoreRestGetDoc(rest, `users/${ownerUid}/botTokens/${tokenId}`);
     if (!userDoc) {
       return { status: 404, payload: { ok: false, error: 'الرمز غير موجود.' } };
     }
     // REVIEW-FIX4 N2 — a failed revoke patch must not answer 200
     // `revoked: true` for a token that was never revoked.
-    const okUser = await firestoreRestPatch(rest, `users/${uid}/botTokens/${tokenId}`, { revoked: true });
+    const okUser = await firestoreRestPatch(rest, `users/${ownerUid}/botTokens/${tokenId}`, { revoked: true });
     const hash = typeof userDoc.data.tokenHash === 'string' ? userDoc.data.tokenHash : null;
     let okHash = true;
     if (hash) {
@@ -202,6 +194,27 @@ export async function revokeBotToken(
     }
     throw e;
   }
+}
+
+export async function revokeBotToken(
+  env: any,
+  body: { tokenId?: unknown },
+  authHeader: string | null | undefined,
+  deps: GuardDeps = {}
+): Promise<BotTokenResult> {
+  const uid = await requireIdTokenUid(authHeader, deps);
+  if (!uid) {
+    return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
+  }
+  const rest = await resolveRestDeps(env, deps);
+  if (!rest) {
+    return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
+  }
+  const tokenId = typeof body?.tokenId === 'string' ? body.tokenId.trim() : '';
+  if (!tokenId) {
+    return { status: 400, payload: { ok: false, error: 'معرّف الرمز غير صالح.' } };
+  }
+  return revokeBotTokenFor(rest, uid, tokenId);
 }
 
 export async function onRequestPost(context: any): Promise<Response> {

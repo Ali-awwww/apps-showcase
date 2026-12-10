@@ -23,6 +23,7 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { DevBotTokensPanel } from '../components/DevBotTokensPanel';
 import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import {
   isDeveloperSession,
@@ -58,7 +59,7 @@ interface DeveloperPageProps {
   onBackHome: () => void;
 }
 
-type DeveloperTab = 'rooms' | 'accounts' | 'logs';
+type DeveloperTab = 'rooms' | 'accounts' | 'logs' | 'bot-tokens';
 
 function formatDateTime(date: Date | null): string {
   if (!date) return 'غير محدد';
@@ -533,7 +534,7 @@ export function DeveloperPage({
       <div
         role="tablist"
         aria-label="أقسام غرفة تحكم المطور"
-        className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
+        className="grid grid-cols-4 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
       >
         <button
           type="button"
@@ -593,6 +594,21 @@ export function DeveloperPage({
               ({data.logs.length})
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'bot-tokens'}
+          onClick={() => setActiveTab('bot-tokens')}
+          className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors ${
+            activeTab === 'bot-tokens'
+              ? 'bg-[#00b4ff] text-[#030712]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>مفاتيح الوكلاء</span>
         </button>
       </div>
 
@@ -1012,6 +1028,13 @@ export function DeveloperPage({
                   ))}
                 </ul>
               )}
+            </section>
+          )}
+
+          {/* BOT TOKENS TAB */}
+          {activeTab === 'bot-tokens' && data && (
+            <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
+              <DevBotTokensPanel accounts={data.accounts} />
             </section>
           )}
         </>
