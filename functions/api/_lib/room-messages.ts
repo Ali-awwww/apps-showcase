@@ -4,6 +4,7 @@
 // the KV fast path (room-latest:{roomId}) when nothing is new, and fall
 // back to a direct Firestore read when the pointer is absent (§9 F2).
 import {
+  databaseIdOf,
   firestoreRestGetDoc,
   firestoreRestPatch,
   firestoreRestRunQuery,
@@ -200,7 +201,7 @@ export async function fetchRoomMessagesPage(
       return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير موجود.' } };
     }
     afterTs = afterDoc.data.ts instanceof Date ? afterDoc.data.ts : null;
-    afterName = `projects/${rest.projectId}/databases/(default)/documents/rooms/${roomId}/messages/${after}`;
+    afterName = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}/messages/${after}`;
   }
 
   const structuredQuery: Record<string, unknown> = {

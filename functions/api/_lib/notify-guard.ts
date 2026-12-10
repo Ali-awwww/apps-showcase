@@ -79,10 +79,14 @@ async function verifyJwtRs256(
   const nowSec = Math.floor(nowMs / 1000);
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
   if (payload.aud !== audience) return null;
-  if (
-    typeof payload.iss === 'string' &&
-    !payload.iss.endsWith('securetoken.google.com')
-  ) {
+  // SPEC-FIX1-1.0.0 defect 2 — the old check
+  // `payload.iss.endsWith('securetoken.google.com')` rejected EVERY
+  // real Firebase ID token: real tokens carry
+  // iss = https://securetoken.google.com/<projectId>, which does not
+  // END with the bare host. Firebase's own check (Admin SDK) is an
+  // exact match against the issuer for this project, so a missing or
+  // foreign iss is rejected too.
+  if (payload.iss !== `https://securetoken.google.com/${audience}`) {
     return null;
   }
   return typeof payload.sub === 'string' && payload.sub ? payload.sub : null;
@@ -139,6 +143,11 @@ export function restDepsFor(
     fetchImpl: deps.fetchImpl,
     accessToken: deps.accessToken ?? '',
     projectId: sa?.projectId ?? deps.projectId ?? 'gen-lang-client-0307978632',
+    // SPEC-FIX1-1.0.0 defect 1 — env override for the named database;
+    // undefined here means the named-database default in firestore-rest.
+    // REVIEW-FIX1 nit 2: `||` (not `??`) so an empty-string env var is
+    // treated as unset instead of building `databases//documents/...`.
+    databaseId: env?.FIRESTORE_DATABASE_ID || undefined,
   };
 }
 
@@ -156,6 +165,8 @@ export async function resolveRestDeps(
         parseServiceAccount(env)?.projectId ??
         deps.projectId ??
         'gen-lang-client-0307978632',
+      // REVIEW-FIX1 nit 2: `||` so an empty-string env var is unset.
+      databaseId: env?.FIRESTORE_DATABASE_ID || undefined,
     };
   }
   const token = await getServiceAccountAccessToken(env, {
@@ -170,6 +181,8 @@ export async function resolveRestDeps(
       parseServiceAccount(env)?.projectId ??
       deps.projectId ??
       'gen-lang-client-0307978632',
+    // REVIEW-FIX1 nit 2: `||` so an empty-string env var is unset.
+    databaseId: env?.FIRESTORE_DATABASE_ID || undefined,
   };
 }
 

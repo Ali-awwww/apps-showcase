@@ -1,6 +1,7 @@
 // Shared fakes for the ChatAPI server-function tests: a Firestore REST
 // backend backed by a Map, and an in-memory KV. No network, no secrets.
 import {
+  FIRESTORE_DATABASE_ID,
   plainToFirestoreFields,
   firestoreFieldsToPlain,
 } from '../../functions/api/_lib/firestore-rest';
@@ -26,7 +27,7 @@ export interface FakeDb {
 
 export function wireDoc(path: string, data: Record<string, unknown>) {
   return {
-    name: `projects/${TEST_PROJECT}/databases/(default)/documents/${path}`,
+    name: `projects/${TEST_PROJECT}/databases/${FIRESTORE_DATABASE_ID}/documents/${path}`,
     fields: plainToFirestoreFields(data),
   };
 }

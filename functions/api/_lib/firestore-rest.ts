@@ -4,10 +4,25 @@
 // explicitly so tests inject a fake fetch and a fake token.
 const FIRESTORE_BASE = 'https://firestore.googleapis.com/v1';
 
+// SPEC-FIX1-1.0.0 defect 1 — this project has NO default database;
+// the only Firestore database is the named one below (also in
+// firebase-applet-config.json as firestoreDatabaseId). Every REST path
+// is built from this id; the default-database id must never appear in
+// functions/.
+export const FIRESTORE_DATABASE_ID =
+  'ai-studio-appsshowcase-c88ca0ec-1bfc-46ec-976e-4726fce9b74e';
+
 export interface FirestoreRestDeps {
   fetchImpl?: typeof fetch;
   accessToken: string;
   projectId: string;
+  // Optional override (e.g. FIRESTORE_DATABASE_ID env); defaults to
+  // the named database above.
+  databaseId?: string;
+}
+
+export function databaseIdOf(deps: FirestoreRestDeps): string {
+  return deps.databaseId ?? FIRESTORE_DATABASE_ID;
 }
 
 export interface FirestoreDoc {
@@ -17,7 +32,7 @@ export interface FirestoreDoc {
 
 function docUrl(deps: FirestoreRestDeps, path: string): string {
   const clean = path.replace(/^\/+/, '');
-  return `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/(default)/documents/${clean}`;
+  return `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/${databaseIdOf(deps)}/documents/${clean}`;
 }
 
 function authHeaders(deps: FirestoreRestDeps): Record<string, string> {
@@ -136,12 +151,12 @@ export async function firestoreRestRunQuery(
   parentPath: string,
   structuredQuery: Record<string, unknown>
 ): Promise<FirestoreDoc[]> {
-  const url = `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/(default)/documents:runQuery`;
+  const url = `${FIRESTORE_BASE}/projects/${deps.projectId}/databases/${databaseIdOf(deps)}/documents:runQuery`;
   const { status, body } = await restJson(deps, url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      parent: `projects/${deps.projectId}/databases/(default)/documents/${parentPath.replace(/^\/+/, '')}`,
+      parent: `projects/${deps.projectId}/databases/${databaseIdOf(deps)}/documents/${parentPath.replace(/^\/+/, '')}`,
       structuredQuery,
     }),
   });
