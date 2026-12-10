@@ -221,13 +221,15 @@ describe('FIX5 diagnostic — scope, no-orderBy count, members count', () => {
   test('diag no-orderBy failure is logged as status/firestoreStatus, never the body', async () => {
     const { db } = await buildDb();
     seedTsLessMessages(db);
-    // Fail ONLY the second messages runQuery (the diagnostic no-orderBy
-    // query); the first (real) query succeeds with 0 rows.
+    // Fail ONLY the diagnostic no-orderBy messages runQuery. The real
+    // read no longer uses runQuery (SPEC-FIX5 H3 — list-based), so the
+    // diagnostic no-orderBy query is the FIRST messages runQuery now
+    // (it was the second before the fix).
     let messagesCalls = 0;
     db.runQueryErrorFor = (c) => {
       if (c !== 'messages') return null;
       messagesCalls += 1;
-      return messagesCalls === 2
+      return messagesCalls === 1
         ? {
             status: 400,
             body: {

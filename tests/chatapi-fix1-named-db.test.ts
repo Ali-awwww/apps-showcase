@@ -127,20 +127,14 @@ describe('defect 1 — REST URLs use the named database', () => {
     expect(seen[0]).not.toContain('(default)');
   });
 
-  test('fetchRoomMessagesPage with after: startAt referenceValue uses the named DB', async () => {
+  test('fetchRoomMessagesPage with after: the list URL uses the named DB (startAt is gone — H3)', async () => {
     const db = newFakeDb();
     seedDb(db);
     const { kv } = makeFakeKv();
-    const seenBodies: any[] = [];
+    const seenUrls: string[] = [];
     const inner = makeFakeFetch(db);
     const fetchImpl = (async (url: string, init?: RequestInit) => {
-      if (init?.body) {
-        try {
-          seenBodies.push(JSON.parse(String(init.body)));
-        } catch {
-          // ignore
-        }
-      }
+      seenUrls.push(url);
       return inner(url, init);
     }) as unknown as typeof fetch;
     const res = await fetchRoomMessagesPage(
@@ -151,15 +145,17 @@ describe('defect 1 — REST URLs use the named database', () => {
     );
     expect(res.status).toBe(200);
     expect((res.payload as any).messages.map((m: any) => m.id)).toEqual(['m2']);
-    const msgQuery = seenBodies.find(
-      (b) => b?.structuredQuery?.from?.[0]?.collectionId === 'messages'
+    // SPEC-FIX5 H3 — the read is a REST list now: the named DB must
+    // appear in the list URL (the old startAt referenceValue that
+    // carried it is gone with runQuery).
+    const listUrl = seenUrls.find((u) =>
+      u.includes('/documents/rooms/room1/messages?pageSize=')
     );
-    expect(msgQuery).toBeDefined();
-    const ref = msgQuery.structuredQuery.startAt.values[1].referenceValue as string;
-    expect(ref).toBe(
-      `projects/${TEST_PROJECT}/databases/${NAMED_DB}/documents/rooms/room1/messages/m1`
-    );
-    expect(ref).not.toContain('(default)');
+    expect(typeof listUrl).toBe('string');
+    expect(listUrl).toContain(`databases/${NAMED_DB}/documents/rooms/room1/messages`);
+    expect(listUrl).not.toContain('(default)');
+    // And no runQuery body is sent for the messages read anymore.
+    expect(db.runQueryCalls.filter((c) => c.endsWith('/messages'))).toEqual([]);
   });
 
   test('isChatApiFlagEnabled finds the flag doc in the named DB (the exact live failure)', async () => {

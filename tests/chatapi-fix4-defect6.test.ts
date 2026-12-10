@@ -145,10 +145,13 @@ const PRECONDITION_BODY = {
   },
 };
 
-describe('defect 6 (a) — a failed messages runQuery is a 500, never 200 + empty', () => {
-  test('runQuery 400 FAILED_PRECONDITION -> read returns 500', async () => {
+describe('defect 6 (a) — a failed messages list read is a 500, never 200 + empty', () => {
+  test('list read 500 INTERNAL -> read returns 500', async () => {
     const { db } = await buildDb();
-    db.runQueryErrorFor = (c) => (c === 'messages' ? { status: 400, body: PRECONDITION_BODY } : null);
+    // SPEC-FIX5 H3 — the read no longer uses runQuery: force the LIST
+    // read to fail instead (same fail-closed 500).
+    db.listErrorFor = (path) =>
+      path === 'rooms/room1/messages' ? { status: 500, body: { error: { status: 'INTERNAL' } } } : null;
     const { kv } = makeKv();
     const res = await fetchRoomMessagesPage(
       ENV,
@@ -162,7 +165,8 @@ describe('defect 6 (a) — a failed messages runQuery is a 500, never 200 + empt
 
   test('same failure via bot token -> 500 (the live report path)', async () => {
     const { db, token } = await buildDb();
-    db.runQueryErrorFor = (c) => (c === 'messages' ? { status: 400, body: PRECONDITION_BODY } : null);
+    db.listErrorFor = (path) =>
+      path === 'rooms/room1/messages' ? { status: 500, body: { error: { status: 'INTERNAL' } } } : null;
     const { kv } = makeKv();
     const res = await fetchRoomMessagesPage(
       ENV,
@@ -231,13 +235,15 @@ describe('defect 6 (c) — messages without roomCode still read', () => {
   });
 });
 
-describe('defect 6 (d) — a failed membership query is a 500, never a silent 403', () => {
-  test('leg-3 members query fails -> 500 for a non-creator member', async () => {
+describe('defect 6 (d) — a failed membership lookup is a 500, never a silent 403', () => {
+  test('leg-3 members list fails -> 500 for a non-creator member', async () => {
     const { db } = await buildDb();
     // uid2 is a plain member via mem2 (userId) with NO users/uid2/rooms
     // pointer entry, so legs 1-2 do not short-circuit and leg 3 runs.
-    db.runQueryErrorFor = (c) =>
-      c === 'members' ? { status: 500, body: { error: { status: 'INTERNAL' } } } : null;
+    // SPEC-FIX5 H3 — leg 3 no longer uses runQuery: force the LIST
+    // read to fail instead (same fail-closed 500).
+    db.listErrorFor = (path) =>
+      path === 'rooms/room1/members' ? { status: 500, body: { error: { status: 'INTERNAL' } } } : null;
     const { kv } = makeKv();
     const res = await fetchRoomMessagesPage(
       ENV,

@@ -54,7 +54,7 @@
 // of this fix: no firestore.rules changes here.
 import {
   firestoreRestGetDoc,
-  firestoreRestRunQuery,
+  firestoreRestListAll,
   type FirestoreDoc,
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
@@ -95,19 +95,15 @@ export async function checkMembershipWithLeg(
       if (owner === undefined || owner === uid) return { ok: true, leg: 'member-pointer' };
     }
   }
-  // Leg 3 — userId query fallback (unchanged semantics).
-  const docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
-    from: [{ collectionId: 'members' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'userId' },
-        op: 'EQUAL',
-        value: { stringValue: uid },
-      },
-    },
-    limit: 5,
-  });
-  return docs.some((doc) => doc.data.status === 'approved')
+  // Leg 3 — userId lookup fallback (unchanged semantics). SPEC-FIX5
+  // H3: runQuery systematically returns 0 rows live (proven 18:18
+  // +03 — the members runQuery returned 0 although 6 members exist),
+  // so list the members subcollection (GET, proven live) and filter
+  // in memory: accept iff some doc carries the caller's userId AND
+  // status == 'approved'. A list failure throws FirestoreRestError
+  // exactly as the old query failure did (500, never silent 403).
+  const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+  return members.some((doc) => doc.data.userId === uid && doc.data.status === 'approved')
     ? { ok: true, leg: 'user-query' }
     : { ok: false, leg: 'none' };
 }

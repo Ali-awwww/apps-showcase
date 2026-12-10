@@ -7,6 +7,7 @@ import {
   databaseIdOf,
   FirestoreRestError,
   firestoreRestGetDoc,
+  firestoreRestListAll,
   firestoreRestPatch,
   firestoreRestRunQuery,
 } from './firestore-rest.ts';
@@ -184,8 +185,9 @@ export async function fetchRoomMessagesPage(
       }
     }
 
-    let afterTs: Date | null = null;
-    let afterName: string | null = null;
+    // The `after` cursor must exist (400 otherwise) — validated by a
+    // getDoc, which works live. Its ts is NOT needed anymore: the
+    // list-based read pages by document id in the sorted order.
     if (after) {
       const afterDoc = await firestoreRestGetDoc(
         rest,
@@ -194,47 +196,23 @@ export async function fetchRoomMessagesPage(
       if (!afterDoc) {
         return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير موجود.' } };
       }
-      afterTs = afterDoc.data.ts instanceof Date ? afterDoc.data.ts : null;
-      afterName = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}/messages/${after}`;
     }
 
-    // SPEC-FIX4 defect 6 — NO `where roomCode ==` filter: an equality
-    // filter on one field plus orderBy on a different field is a
-    // composite query Firestore rejects without a composite index
-    // (FAILED_PRECONDITION — the live 200 + empty list). The filter was
-    // redundant anyway: the parent already scopes to this room's own
-    // messages subcollection. A plain orderBy ts (+ __name__ tiebreak,
-    // the single-field index's default direction) needs no index.
-    const structuredQuery: Record<string, unknown> = {
-      from: [{ collectionId: 'messages' }],
-      orderBy: [
-        { field: { fieldPath: 'ts' }, direction: 'ASCENDING' },
-        { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
-      ],
-      // QA-B1: startAt is INCLUSIVE, so with `after` the query returns
-      // the cursor doc too and it is dropped below — fetch one extra
-      // (limit + 2: cursor + one probe) so hasMore can ever be true.
-      limit: after ? limit + 2 : limit + 1,
-    };
-    if (afterTs && afterName) {
-      structuredQuery.startAt = {
-        values: [
-          { timestampValue: afterTs.toISOString() },
-          { referenceValue: afterName },
-        ],
-        before: false,
-      };
-    }
-    // SPEC-FIX5 §6 Outcome B — probe fact (c): the EXACT
-    // structuredQuery SHAPE sent (collectionId, orderBy fieldPaths +
-    // directions, limit, startAt presence). Shape only — never
-    // startAt values, never document contents.
+    // SPEC-FIX5 H3 — the messages read no longer uses runQuery: it
+    // systematically returns 0 rows live (proven 18:18 +03 — ordered,
+    // no-orderBy AND members runQueries all 0 while getDoc/list work
+    // and the docs exist). List the subcollection (GET, proven live)
+    // and sort + page in memory. The old runQuery + startAt machinery
+    // (SPEC-FIX4) is gone with it; the cursor is now the document's
+    // index in the sorted order.
+    // SPEC-FIX5 §6 Outcome B — probe fact (c), adapted: the list call
+    // shape (collectionId + pageSize). Shape only — never contents.
     log(
-      `[ChatAPI-Probe room-messages] query roomId=${roomId} collectionId=messages orderBy=${(structuredQuery.orderBy as Array<{ field?: { fieldPath?: string }; direction?: string }>).map((o) => `${o.field?.fieldPath}:${o.direction}`).join(',')} limit=${structuredQuery.limit} startAt=${'startAt' in structuredQuery ? 'present' : 'absent'}`
+      `[ChatAPI-Probe room-messages] list roomId=${roomId} collectionId=messages pageSize=100`
     ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
-    let docs: Array<{ id: string; data: Record<string, unknown> }>;
+    let listed: Array<{ id: string; data: Record<string, unknown> }>;
     try {
-      docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, structuredQuery);
+      listed = await firestoreRestListAll(rest, `rooms/${roomId}/messages`);
     } catch (e) {
       // SPEC-FIX5 §6 Outcome B — probe fact (b) failure leg: HTTP
       // status + Firestore status string only, never the error body.
@@ -245,15 +223,33 @@ export async function fetchRoomMessagesPage(
       }
       throw e;
     }
-    // startAt is inclusive — drop the cursor doc itself.
-    const fresh = after ? docs.filter((d) => d.id !== after) : docs;
+    // OrderBy-ts contract, preserved: a doc missing `ts` (or with a
+    // non-Date ts) has no position in the ts order — a working orderBy
+    // query excludes it — so it is excluded here too, and the
+    // endpoint's observable contract is unchanged. Sort by ts ASC,
+    // tiebreak by document id ASC (the old __name__ tiebreak).
+    const candidates = listed
+      .filter((d) => d.data.ts instanceof Date)
+      .sort((a, b) => {
+        const ta = (a.data.ts as Date).getTime();
+        const tb = (b.data.ts as Date).getTime();
+        if (ta !== tb) return ta - tb;
+        return a.id.localeCompare(b.id);
+      });
+    // Page by the cursor's index in the sorted order. A ts-less
+    // cursor doc is not among the candidates (findIndex -1 → slice(0)
+    // returns all ts docs) — exactly the old startAt-less behaviour,
+    // when no startAt was sent for it either.
+    const fresh = after
+      ? candidates.slice(candidates.findIndex((d) => d.id === after) + 1)
+      : candidates;
     const page = fresh.slice(0, limit);
     const hasMore = fresh.length > limit;
-    // SPEC-FIX5 §6 Outcome B — probe fact (b): runQuery success +
-    // EXACT row count returned, limit requested, `after` presence,
+    // SPEC-FIX5 §6 Outcome B — probe fact (b): list success + EXACT
+    // candidate row count, limit requested, `after` presence,
     // computed hasMore. Counts only — never contents.
     log(
-      `[ChatAPI-Probe room-messages] messages roomId=${roomId} rowCount=${docs.length} limit=${limit} after=${after ? 'present' : 'absent'} hasMore=${hasMore}`
+      `[ChatAPI-Probe room-messages] messages roomId=${roomId} rowCount=${candidates.length} limit=${limit} after=${after ? 'present' : 'absent'} hasMore=${hasMore}`
     ); // FIX5-PROBE — TEMPORARY, remove after diagnosis
 
     // SPEC-FIX5-DIAG §4 — TEMPORARY diagnostic (remove with the fix).
@@ -262,11 +258,11 @@ export async function fetchRoomMessagesPage(
     // observe live: (a) the EXACT scope strings the runQuery uses,
     // (b) whether the same query WITHOUT orderBy matches docs,
     // (c) whether the members leg-3 query matches. Runs ONLY when the
-    // ordered query returned 0 rows, AFTER the real probe lines above,
-    // so the real behaviour is observed first and unchanged. Counts and
-    // strings only — never contents, tokens, or uids. A diagnostic
-    // failure never fails the read.
-    if (docs.length === 0) {
+    // list-based read found 0 candidate rows, AFTER the real probe
+    // lines above, so the real behaviour is observed first and
+    // unchanged. Counts and strings only — never contents, tokens, or
+    // uids. A diagnostic failure never fails the read.
+    if (candidates.length === 0) {
       const diagParent = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}`;
       log(
         `[ChatAPI-Diag room-messages] scope roomId=${roomId} parent=${diagParent} databaseId=${databaseIdOf(rest)} projectId=${rest.projectId}`

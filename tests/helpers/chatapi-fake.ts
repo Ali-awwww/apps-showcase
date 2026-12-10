@@ -20,6 +20,9 @@ export const TEST_ENV = {
 export interface FakeDb {
   docs: Map<string, Record<string, unknown>>;
   runQueryCalls: string[];
+  // SPEC-FIX5 H3 — list calls, recorded like runQueryCalls so tests
+  // can prove the read path uses list (and the KV fast path uses none).
+  listCalls: string[];
   patches: Array<{ path: string; data: Record<string, unknown> }>;
   creates: Array<{ path: string; data: Record<string, unknown> }>;
   deletes: string[];
@@ -29,6 +32,15 @@ export interface FakeDb {
   runQueryErrorFor?: (
     collectionId: string
   ) => { status: number; body: any } | null;
+  // SPEC-FIX5 H3 — forced runQuery emptiness, per collectionId
+  // (true = return [] although docs exist). Simulates the proven live
+  // systematic fault so H3 tests fail on runQuery-based code and pass
+  // on list-based code.
+  runQueryEmptyFor?: (collectionId: string) => boolean;
+  // SPEC-FIX5 H3 — forced list failure, per collection path
+  // (null = execute normally). Mirrors runQueryErrorFor for the
+  // list-based read path (fail-closed: a failed list read is a 500).
+  listErrorFor?: (collectionPath: string) => { status: number; body: any } | null;
 }
 
 export function wireDoc(path: string, data: Record<string, unknown>) {
@@ -39,7 +51,7 @@ export function wireDoc(path: string, data: Record<string, unknown>) {
 }
 
 export function newFakeDb(): FakeDb {
-  return { docs: new Map(), runQueryCalls: [], patches: [], creates: [], deletes: [] };
+  return { docs: new Map(), runQueryCalls: [], listCalls: [], patches: [], creates: [], deletes: [] };
 }
 
 export function makeFakeFetch(db: FakeDb) {
@@ -60,6 +72,10 @@ export function makeFakeFetch(db: FakeDb) {
       // SPEC-FIX4 defect 6 — forced failure hook (per collection).
       const forced = db.runQueryErrorFor?.(collectionId) ?? null;
       if (forced) return json(forced.status, forced.body);
+      // SPEC-FIX5 H3 — forced emptiness hook (per collection): the
+      // proven live systematic fault — runQuery returns [] although
+      // docs exist. The read must not depend on runQuery.
+      if (db.runQueryEmptyFor?.(collectionId)) return json(200, []);
       // SPEC-FIX4 defect 6 — index-faithful fake: Firestore rejects a
       // query that combines an equality filter on one field with an
       // orderBy on a DIFFERENT field unless a composite index exists
@@ -138,18 +154,33 @@ export function makeFakeFetch(db: FakeDb) {
     const m = url.match(/\/documents\/(.+?)(\?.*)?$/);
     const path = m?.[1] ?? '';
     if (method === 'GET') {
-      // List: /documents/<collection>?pageSize=N
+      // List: /documents/<collection>?pageSize=N[&pageToken=offset]
       // REVIEW-FIX4 B1 — ListDocumentsResponse.documents is a proto3
       // repeated field: serializers OMIT it when empty, so a successful
       // list of an empty collection is HTTP 200 with `{}` — no
       // `documents` key. The fake MUST emit that exact shape, or the
       // suite stays blind to empty-list handling (as fix 4 was).
+      // SPEC-FIX5 H3 — the fake honours pageSize + pageToken
+      // (pageToken is a numeric offset) so firestoreRestListAll's
+      // pagination loop is genuinely exercised, not just trusted.
       if (url.includes('?pageSize=')) {
+        db.listCalls.push(path);
+        const forcedList = db.listErrorFor?.(path) ?? null;
+        if (forcedList) return json(forcedList.status, forcedList.body);
         const prefix = `${path}/`;
-        const documents = [...db.docs.entries()]
+        const params = new URL(url).searchParams;
+        const pageSize = Number(params.get('pageSize') ?? '100') || 100;
+        const offset = Number(params.get('pageToken') ?? '0') || 0;
+        const all = [...db.docs.entries()]
           .filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
           .map(([p, data]) => wireDoc(p, data));
-        return documents.length ? json(200, { documents }) : json(200, {});
+        const page = all.slice(offset, offset + pageSize);
+        const next = offset + pageSize < all.length ? String(offset + pageSize) : undefined;
+        if (page.length === 0) return json(200, {});
+        return json(
+          200,
+          next ? { documents: page, nextPageToken: next } : { documents: page }
+        );
       }
       const data = db.docs.get(path);
       if (!data) return json(404, { error: 'not found' });

@@ -232,6 +232,46 @@ export async function firestoreRestList(
   }));
 }
 
+// SPEC-FIX5 H3 — list ALL direct children of a collection, following
+// nextPageToken until exhausted. The messages read must see every doc
+// in the room to sort + page in memory (a single list page is capped
+// at pageSize, and the list order is document-name order, not ts
+// order). Same fail-closed semantics as firestoreRestList: a non-200,
+// or a present-but-non-array documents field, throws
+// FirestoreRestError; a missing documents field on 200 is an empty
+// page. Rooms hold tens–hundreds of messages, so a full list costs
+// one Firestore read per message doc per API call; the KV fast path
+// still short-circuits unchanged polls and the coarse rate limit
+// bounds the call rate.
+export async function firestoreRestListAll(
+  deps: FirestoreRestDeps,
+  collectionPath: string,
+  pageSize = 100
+): Promise<FirestoreDoc[]> {
+  const docs: FirestoreDoc[] = [];
+  let pageToken: string | undefined;
+  do {
+    const query = new URLSearchParams({ pageSize: String(pageSize) });
+    if (pageToken) query.set('pageToken', pageToken);
+    const url = `${docUrl(deps, collectionPath)}?${query}`;
+    const { status, body } = await restJson(deps, url, { method: 'GET' });
+    if (status !== 200 || (body?.documents !== undefined && !Array.isArray(body.documents))) {
+      throw new FirestoreRestError(status, firestoreErrorStatus(body));
+    }
+    docs.push(
+      ...(body?.documents ?? []).map((doc: any) => ({
+        id: docIdFromName(doc.name),
+        data: firestoreFieldsToPlain(doc.fields),
+      }))
+    );
+    pageToken =
+      typeof body?.nextPageToken === 'string' && body.nextPageToken !== ''
+        ? body.nextPageToken
+        : undefined;
+  } while (pageToken);
+  return docs;
+}
+
 // PATCH (merge) a document; updateMask lists the fields to write.
 export async function firestoreRestPatch(
   deps: FirestoreRestDeps,

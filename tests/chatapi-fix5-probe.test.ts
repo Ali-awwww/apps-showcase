@@ -100,7 +100,7 @@ function captureLog() {
   return { lines, log: (line: string) => lines.push(line) };
 }
 
-describe('FIX5 probe — membership leg, query shape, row count', () => {
+describe('FIX5 probe — membership leg, list shape, row count', () => {
   test('normal creator read emits all three probe facts', async () => {
     const { db } = await buildDb();
     const { lines, log } = captureLog();
@@ -119,7 +119,7 @@ describe('FIX5 probe — membership leg, query shape, row count', () => {
       lines.some(
         (l) =>
           l ===
-          '[ChatAPI-Probe room-messages] query roomId=room1 collectionId=messages orderBy=ts:ASCENDING,__name__:ASCENDING limit=51 startAt=absent'
+          '[ChatAPI-Probe room-messages] list roomId=room1 collectionId=messages pageSize=100'
       )
     ).toBe(true);
     expect(
@@ -181,7 +181,7 @@ describe('FIX5 probe — membership leg, query shape, row count', () => {
     ).toBe(true);
   });
 
-  test('probe with after reports startAt=present and after=present', async () => {
+  test('probe with after reports after=present (no startAt anymore — list + index paging)', async () => {
     const { db } = await buildDb();
     const { lines, log } = captureLog();
     const res = await fetchRoomMessagesPage(
@@ -194,13 +194,13 @@ describe('FIX5 probe — membership leg, query shape, row count', () => {
     expect(
       lines.some((l) =>
         l.includes(
-          'query roomId=room1 collectionId=messages orderBy=ts:ASCENDING,__name__:ASCENDING limit=52 startAt=present'
+          'list roomId=room1 collectionId=messages pageSize=100'
         )
       )
     ).toBe(true);
     expect(
       lines.some((l) =>
-        l.includes('messages roomId=room1 rowCount=2 limit=50 after=present hasMore=false')
+        l.includes('messages roomId=room1 rowCount=3 limit=50 after=present hasMore=false')
       )
     ).toBe(true);
   });
@@ -230,10 +230,12 @@ describe('FIX5 probe — membership leg, query shape, row count', () => {
     }
   });
 
-  test('probe logs FirestoreRestError status/firestoreStatus (no body) when runQuery fails', async () => {
+  test('probe logs FirestoreRestError status/firestoreStatus (no body) when the list read fails', async () => {
     const { db } = await buildDb();
-    db.runQueryErrorFor = (c) =>
-      c === 'messages'
+    // SPEC-FIX5 H3 — the read no longer uses runQuery: force the LIST
+    // read to fail instead (same 500 + same error probe line shape).
+    db.listErrorFor = (path) =>
+      path === 'rooms/room1/messages'
         ? {
             status: 400,
             body: {

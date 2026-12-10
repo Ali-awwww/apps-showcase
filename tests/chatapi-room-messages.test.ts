@@ -292,6 +292,8 @@ describe('GET /api/room-messages — payload, pagination, fast path', () => {
     expect((res.payload as any).messages).toEqual([]);
     expect((res.payload as any).hasMore).toBe(false);
     expect(db.runQueryCalls.filter((c) => c.endsWith('/messages'))).toEqual([]);
+    // SPEC-FIX5 H3 — the fast path also performs no LIST read.
+    expect(db.listCalls).toEqual([]);
   });
 
   test('fallback: absent KV pointer reads Firestore directly', async () => {
@@ -305,7 +307,9 @@ describe('GET /api/room-messages — payload, pagination, fast path', () => {
     );
     expect(res.status).toBe(200);
     expect((res.payload as any).messages.map((m: any) => m.id)).toEqual(['m3']);
-    expect(db.runQueryCalls.filter((c) => c.endsWith('/messages')).length).toBe(1);
+    // SPEC-FIX5 H3 — the fallback read is a LIST call now, not runQuery.
+    expect(db.listCalls).toEqual(['rooms/room1/messages']);
+    expect(db.runQueryCalls.filter((c) => c.endsWith('/messages'))).toEqual([]);
   });
 
   test('429 when polling faster than 2 seconds (coarse limit, no per-request write)', async () => {
