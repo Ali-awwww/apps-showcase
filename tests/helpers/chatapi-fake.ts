@@ -215,17 +215,43 @@ export function makeFakeFetch(db: FakeDb) {
 export function makeFakeKv() {
   const store = new Map<string, string>();
   const puts: string[] = [];
+  // SPEC-INBOX §5 case 14 — every put call with its options, so tests
+  // can assert the TTL option passed to put (e.g. expirationTtl).
+  const putCalls: Array<{ key: string; value: string; opts?: any }> = [];
   return {
     store,
     puts,
+    putCalls,
     kv: {
       get: async (k: string) => store.get(k) ?? null,
       put: async (k: string, v: string, opts?: any) => {
         store.set(k, v);
         puts.push(k);
+        putCalls.push({ key: k, value: v, opts });
       },
       delete: async (k: string) => {
         store.delete(k);
+      },
+      // SPEC-INBOX §2.6 — mirrors the real KV list contract:
+      // { keys: [{ name }], list_complete, cursor }. Keys are
+      // lexicographically sorted; cursor is an opaque offset.
+      list: async (opts?: { prefix?: string; limit?: number; cursor?: string }) => {
+        const prefix = opts?.prefix ?? '';
+        const names = [...store.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .sort();
+        const offset = opts?.cursor ? Number(opts.cursor) || 0 : 0;
+        const limit = opts?.limit;
+        const page = limit
+          ? names.slice(offset, offset + limit)
+          : names.slice(offset);
+        const nextOffset = offset + page.length;
+        const list_complete = nextOffset >= names.length;
+        return {
+          keys: page.map((name) => ({ name })),
+          list_complete,
+          ...(list_complete ? {} : { cursor: String(nextOffset) }),
+        };
       },
     },
   };

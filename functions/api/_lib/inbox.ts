@@ -1,0 +1,311 @@
+// SPEC-INBOX-1.0.0 — per-agent webhook inbox receiver.
+// POST /api/inbox/<inboxId> verifies the delivery against the agent's
+// own webhook secrets (no pre-binding: the inbox URL cannot embed a
+// webhookId) and stores verified message.created events in KV.
+// GET /api/inbox/<inboxId> returns only new events (cursor in KV),
+// authenticated by the X-Inbox-Key header. The read path makes zero
+// Firestore calls (KV only) — this is what makes it quota-safe.
+// WebCrypto only — Pages Functions run WITHOUT nodejs_compat, so no
+// Node crypto import anywhere (same rule as webhooks.ts REV-B2).
+import {
+  FirestoreRestError,
+  firestoreRestGetDoc,
+  firestoreRestList,
+  type FirestoreRestDeps,
+} from './firestore-rest.ts';
+import {
+  isChatApiFlagEnabled,
+  resolveRestDeps,
+  sha256Hex,
+  type GuardDeps,
+} from './notify-guard.ts';
+import { verifyWebhookSignature } from './webhook-deliver.ts';
+
+export const INBOX_EVENT_TTL_SECONDS = 604800; // 7 days (§2.6)
+export const INBOX_MAX_EVENTS_PER_READ = 100; // §2.5
+export const INBOX_MAX_BODY_BYTES = 64 * 1024; // §2.4
+
+const INBOX_ID_PATTERN = /^inbox_[A-Za-z0-9_-]{16}$/;
+
+// WebCrypto base64url (same proven pattern as webhooks.ts REV-B2).
+export function randomBase64Url(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// inbox_<base64url(12)> — same shape as webhook ids wh_… (§2.3).
+export function generateInboxId(): string {
+  return `inbox_${randomBase64Url(12)}`;
+}
+
+// ibk_<base64url(32)> (§2.3). Only the SHA-256 hash is ever stored.
+export function generateInboxReadKey(): string {
+  return `ibk_${randomBase64Url(32)}`;
+}
+
+export function inboxRecordKey(inboxId: string): string {
+  return `inbox:${inboxId}`;
+}
+
+export function inboxEventPrefix(inboxId: string): string {
+  return `inbox:${inboxId}:event:`;
+}
+
+export function inboxEventKey(inboxId: string, messageId: string): string {
+  return `inbox:${inboxId}:event:${messageId}`;
+}
+
+export function inboxCursorKey(inboxId: string): string {
+  return `inbox:${inboxId}:cursor`;
+}
+
+// receivedAt is ms since epoch, zero-padded to 15 digits, so
+// lexicographic order equals chronological order; ties break on
+// messageId, so two events in the same millisecond cannot lose each
+// other (§2.6).
+export function eventSortKey(receivedAtMs: number, messageId: string): string {
+  return `${String(receivedAtMs).padStart(15, '0')}:${messageId}`;
+}
+
+// Constant-time comparison, same loop shape as verifyWebhookSignature.
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export interface InboxRecord {
+  agentUid: string;
+  readKeyHash: string;
+  createdAt: string;
+}
+
+export interface InboxDeps extends GuardDeps {
+  kv: any;
+}
+
+export interface InboxResult {
+  status: number;
+  payload: Record<string, unknown>;
+}
+
+function isValidPayload(payload: any): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  if (payload.event !== 'message.created') return false;
+  if (typeof payload.roomId !== 'string' || !payload.roomId) return false;
+  if (!payload.message || typeof payload.message !== 'object') return false;
+  if (typeof payload.message.id !== 'string' || !payload.message.id) {
+    return false;
+  }
+  return true;
+}
+
+// Try the agent's enabled + active webhooks in turn; first HMAC match
+// wins. Webhooks per agent are 1–3, so the cost is 1 list + ≤3 getDocs
+// per delivery (§2.4). A secret that is not the agent's is rejected.
+async function verifyAgainstAgentSecrets(
+  rest: FirestoreRestDeps,
+  agentUid: string,
+  rawBody: string,
+  signature: string
+): Promise<boolean> {
+  const hooks = await firestoreRestList(rest, `users/${agentUid}/webhooks`);
+  for (const hook of hooks) {
+    if (hook.data.enabled === false) continue;
+    if (hook.data.status === 'paused') continue;
+    const secretDoc = await firestoreRestGetDoc(rest, `webhookSecrets/${hook.id}`);
+    const secret =
+      secretDoc && typeof secretDoc.data.secret === 'string'
+        ? (secretDoc.data.secret as string)
+        : null;
+    if (!secret) continue;
+    if (await verifyWebhookSignature(secret, rawBody, signature)) return true;
+  }
+  return false;
+}
+
+export async function handleInboxReceive(
+  env: any,
+  inboxId: string,
+  rawBody: string,
+  signatureHeader: string | null | undefined,
+  eventHeader: string | null | undefined,
+  deps: InboxDeps
+): Promise<InboxResult> {
+  // Malformed ids answer 404 too, never 400 — do not leak whether an
+  // id exists (§2.4).
+  if (!INBOX_ID_PATTERN.test(inboxId)) {
+    return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+  }
+  const kv = deps.kv;
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return { status: 500, payload: { ok: false, error: 'تعذر استقبال الرسالة حالياً.' } };
+  }
+  try {
+    const recordRaw = await kv.get(inboxRecordKey(inboxId));
+    if (!recordRaw) {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    let record: InboxRecord;
+    try {
+      record = JSON.parse(recordRaw) as InboxRecord;
+    } catch {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    if (typeof record.agentUid !== 'string' || !record.agentUid) {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    const rest = await resolveRestDeps(env, deps);
+    if (!rest) {
+      return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
+    }
+    // Kill-switch: receive is gated on webhooksEnabled (same rule as
+    // webhook creation).
+    if (!(await isChatApiFlagEnabled(rest, 'webhooksEnabled'))) {
+      return {
+        status: 503,
+        payload: { ok: false, error: 'الويبهوكات غير مفعّلة حالياً.' },
+      };
+    }
+    if (new TextEncoder().encode(rawBody).length > INBOX_MAX_BODY_BYTES) {
+      return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
+    }
+    let payload: any;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
+    }
+    if (!isValidPayload(payload)) {
+      return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
+    }
+    const signature = (signatureHeader ?? '').trim();
+    if (!signature) {
+      return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
+    }
+    if ((eventHeader ?? '').trim() !== 'message.created') {
+      return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
+    }
+    if (!(await verifyAgainstAgentSecrets(rest, record.agentUid, rawBody, signature))) {
+      return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
+    }
+    const messageId = payload.message.id as string;
+    const eventKey = inboxEventKey(inboxId, messageId);
+    // Second layer of dedupe (notify already dedupes per
+    // (messageId, webhookId) in KV): a retry after a successful store
+    // answers stored:false instead of writing twice.
+    if (await kv.get(eventKey)) {
+      return {
+        status: 200,
+        payload: { ok: true, stored: false, duplicate: true },
+      };
+    }
+    const receivedAt = new Date(deps.nowMs ?? Date.now());
+    const stored = { ...payload, receivedAt: receivedAt.toISOString() };
+    await kv.put(eventKey, JSON.stringify(stored), {
+      expirationTtl: INBOX_EVENT_TTL_SECONDS,
+    });
+    return { status: 200, payload: { ok: true, stored: true } };
+  } catch (e) {
+    // A failed Firestore read is a 500, never a silent success.
+    // Only the backend failure is caught; anything else propagates
+    // to the route's defensive catch-all (also 500).
+    if (e instanceof FirestoreRestError) {
+      return { status: 500, payload: { ok: false, error: 'تعذر استقبال الرسالة حالياً.' } };
+    }
+    throw e;
+  }
+}
+
+export async function handleInboxRead(
+  env: any,
+  inboxId: string,
+  readKeyHeader: string | null | undefined,
+  deps: InboxDeps
+): Promise<InboxResult> {
+  void env;
+  if (!INBOX_ID_PATTERN.test(inboxId)) {
+    return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+  }
+  const kv = deps.kv;
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return { status: 500, payload: { ok: false, error: 'تعذر قراءة الصندوق حالياً.' } };
+  }
+  try {
+    const recordRaw = await kv.get(inboxRecordKey(inboxId));
+    if (!recordRaw) {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    let record: InboxRecord;
+    try {
+      record = JSON.parse(recordRaw) as InboxRecord;
+    } catch {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    if (typeof record.readKeyHash !== 'string' || !record.readKeyHash) {
+      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
+    }
+    // Header key only. A ?key= query param is never read here — the
+    // route does not forward query params at all (§2.5).
+    const readKey = (readKeyHeader ?? '').trim();
+    if (!readKey) {
+      return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
+    }
+    const hash = await sha256Hex(readKey);
+    if (!constantTimeEqual(hash, record.readKeyHash)) {
+      return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
+    }
+    // Read is deliberately NOT gated on the webhooksEnabled
+    // kill-switch: an agent must drain its inbox even while
+    // webhooks are paused (same principle as webhook DELETE).
+    // Zero Firestore calls on this path — KV only.
+    const cursor = (await kv.get(inboxCursorKey(inboxId))) ?? '';
+    const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
+    const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
+    const pending: Array<{ sortKey: string; value: Record<string, unknown> }> = [];
+    for (const name of names) {
+      const raw = await kv.get(name);
+      if (!raw) continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const ts =
+        typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
+      if (Number.isNaN(ts)) continue;
+      const messageId = parsed?.message?.id;
+      if (typeof messageId !== 'string' || !messageId) continue;
+      const sortKey = eventSortKey(ts, messageId);
+      if (sortKey <= cursor) continue;
+      pending.push({ sortKey, value: parsed });
+    }
+    pending.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
+    const page = pending.slice(0, INBOX_MAX_EVENTS_PER_READ);
+    const hasMore = pending.length > INBOX_MAX_EVENTS_PER_READ;
+    if (page.length > 0) {
+      // One KV put per read that returns events, zero KV writes on
+      // an empty read (§2.5).
+      await kv.put(inboxCursorKey(inboxId), page[page.length - 1].sortKey);
+    }
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        events: page.map((e) => e.value),
+        hasMore,
+        count: page.length,
+      },
+    };
+  } catch {
+    // KV backend failure — never a silent success or a partial list.
+    return { status: 500, payload: { ok: false, error: 'تعذر قراءة الصندوق حالياً.' } };
+  }
+}
