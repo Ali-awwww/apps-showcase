@@ -8,7 +8,6 @@ import {
   firestoreRestGetDoc,
   firestoreRestPatch,
   firestoreRestRunQuery,
-  type FirestoreRestDeps,
 } from './firestore-rest.ts';
 import {
   checkCoarseRateLimit,
@@ -18,6 +17,7 @@ import {
   verifyCaller,
   type GuardDeps,
 } from './notify-guard.ts';
+import { isApprovedMemberOrCreator } from './membership.ts';
 
 export interface RoomMessagesPageParams {
   roomId: string;
@@ -65,25 +65,6 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
         }
       : {}),
   };
-}
-
-async function isApprovedMember(
-  rest: FirestoreRestDeps,
-  roomId: string,
-  uid: string
-): Promise<boolean> {
-  const docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
-    from: [{ collectionId: 'members' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'userId' },
-        op: 'EQUAL',
-        value: { stringValue: uid },
-      },
-    },
-    limit: 5,
-  });
-  return docs.some((doc) => doc.data.status === 'approved');
 }
 
 export async function fetchRoomMessagesPage(
@@ -156,7 +137,9 @@ export async function fetchRoomMessagesPage(
       payload: { ok: false, error: 'هذه الغرفة خارج نطاق الرمز.' },
     };
   }
-  if (!(await isApprovedMember(rest, roomId, caller.uid))) {
+  // SPEC-FIX2: the room doc is already fetched above — pass it in so
+  // the creator check needs no second read.
+  if (!(await isApprovedMemberOrCreator(rest, roomId, caller.uid, room))) {
     return {
       status: 403,
       payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' },

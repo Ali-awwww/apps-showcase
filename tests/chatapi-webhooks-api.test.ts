@@ -13,6 +13,9 @@ import {
 } from './helpers/chatapi-fake';
 
 function seed(db: ReturnType<typeof newFakeDb>) {
+  // SPEC-FIX2: the membership helper fetches the room doc first (room
+  // missing -> not a member), so the seed needs the room itself.
+  db.docs.set('rooms/room1', { creatorUid: 'uid1', code: 'CODE1', name: 'غرفة الاختبار' });
   db.docs.set('rooms/room1/members/mem1', { userId: 'uid1', status: 'approved' });
   db.docs.set('platformConfig/chatapi', { webhooksEnabled: true });
 }

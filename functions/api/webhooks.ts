@@ -16,8 +16,8 @@ import {
   firestoreRestCreate,
   firestoreRestDelete,
   firestoreRestGetDoc,
-  firestoreRestRunQuery,
 } from './_lib/firestore-rest.ts';
+import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
   isChatApiFlagEnabled,
   resolveRestDeps,
@@ -127,20 +127,10 @@ export async function handleCreateWebhook(
       ? body.name.trim().slice(0, 60)
       : 'ويبهوك';
   // Membership of every listed room (the webhook may only watch rooms
-  // the caller belongs to — Q9 scope).
+  // the caller belongs to — Q9 scope). SPEC-FIX2: the room creator
+  // counts as an approved member (creatorUid on the room doc).
   for (const roomId of rooms) {
-    const members = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
-      from: [{ collectionId: 'members' }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: 'userId' },
-          op: 'EQUAL',
-          value: { stringValue: uid },
-        },
-      },
-      limit: 5,
-    });
-    if (!members.some((m) => m.data.status === 'approved')) {
+    if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
       return {
         status: 403,
         payload: { ok: false, error: `لست عضواً معتمداً في الغرفة ${roomId}.` },

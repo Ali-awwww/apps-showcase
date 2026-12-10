@@ -8,9 +8,8 @@ import {
   firestoreRestGetDoc,
   firestoreRestList,
   firestoreRestPatch,
-  firestoreRestRunQuery,
-  type FirestoreRestDeps,
 } from './_lib/firestore-rest.ts';
+import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
   isChatApiFlagEnabled,
   resolveRestDeps,
@@ -43,25 +42,6 @@ export function generateBotTokenText(): string {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-
-async function isApprovedMember(
-  rest: FirestoreRestDeps,
-  roomId: string,
-  uid: string
-): Promise<boolean> {
-  const docs = await firestoreRestRunQuery(rest, `rooms/${roomId}`, {
-    from: [{ collectionId: 'members' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'userId' },
-        op: 'EQUAL',
-        value: { stringValue: uid },
-      },
-    },
-    limit: 5,
-  });
-  return docs.some((doc) => doc.data.status === 'approved');
-}
 
 export interface BotTokenResult {
   status: number;
@@ -107,10 +87,11 @@ export async function createBotToken(
   if (rooms.length > 100 || rooms.some((r) => !ID_PATTERN.test(r))) {
     return { status: 400, payload: { ok: false, error: 'قائمة الغرف غير صالحة.' } };
   }
-  // Scope may only cover rooms the caller is an approved member of.
+  // Scope may only cover rooms the caller is an approved member of
+  // (SPEC-FIX2: the room creator counts — the helper checks creatorUid
+  // on the room doc before falling back to the member-doc query).
   for (const roomId of rooms) {
-    const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
-    if (!room || !(await isApprovedMember(rest, roomId, uid))) {
+    if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
       return {
         status: 400,
         payload: { ok: false, error: 'إحدى الغرف غير موجودة أو لست عضواً فيها.' },
