@@ -1,4 +1,4 @@
-// SPEC-FIX5-DIAG §5 H3 — replace runQuery with firestoreRestList +
+// Fix-5 H3 — replace runQuery with firestoreRestList +
 // in-memory sort for the messages read (and the membership leg-3
 // fallback). Live diagnosis proven 2026-12-10 ~18:18 +03: BOTH runQueries
 // (messages + members) return 0 rows while getDoc/list work and the docs
@@ -9,7 +9,10 @@
 // and these tests FAIL; the list-based read returns the docs and they
 // PASS. Fake Firestore REST + fake KV; no network, no real credentials.
 import { sha256Hex } from '../functions/api/_lib/notify-guard';
-import type { FirestoreRestDeps } from '../functions/api/_lib/firestore-rest';
+import {
+  firestoreRestRunQuery,
+  type FirestoreRestDeps,
+} from '../functions/api/_lib/firestore-rest';
 import { fetchRoomMessagesPage } from '../functions/api/_lib/room-messages';
 import {
   TEST_ENV as ENV,
@@ -95,11 +98,6 @@ async function buildDb() {
     lastUsedAt: new Date(NOW - 2 * 60 * 60 * 1000),
   });
   return { db, token, hash };
-}
-
-function captureLog() {
-  const lines: string[] = [];
-  return { lines, log: (line: string) => lines.push(line) };
 }
 
 // The live H3 shape: EVERY runQuery returns [] although docs exist.
@@ -322,56 +320,6 @@ describe('FIX5 H3 — list-based read returns docs when runQuery returns []', ()
     expect((res.payload as any).ok).toBe(false);
   });
 
-  test('probe logs the list shape and candidate rowCount when runQuery is empty', async () => {
-    const { db } = await buildDb();
-    forceRunQueryEmpty(db);
-    const { lines, log } = captureLog();
-    const res = await fetchRoomMessagesPage(
-      ENV,
-      { roomId: 'room1', limit: 50 },
-      'Bearer id-uid1',
-      { ...depsFor(db, makeKv().kv), log }
-    );
-    expect(res.status).toBe(200);
-    expect(
-      lines.some(
-        (l) =>
-          l === '[ChatAPI-Probe room-messages] list roomId=room1 collectionId=messages pageSize=100'
-      )
-    ).toBe(true);
-    expect(
-      lines.some(
-        (l) =>
-          l ===
-          '[ChatAPI-Probe room-messages] messages roomId=room1 rowCount=3 limit=50 after=absent hasMore=false'
-      )
-    ).toBe(true);
-  });
-
-  test('NEGATIVE: no probe line ever contains message contents, a token, or a uid', async () => {
-    const { db, token, hash } = await buildDb();
-    forceRunQueryEmpty(db);
-    const { lines, log } = captureLog();
-    const res = await fetchRoomMessagesPage(
-      ENV,
-      { roomId: 'room1' },
-      `Bearer ${token}`,
-      { ...depsFor(db, makeKv().kv), log }
-    );
-    expect(res.status).toBe(200);
-    expect(lines.length).toBeGreaterThanOrEqual(3);
-    expect(lines.every((l) => l.startsWith('[ChatAPI-Probe room-messages]'))).toBe(true);
-    for (const line of lines) {
-      expect(line).not.toContain(SECRET_TEXT);
-      expect(line).not.toContain(SECRET_SENDER);
-      expect(line).not.toContain(token);
-      expect(line).not.toContain(hash);
-      expect(line).not.toContain('uid1');
-      expect(line).not.toContain('uid2');
-      expect(line).not.toContain('أهلاً');
-      expect(line).not.toContain('صورة');
-    }
-  });
 });
 
 describe('FIX5 H3 — membership leg 3 via list', () => {
@@ -380,19 +328,15 @@ describe('FIX5 H3 — membership leg 3 via list', () => {
     forceRunQueryEmpty(db);
     // uid2 is a plain member via mem2 (userId) with NO users/uid2/rooms
     // pointer entry, so legs 1-2 do not short-circuit and leg 3 runs.
-    const { lines, log } = captureLog();
+    // (BUILD-FIX5-CLEANUP: the probe-line assertion is gone with the
+    // probe; the behaviour — 200 + all three messages — is the pin.)
     const res = await fetchRoomMessagesPage(
       ENV,
       { roomId: 'room1', limit: 50 },
       'Bearer id-uid2',
-      { ...depsFor(db, makeKv().kv), log }
+      depsFor(db, makeKv().kv)
     );
     expect(res.status).toBe(200);
-    expect(
-      lines.some(
-        (l) => l === '[ChatAPI-Probe room-messages] membership roomId=room1 leg=user-query'
-      )
-    ).toBe(true);
     expect(((res.payload as any).messages as any[]).map((m: any) => m.id)).toEqual([
       'm1',
       'm2',
@@ -470,5 +414,57 @@ describe('FIX5 H3 — firestoreRestListAll follows nextPageToken', () => {
     );
     const docs = await firestoreRestListAll(deps, 'rooms/room1/messages');
     expect(docs).toEqual([]);
+  });
+});
+
+// FIX5 fake — orderBy-faithful runQuery. MOVED here verbatim from the
+// deleted tests/chatapi-fix5-probe.test.ts in the fix-5 cleanup
+// (BUILD-FIX5-CLEANUP): the orderBy-faithful fake is permanent, so
+// these two pins stay. They run against this file's own buildDb, whose
+// fixture (m1/m2/m3 with ts) matches the probe file's exactly.
+describe('FIX5 fake — orderBy-faithful runQuery', () => {
+  test('ts-less message docs are excluded (real Firestore behaviour)', async () => {
+    const { db } = await buildDb();
+    // A ts-less doc: under the old sort-as-0 fake it sorted FIRST and
+    // was returned; real Firestore excludes it from an orderBy-ts query.
+    db.docs.set('rooms/room1/messages/m0', {
+      senderName: 'علي',
+      memberId: 'mem1',
+      senderUid: 'uid1',
+      text: 'بلا طابع زمني',
+      roomCode: 'CODE1',
+    });
+    db.docs.set('rooms/room1/messages/m9', {
+      senderName: 'خالد',
+      memberId: 'mem2',
+      senderUid: 'uid2',
+      text: 'بلا طابع زمني أيضاً',
+      roomCode: 'CODE1',
+    });
+    const res = await fetchRoomMessagesPage(
+      ENV,
+      { roomId: 'room1', limit: 50 },
+      'Bearer id-uid1',
+      depsFor(db, makeKv().kv)
+    );
+    expect(res.status).toBe(200);
+    const p = res.payload as any;
+    expect(p.messages.map((m: any) => m.id)).toEqual(['m1', 'm2', 'm3']);
+    // The old sort-as-0 behaviour is gone: no ts-less doc ever appears,
+    // even the one that would have sorted first.
+    expect(p.messages[0].id).toBe('m1');
+  });
+
+  test('exclusion applies to every collection, not just messages', async () => {
+    const { db } = await buildDb();
+    db.docs.set('rooms/room1/members/memA', { status: 'approved', score: 2 });
+    db.docs.set('rooms/room1/members/memB', { status: 'approved' });
+    db.docs.set('rooms/room1/members/memC', { status: 'approved', score: 1 });
+    const docs = await firestoreRestRunQuery(depsFor(db, makeKv().kv) as any, 'rooms/room1', {
+      from: [{ collectionId: 'members' }],
+      orderBy: [{ field: { fieldPath: 'score' }, direction: 'ASCENDING' }],
+    });
+    expect(docs.map((d) => d.id).sort()).toEqual(['memA', 'memC']);
+    expect(docs.some((d) => d.id === 'memB')).toBe(false);
   });
 });

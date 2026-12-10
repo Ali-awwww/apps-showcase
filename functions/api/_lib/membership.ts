@@ -68,8 +68,9 @@ export interface MembershipCheck {
 
 // SPEC-FIX5 §6 Outcome B — same check as
 // isApprovedMemberOrCreator, but also reports WHICH leg accepted the
-// caller (or 'none'), so the temporary room-messages probe can log
-// the membership outcome without touching auth semantics.
+// caller (or 'none'). Kept after the probe/diag removal (BUILD-FIX5-
+// CLEANUP §2): a clean, tested seam with no logging in it, and the
+// membership leg still matters for diagnosis and tests.
 export async function checkMembershipWithLeg(
   rest: FirestoreRestDeps,
   roomId: string,
