@@ -17,6 +17,7 @@ import {
   isChatApiFlagEnabled,
   resolveRestDeps,
   sha256Hex,
+  verifyCaller,
   type GuardDeps,
 } from './notify-guard.ts';
 import { verifyWebhookSignature } from './webhook-deliver.ts';
@@ -60,6 +61,13 @@ export function inboxEventKey(inboxId: string, messageId: string): string {
 
 export function inboxCursorKey(inboxId: string): string {
   return `inbox:${inboxId}:cursor`;
+}
+
+// SCOPE ADDITION (2026-12-10) — owner index, written at provisioning:
+// inbox-by-owner:<uid> -> <inboxId>. The token-read path resolves the
+// caller's inbox through it; the readKey path never touches it.
+export function inboxOwnerIndexKey(uid: string): string {
+  return `inbox-by-owner:${uid}`;
 }
 
 // receivedAt is ms since epoch, zero-padded to 15 digits, so
@@ -227,9 +235,9 @@ export async function handleInboxRead(
   env: any,
   inboxId: string,
   readKeyHeader: string | null | undefined,
-  deps: InboxDeps
+  deps: InboxDeps,
+  authHeader?: string | null | undefined
 ): Promise<InboxResult> {
-  void env;
   if (!INBOX_ID_PATTERN.test(inboxId)) {
     return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
   }
@@ -251,20 +259,41 @@ export async function handleInboxRead(
     if (typeof record.readKeyHash !== 'string' || !record.readKeyHash) {
       return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
     }
-    // Header key only. A ?key= query param is never read here — the
-    // route does not forward query params at all (§2.5).
+    // SCOPE ADDITION (2026-12-10) — two auth paths, one shared read
+    // body. Precedence: a present (non-empty) X-Inbox-Key wins and the
+    // readKey path runs exactly as before, even if an Authorization
+    // header is also present. Otherwise a present Authorization header
+    // takes the token path. Neither -> the readKey 401, unchanged.
+    // Query params are never read (the route forwards no query params).
     const readKey = (readKeyHeader ?? '').trim();
-    if (!readKey) {
-      return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
-    }
-    const hash = await sha256Hex(readKey);
-    if (!constantTimeEqual(hash, record.readKeyHash)) {
+    if (readKey) {
+      const hash = await sha256Hex(readKey);
+      if (!constantTimeEqual(hash, record.readKeyHash)) {
+        return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
+      }
+    } else if ((authHeader ?? '').trim()) {
+      // Token path: ONLY a bot token (chat_). A valid Firebase ID token
+      // or any other Bearer value -> 401. verifyCaller resolves the
+      // token to its owner via the existing botTokens/{sha256} lookup;
+      // the owner's inbox is resolved via the KV owner index. The index
+      // is authoritative: missing, or pointing at another inbox -> 403.
+      // Unlike the readKey path (KV only), this path costs 1 Firestore
+      // getDoc per read (the token lookup).
+      const caller = await verifyCaller(authHeader, env, deps);
+      if (!caller || caller.kind !== 'bot-token') {
+        return { status: 401, payload: { ok: false, error: 'يلزم رمز صالح للقراءة.' } };
+      }
+      const ownerInboxId = await kv.get(inboxOwnerIndexKey(caller.uid));
+      if (!ownerInboxId || ownerInboxId !== inboxId) {
+        return { status: 403, payload: { ok: false, error: 'هذا الصندوق ليس لك.' } };
+      }
+    } else {
       return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
     }
     // Read is deliberately NOT gated on the webhooksEnabled
     // kill-switch: an agent must drain its inbox even while
     // webhooks are paused (same principle as webhook DELETE).
-    // Zero Firestore calls on this path — KV only.
+    // Zero Firestore calls on the readKey path — KV only.
     const cursor = (await kv.get(inboxCursorKey(inboxId))) ?? '';
     const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
     const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);

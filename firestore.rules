@@ -227,7 +227,7 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['senderName', 'memberId', 'ts', 'roomCode'])
-        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'replyToMessageId', 'edited', 'mentions', 'ts', 'roomCode'])
+        && data.keys().hasOnly(['senderName', 'senderRank', 'memberId', 'senderUid', 'senderAvatarType', 'senderAvatarIcon', 'senderAvatarUrl', 'text', 'mediaType', 'mediaUrl', 'mediaThumbUrl', 'replyToMessageId', 'edited', 'mentions', 'viaApi', 'ts', 'roomCode'])
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && (!('senderRank' in data) || (data.senderRank is string && data.senderRank.size() >= 1 && data.senderRank.size() <= 40))
         && isValidId(data.memberId)
@@ -247,6 +247,10 @@ service cloud.firestore {
         && (!('replyToMessageId' in data) || isValidId(data.replyToMessageId))
         // SPEC-CHATAPI-1.0.0 §9 F3: optional mentions list (max 10 valid ids).
         && (!('mentions' in data) || isValidMentions(data.mentions))
+        // SPEC-WRITEAPI-1.0.0 B1(a): API-sent provenance marker — optional
+        // bool only; without it a client SDK edit of an API-sent message
+        // fails hasOnly on the merged doc (edit button locked).
+        && (!('viaApi' in data) || data.viaApi is bool)
         && data.ts is timestamp;
     }
 

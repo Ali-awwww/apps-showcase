@@ -136,8 +136,11 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     // isValidRanksList, the pre-allowed discovery/self-claim branches, all
     // rank-in-ranks checks and rank equality guards, plus the userId-link
     // tightening comments on message/presence create+update.
+    // WRITEAPI B1(a) (parent decision 2026-12-10): +4 lines — 'viaApi' in
+    // isValidMessage hasOnly + the bool guard (so a client SDK edit of an
+    // API-sent message passes hasOnly on the merged doc).
     // Update only with a SPEC change.
-    expect(lines).toBe(1001);
+    expect(lines).toBe(1005);
   });
 
   test('owner edit allow; non-owner edit deny', () => {
@@ -149,6 +152,33 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     expect(
       evaluator.canUpdate(db, `rooms/${ROOM_ID}/messages/msg_1`, edited, { uid: OTHER_UID }, [], NOW)
     ).toBe(false);
+  });
+
+  // SPEC-WRITEAPI-1.0.0 B1(a): an API-sent message (viaApi: true on the
+  // stored doc) must still be editable by its owner through the app —
+  // before the fix, isValidMessage's hasOnly rejected the merged doc and
+  // the app's edit button was locked on every API-sent message.
+  test('owner edit of an API-sent message (viaApi: true) allows; non-bool viaApi denies', () => {
+    const db = buildSeedDatabase();
+    db.set(
+      `rooms/${ROOM_ID}/messages/msg_1`,
+      baseMessage({ viaApi: true })
+    );
+    const edited = baseMessage({ text: 'نص معدل', edited: true, viaApi: true });
+    expect(
+      evaluator.canUpdate(db, `rooms/${ROOM_ID}/messages/msg_1`, edited, { uid: MEMBER_UID }, [], NOW)
+    ).toBe(true);
+    // The guard is a bool check: a forged non-bool viaApi is rejected.
+    const forged = baseMessage({ viaApi: 'yes', ts: TS_NOW });
+    expect(
+      evaluator.canCreate(db, `rooms/${ROOM_ID}/messages/msg_new`, forged, { uid: MEMBER_UID }, [], NOW)
+    ).toBe(false);
+    // And a bool viaApi on create is accepted (server writes bypass rules
+    // live, but the shape itself must be rule-valid for client parity).
+    const apiCreated = baseMessage({ viaApi: true, ts: TS_NOW });
+    expect(
+      evaluator.canCreate(db, `rooms/${ROOM_ID}/messages/msg_new`, apiCreated, { uid: MEMBER_UID }, [], NOW)
+    ).toBe(true);
   });
 
   test('owner edit changing senderUid denies (forged senderUid)', () => {

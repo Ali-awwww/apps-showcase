@@ -127,6 +127,9 @@ export async function fanOutMessageWebhooks(
     text?: string;
     ts?: Date | null;
     mentions?: string[];
+    // SPEC-WRITEAPI §8.4 — passed into the payload (top-level viaApi),
+    // only when true. No change to target collection or dedupe.
+    viaApi?: boolean;
   },
   deps: FanOutDeps = {}
 ): Promise<FanOutResult> {

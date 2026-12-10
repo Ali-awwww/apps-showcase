@@ -270,11 +270,11 @@ export async function checkCoarseRateLimit(
 }
 
 // Kill-switches live in platformConfig/chatapi (SPEC §8). Missing doc or
-// missing flag = OFF (fail closed). `flag` is 'readApiEnabled' or
-// 'webhooksEnabled'.
+// missing flag = OFF (fail closed). `flag` is 'readApiEnabled',
+// 'webhooksEnabled' or 'writeApiEnabled' (SPEC-WRITEAPI §10).
 export async function isChatApiFlagEnabled(
   rest: FirestoreRestDeps,
-  flag: 'readApiEnabled' | 'webhooksEnabled'
+  flag: 'readApiEnabled' | 'webhooksEnabled' | 'writeApiEnabled'
 ): Promise<boolean> {
   const doc = await firestoreRestGetDoc(rest, 'platformConfig/chatapi');
   if (!doc) return false;

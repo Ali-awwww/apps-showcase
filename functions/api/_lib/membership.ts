@@ -14,10 +14,18 @@
 // now deleted — see SPEC-RANKS-REMOVAL-1.0.0) may carry NO userId
 // field — only the join/claim flows set it. The rules themselves
 // resolve membership through a
-// rooms/{roomId}/members/{memberId} (firestore.rules ~616-632), and the
-// message-write rules explicitly TOLERATE a member doc with no userId
-// (~866-869). The server must not be stricter than the rules for the
-// same action, so the pointer leg below mirrors the rules.
+// rooms/{roomId}/members/{memberId} (firestore.rules ~616-632).
+//
+// NOTE (FIX1, 2026-12-10): the message-write tolerance this comment
+// used to cite (~866-869) is STALE — the current rules' create
+// invariant (firestore.rules:813-815, RANKS-REMOVAL comment at
+// 809-812) REQUIRES the member doc to carry 'userId' ==
+// request.auth.uid, so a userId-less doc can no longer post. The
+// pointer leg below keeps the tolerance ONLY for READ-path membership
+// (this helper's job); the WRITE path enforces the invariant in
+// resolveSenderMember (room-messages.ts, FIX1 B2), which rejects
+// userId-less and other-uid docs on the pointer leg. Behaviour of
+// this helper is UNCHANGED.
 //
 // Leg order (accept iff ANY leg holds):
 //   1. Creator: room doc missing -> false; creatorUid == uid -> true.
@@ -39,19 +47,18 @@
 // granting membership is the member doc itself: a doc whose userId is
 // another uid is rejected by leg 2, and leg 3 only matches the
 // caller's own uid. The residual window is an UNCLAIMED legacy doc
-// (no userId): pointing at it passes leg 2. That window pre-exists in
-// the rules themselves — the message-write rules (866-869) accept the
-// same pointer + userId-less doc for posting, and the approval-time
-// reclaim in approveJoinRequest binds userId onto the doc when the
-// creator approves that person's join request. Member doc ids are
+// (no userId): pointing at it passes leg 2 for MEMBERSHIP (read path)
+// only. It does NOT grant a send: the write path (resolveSenderMember,
+// FIX1 B2) rejects userId-less docs, per the rules' create invariant
+// (firestore.rules:813-815). The approval-time reclaim in
+// approveJoinRequest binds userId onto the doc when the creator
+// approves that person's join request. Member doc ids are
 // Firestore auto-IDs (20 random chars, never sequential), so the
 // pointer cannot be guessed; it must be learned, and learning it
 // already requires listing the room's legacy unclaimed docs. This
-// predicate is therefore exactly as strong as
-// the rules' own message-write leg — no weaker, no stronger. Hardening
-// the rules (e.g. requiring the pointer leg to also match userId once
-// claim coverage is complete) is a separate rules follow-up, NOT part
-// of this fix: no firestore.rules changes here.
+// predicate is therefore exactly as strong as the rules' READ-path
+// membership — the write path is deliberately stricter. No
+// firestore.rules changes here.
 import {
   firestoreRestGetDoc,
   firestoreRestListAll,
@@ -89,10 +96,12 @@ export async function checkMembershipWithLeg(
     const member = await firestoreRestGetDoc(rest, `rooms/${roomId}/members/${memberId}`);
     if (member && member.data.status === 'approved') {
       const owner = member.data.userId;
-      // userId absent -> unclaimed pre-allowed doc: accept (mirrors
-      // the rules' message-write tolerance). userId present but
-      // someone else's -> never accept through this leg; fall through
-      // to the query leg (which can only match the caller's own uid).
+      // userId absent -> unclaimed pre-allowed doc: accept for
+      // READ-path membership only (the write path enforces the
+      // rules' create invariant separately — FIX1 B2). userId present
+      // but someone else's -> never accept through this leg; fall
+      // through to the query leg (which can only match the caller's
+      // own uid).
       if (owner === undefined || owner === uid) return { ok: true, leg: 'member-pointer' };
     }
   }

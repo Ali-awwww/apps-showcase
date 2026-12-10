@@ -49,12 +49,15 @@ export async function onRequestGet(context: any): Promise<Response> {
   let result;
   try {
     // Deliberately no url.searchParams read here: a ?key= query param
-    // must never authenticate (§2.5). Only the X-Inbox-Key header.
+    // must never authenticate (§2.5). Only the X-Inbox-Key header —
+    // or, since the 2026-12-10 scope addition, Authorization: Bearer
+    // <chat_ token> (the handler decides precedence).
     result = await handleInboxRead(
       context?.env,
       inboxId,
       context?.request?.headers?.get('x-inbox-key'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: context?.env?.VISITS_KV },
+      context?.request?.headers?.get('authorization')
     );
   } catch {
     // Defensive catch-all (see room-messages.ts): 500, never an

@@ -3,18 +3,33 @@
 // (Q8: members only — a room code alone never grants API reads), serve
 // the KV fast path (room-latest:{roomId}) when nothing is new, and fall
 // back to a direct Firestore read when the pointer is absent (§9 F2).
+// SPEC-WRITEAPI-1.0.0 — POST/PATCH/DELETE on the same route: send, edit
+// and delete messages as the token owner, with the server enforcing
+// the firestore.rules invariants in code (service-account REST writes
+// bypass the rules, so a missing invariant is a bug, not a shortcut).
 import {
   FirestoreRestError,
+  firestoreRestCreate,
+  firestoreRestDelete,
   firestoreRestGetDoc,
   firestoreRestListAll,
   firestoreRestPatch,
+  type FirestoreDoc,
+  type FirestoreRestDeps,
 } from './firestore-rest.ts';
+import {
+  afterMessageWritten,
+} from './after-message-written.ts';
+import {
+  type FanOutResult,
+} from './webhook-fanout.ts';
 import {
   checkCoarseRateLimit,
   isChatApiFlagEnabled,
   resolveRestDeps,
   sha256Hex,
   verifyCaller,
+  type CallerIdentity,
   type GuardDeps,
 } from './notify-guard.ts';
 import { checkMembershipWithLeg } from './membership.ts';
@@ -33,6 +48,10 @@ export interface RoomMessagesPageResult {
 
 export interface RoomMessagesDeps extends GuardDeps {
   kv?: any;
+  // Webhook delivery (fan-out after a send). Separate from the
+  // Firestore REST fetch, same split as webhook-fanout.ts.
+  deliverFetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -63,6 +82,9 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
           },
         }
       : {}),
+    // SPEC-WRITEAPI §5.4 — provenance, only when the stored doc
+    // carries it. Existing consumers ignore the field.
+    ...(d.viaApi === true ? { viaApi: true as const } : {}),
   };
 }
 
@@ -255,6 +277,864 @@ export async function fetchRoomMessagesPage(
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر قراءة الرسائل حالياً.' },
+      };
+    }
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SPEC-WRITEAPI-1.0.0 — POST / PATCH / DELETE /api/room-messages.
+// ---------------------------------------------------------------------------
+
+export interface WriteMessageBody {
+  roomId?: unknown;
+  messageId?: unknown;
+  text?: unknown;
+  mentions?: unknown;
+  replyToMessageId?: unknown;
+  mediaType?: unknown;
+  mediaUrl?: unknown;
+  mediaThumbUrl?: unknown;
+}
+
+const WRITE_API_401 = 'يلزم رمز صالح للكتابة.';
+const WRITE_API_503_FLAG = 'واجهة الكتابة متوقفة حالياً.';
+
+// Server-generated 20-character id from the Firestore auto-ID alphabet
+// (A-Za-z0-9), crypto.getRandomValues — the same shape the client SDK
+// produces. Uniqueness is by construction; a collision (create
+// returning non-200) is answered 503 and the caller retries (§6.4).
+const AUTO_ID_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+export function generateMessageId(): string {
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  let id = '';
+  for (const b of bytes) id += AUTO_ID_ALPHABET[b % AUTO_ID_ALPHABET.length];
+  return id;
+}
+
+// --- Mentions (server-side mirror of src/services/mentions.ts) -----------
+
+// The client's token rule, copied verbatim (MENTION_TOKEN_PATTERN):
+// a @-token is 2–32 letters/marks/numbers/underscore/dot/dash,
+// preceded by start-of-text or a separator.
+const MENTION_TOKEN_PATTERN =
+  /(?:^|[\s.,;:!?()\[\]«»"'“”‘’،؛؟])@([\p{L}\p{M}\p{N}_.\-]{2,32})/gu;
+
+export function extractMentionTokens(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of text.matchAll(MENTION_TOKEN_PATTERN)) {
+    const token = match[1] ?? '';
+    const key = token.toLowerCase();
+    if (token && !seen.has(key)) {
+      seen.add(key);
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+export interface MentionMember {
+  userId?: string;
+  name: string;
+  status: string;
+}
+
+function mentionMembersOf(
+  docs: FirestoreDoc[]
+): MentionMember[] {
+  return docs.map((d) => ({
+    userId: typeof d.data.userId === 'string' ? d.data.userId : undefined,
+    name: typeof d.data.name === 'string' ? d.data.name : '',
+    status: typeof d.data.status === 'string' ? d.data.status : '',
+  }));
+}
+
+// Full room resolution (async), mirroring resolveRoomMentions exactly:
+// @username via the public claim doc usernames/{sha256Hex(lowercased)}
+// — only when that uid is an approved member of THIS room — else
+// display-name / first-word fallback from the member list. Approved
+// members only, never the sender, max 10, order preserved, unknown
+// tokens stay plain text. A claim lookup that fails falls back to the
+// display-name branch, exactly like the client's readUsernameUid catch.
+export async function resolveRoomMentionsServer(
+  rest: FirestoreRestDeps,
+  text: string,
+  selfUid: string,
+  members: MentionMember[]
+): Promise<string[]> {
+  const tokens = extractMentionTokens(text);
+  const approved = members.filter((m) => m.status === 'approved');
+  const out: string[] = [];
+  for (const token of tokens) {
+    const key = token.toLowerCase();
+    let uid: string | null = null;
+    try {
+      const claim = await firestoreRestGetDoc(
+        rest,
+        `usernames/${await sha256Hex(key)}`
+      );
+      const claimed =
+        claim && typeof claim.data.uid === 'string' ? claim.data.uid : null;
+      if (
+        claimed &&
+        claimed !== selfUid &&
+        approved.some((m) => m.userId === claimed)
+      ) {
+        uid = claimed;
+      }
+    } catch {
+      uid = null;
+    }
+    if (!uid) {
+      const byName =
+        approved.find(
+          (m) =>
+            m.userId &&
+            m.userId !== selfUid &&
+            m.name.trim().toLowerCase() === key
+        ) ??
+        approved.find(
+          (m) =>
+            m.userId &&
+            m.userId !== selfUid &&
+            (m.name.trim().toLowerCase().split(/\s+/)[0] ?? '') === key &&
+            m.name.trim().toLowerCase() !== key
+        );
+      if (byName?.userId) uid = byName.userId;
+    }
+    if (uid && !out.includes(uid)) {
+      out.push(uid);
+      if (out.length >= 10) break;
+    }
+  }
+  return out;
+}
+
+// Explicit mentions: the array wins over @-resolution (client parity).
+// Each entry must be a valid id, an approved member of THIS room, and
+// never the sender — otherwise null (the caller answers 400).
+// Deduplicated, max 10 (checked on the raw array, like the client).
+async function validateExplicitMentions(
+  rest: FirestoreRestDeps,
+  roomId: string,
+  raw: unknown,
+  selfUid: string
+): Promise<string[] | null> {
+  if (!Array.isArray(raw)) return null;
+  if (raw.length > 10) return null;
+  for (const m of raw) {
+    if (typeof m !== 'string' || !ID_PATTERN.test(m) || m === selfUid) {
+      return null;
+    }
+  }
+  const deduped = [...new Set(raw as string[])];
+  const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+  const approved = new Set(
+    mentionMembersOf(members)
+      .filter((m) => m.status === 'approved' && m.userId)
+      .map((m) => m.userId as string)
+  );
+  if (deduped.some((uid) => !approved.has(uid))) return null;
+  return deduped;
+}
+
+// --- Sender member resolution (§6.1) --------------------------------------
+
+export interface SenderMember {
+  memberId: string;
+  memberName: string;
+  // Avatar fields copied verbatim from the member doc when present
+  // (the server never accepts avatar fields from the request body).
+  avatar?: {
+    senderAvatarType?: string;
+    senderAvatarIcon?: string;
+    senderAvatarUrl?: string;
+  };
+}
+
+// Walk the same three legs as checkMembershipWithLeg (pointer →
+// creator/userId list) and return the member doc's id + name, or null
+// when the caller has no member doc at all (the defect-3 shape: a
+// creator with NO member doc cannot have a server-written message that
+// satisfies the rules' shape — the endpoint answers 403, it never
+// fabricates a member doc or a dangling memberId). The user profile is
+// reused where the caller already has it.
+//
+// FIX1 B2: the pointer leg is STRICTER than checkMembershipWithLeg's
+// read-path tolerance — it accepts the doc ONLY when
+// member.data.userId === uid. The rules' create invariant
+// (firestore.rules:813-815, verified against the live rules) requires
+// the member doc to carry 'userId' AND userId == request.auth.uid AND
+// name == incoming().senderName; a userId-less (unclaimed legacy) doc
+// or a doc owned by another uid falls through to the list leg, which
+// can only match the caller's own uid. The READ path's tolerance in
+// checkMembershipWithLeg is untouched (out of scope for this cycle).
+export async function resolveSenderMember(
+  rest: FirestoreRestDeps,
+  roomId: string,
+  uid: string,
+  profileDoc?: FirestoreDoc | null
+): Promise<SenderMember | null> {
+  const entry = await firestoreRestGetDoc(rest, `users/${uid}/rooms/${roomId}`);
+  const memberId =
+    entry && typeof entry.data.memberId === 'string' ? entry.data.memberId : null;
+  let member: FirestoreDoc | null = null;
+  if (memberId) {
+    const doc = await firestoreRestGetDoc(rest, `rooms/${roomId}/members/${memberId}`);
+    if (doc && doc.data.status === 'approved') {
+      // FIX1 B2: userId-less docs and other-uid docs are rejected here
+      // (the pointer is owner-writable, so it proves nothing by
+      // itself); the list leg below can only match the caller's own uid.
+      if (doc.data.userId === uid) member = doc;
+    }
+  }
+  if (!member) {
+    const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+    member =
+      members.find((d) => d.data.userId === uid && d.data.status === 'approved') ??
+      null;
+  }
+  if (!member) return null;
+  let name =
+    typeof member.data.name === 'string' && member.data.name.trim()
+      ? (member.data.name as string)
+      : '';
+  if (!name) {
+    // Fallback to the owner's profile name; a body senderName is never
+    // used. The profile is fetched only when the member doc has no
+    // usable name (it is normally already fetched by the caller).
+    const profile =
+      profileDoc ?? (await firestoreRestGetDoc(rest, `users/${uid}`));
+    const username =
+      profile && typeof profile.data.username === 'string'
+        ? (profile.data.username as string)
+        : '';
+    const display =
+      profile && typeof profile.data.displayName === 'string'
+        ? (profile.data.displayName as string)
+        : '';
+    name = (username || display).trim();
+  }
+  if (!name) return null;
+  // FIX1 B3: member docs carry avatarType / avatarIcon / avatarUrl
+  // (RoomMemberRecord, src/services/rooms.ts:145-147; the rules'
+  // member hasOnly list, firestore.rules:172 — no senderAvatar*
+  // fields). senderAvatarType / senderAvatarIcon / senderAvatarUrl
+  // exist only on MESSAGE docs. The copy below reads the real
+  // member-doc fields and writes the senderAvatar* fields on the
+  // message doc — the same mapping the client does in
+  // sendRoomMessage (rooms.ts:3295-3303, via normalizeAvatarIdentity;
+  // RoomPage.tsx:1648-1652 feeds it the member's identity). Member
+  // docs are written normalized by the join flow (rooms.ts:638-652:
+  // avatarType 'icon'|'image', valid preset icon id, https avatarUrl),
+  // so the verbatim copy equals the client's normalized values.
+  const avatar: SenderMember['avatar'] = {};
+  if (typeof member.data.avatarType === 'string') {
+    avatar.senderAvatarType = member.data.avatarType;
+  }
+  if (typeof member.data.avatarIcon === 'string') {
+    avatar.senderAvatarIcon = member.data.avatarIcon;
+  }
+  if (typeof member.data.avatarUrl === 'string') {
+    avatar.senderAvatarUrl = member.data.avatarUrl;
+  }
+  return {
+    memberId: member.id,
+    memberName: name,
+    ...(Object.keys(avatar).length > 0 ? { avatar } : {}),
+  };
+}
+
+// --- Rate limits (§9) -------------------------------------------------------
+
+// The team's day, not UTC (Asia/Damascus).
+function damascusParts(nowMs: number) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Damascus',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(nowMs));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: Number(get('hour')),
+    minute: Number(get('minute')),
+    second: Number(get('second')),
+  };
+}
+
+function damascusDayString(nowMs: number): string {
+  const p = damascusParts(nowMs);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+function secondsUntilDamascusMidnight(nowMs: number): number {
+  const p = damascusParts(nowMs);
+  return 24 * 3600 - (p.hour * 3600 + p.minute * 60 + p.second);
+}
+
+// SPEC §9 F1 — lastUsedAt is touched at most once an hour (bot-token
+// callers only), and never fails the operation.
+async function touchLastUsedAt(
+  rest: FirestoreRestDeps,
+  caller: CallerIdentity,
+  nowMs: number
+): Promise<void> {
+  if (
+    caller.kind !== 'bot-token' ||
+    !caller.tokenHash ||
+    (caller.tokenLastUsedAt !== null &&
+      caller.tokenLastUsedAt !== undefined &&
+      nowMs - caller.tokenLastUsedAt.getTime() < 60 * 60 * 1000)
+  ) {
+    return;
+  }
+  try {
+    await firestoreRestPatch(rest, `botTokens/${caller.tokenHash}`, {
+      lastUsedAt: new Date(nowMs),
+    });
+  } catch {
+    // Never fail a write over a bookkeeping write.
+  }
+}
+
+// --- Shared write preamble (order mirrors the read path) --------------------
+
+interface WriteOpContext {
+  rest: FirestoreRestDeps;
+  kv: any;
+  caller: CallerIdentity;
+  roomId: string;
+  room: FirestoreDoc;
+  roomName: string;
+  profile: FirestoreDoc | null;
+  nowMs: number;
+  // Daily-cap bookkeeping (send only, kv present): the key and the
+  // count read before the create, so the increment lands after a
+  // successful create only.
+  dailyCapKey?: string;
+  dailyCount?: number;
+}
+
+type BeginWriteResult =
+  | { ok: true; ctx: WriteOpContext }
+  | { ok: false; result: RoomMessagesPageResult };
+
+function writeError(
+  status: number,
+  error: string,
+  retryAfterSeconds?: number
+): RoomMessagesPageResult {
+  return { status, payload: { ok: false, error }, retryAfterSeconds };
+}
+
+// Precedence (§5.5 + task order): resolveRestDeps (503) →
+// writeApiEnabled flag (503) → id formats (400) → verifyCaller (401) →
+// coarse interval rate limit (429) → room getDoc (404) → daily cap
+// (429) → token scope (403) → membership (403) → suspension (403).
+// FIX1 M2: the daily cap moved after the room getDoc — a capped token
+// asking for a nonexistent room gets 404, not 429. The 2 s interval
+// check stays where it is (it mirrors the read path).
+// A KV failure inside the rate-limit step answers 429 with
+// Retry-After: 5 (§9.2) — never 0, never 503.
+async function beginWriteOp(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomMessagesDeps,
+  opts: { dailyCap: boolean; messageIdRaw?: string }
+): Promise<BeginWriteResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  const rest = await resolveRestDeps(env, deps);
+  if (!rest) {
+    return {
+      ok: false,
+      result: writeError(503, 'الخدمة غير مهيأة حالياً.'),
+    };
+  }
+  if (!(await isChatApiFlagEnabled(rest, 'writeApiEnabled'))) {
+    return { ok: false, result: writeError(503, WRITE_API_503_FLAG) };
+  }
+  const roomId = (roomIdRaw ?? '').trim();
+  if (!ID_PATTERN.test(roomId)) {
+    return {
+      ok: false,
+      result: writeError(400, 'معرّف الغرفة أو الرسالة غير صالح.'),
+    };
+  }
+  const messageId =
+    opts.messageIdRaw !== undefined ? (opts.messageIdRaw ?? '').trim() : undefined;
+  if (messageId !== undefined && !ID_PATTERN.test(messageId)) {
+    return {
+      ok: false,
+      result: writeError(400, 'معرّف الغرفة أو الرسالة غير صالح.'),
+    };
+  }
+  const caller = await verifyCaller(authHeader, env, deps);
+  if (!caller) {
+    return { ok: false, result: writeError(401, WRITE_API_401) };
+  }
+  const kv = deps.kv ?? env?.VISITS_KV;
+  // No KV bound: the rate limits cannot run — same rule as the read
+  // path, which skips its coarse limit when kv is absent. In
+  // production VISITS_KV is always bound.
+  // FIX1 M2: only the 2 s interval check runs here (it mirrors the
+  // read path). The daily-cap check runs AFTER the room getDoc below,
+  // so a capped token asking for a nonexistent room gets 404, not 429.
+  let dailyCapKey: string | undefined;
+  let dailyCount: number | undefined;
+  if (kv) {
+    const intervalKey = `lastsend:${await sha256Hex(
+      caller.kind === 'bot-token'
+        ? `bot:${caller.tokenId ?? caller.uid}:${roomId}`
+        : `uid:${caller.uid}:${roomId}`
+    )}`;
+    const rate = await checkCoarseRateLimit(kv, intervalKey, nowMs);
+    if (!rate.allowed) {
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
+          rate.retryAfterSeconds === 0 ? 5 : rate.retryAfterSeconds
+        ),
+      };
+    }
+  }
+  const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+  if (!room) {
+    return { ok: false, result: writeError(404, 'الغرفة غير موجودة.') };
+  }
+  const roomName = typeof room.data.name === 'string' ? room.data.name : roomId;
+  if (kv && opts.dailyCap) {
+    const capKey =
+      caller.kind === 'bot-token'
+        ? caller.tokenHash ?? (await sha256Hex(`bot:${caller.tokenId ?? caller.uid}`))
+        : await sha256Hex(`uid:${caller.uid}`);
+    dailyCapKey = `writes:${capKey}:${damascusDayString(nowMs)}`;
+    try {
+      const raw = await kv.get(dailyCapKey);
+      dailyCount = raw ? Number(raw) || 0 : 0;
+    } catch {
+      // KV failure in the rate-limit step -> 429, Retry-After: 5.
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
+          5
+        ),
+      };
+    }
+    if (dailyCount >= 100) {
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'وصلت إلى الحد اليومي للإرسال (100 رسالة). حاول غداً.',
+          secondsUntilDamascusMidnight(nowMs)
+        ),
+      };
+    }
+  }
+  if (caller.kind === 'bot-token' && !(caller.tokenRooms ?? []).includes(roomId)) {
+    return {
+      ok: false,
+      result: writeError(403, 'هذه الغرفة خارج نطاق الرمز.'),
+    };
+  }
+  const membership = await checkMembershipWithLeg(rest, roomId, caller.uid, room);
+  if (!membership.ok) {
+    return {
+      ok: false,
+      result: writeError(403, 'لست عضواً معتمداً في هذه الغرفة.'),
+    };
+  }
+  const profile = await firestoreRestGetDoc(rest, `users/${caller.uid}`);
+  if (profile && profile.data.status === 'suspended') {
+    return { ok: false, result: writeError(403, 'الحساب موقوف حالياً.') };
+  }
+  return {
+    ok: true,
+    ctx: { rest, kv, caller, roomId, room, roomName, profile, nowMs, dailyCapKey, dailyCount },
+  };
+}
+
+// --- POST: send a message (§5.1) --------------------------------------------
+
+export async function handleSendMessage(
+  env: any,
+  body: WriteMessageBody | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomMessagesDeps = {}
+): Promise<RoomMessagesPageResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const begun = await beginWriteOp(
+      env,
+      typeof body?.roomId === 'string' ? body.roomId : '',
+      authHeader,
+      deps,
+      { dailyCap: true }
+    );
+    if (!begun.ok) return begun.result;
+    const { rest, kv, caller, roomId, room, roomName, profile } = begun.ctx;
+    const sender = await resolveSenderMember(rest, roomId, caller.uid, profile);
+    if (!sender) {
+      return {
+        status: 403,
+        payload: { ok: false, error: 'أكمل عضويتك في التطبيق أولاً.' },
+      };
+    }
+    // Body validation (§6.2). Identity fields in the body are ignored
+    // outright — the server is the authority (§6.3).
+    if (
+      body?.mediaType !== undefined ||
+      body?.mediaUrl !== undefined ||
+      body?.mediaThumbUrl !== undefined
+    ) {
+      return {
+        status: 400,
+        payload: { ok: false, error: 'الوسائط غير مدعومة في هذه النسخة.' },
+      };
+    }
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
+    }
+    if (text.length > 2000) {
+      return {
+        status: 400,
+        payload: { ok: false, error: 'الرسالة يجب ألا تتجاوز 2000 حرفاً.' },
+      };
+    }
+    let replyToMessageId: string | undefined;
+    if (body?.replyToMessageId !== undefined) {
+      const targetId =
+        typeof body.replyToMessageId === 'string' ? body.replyToMessageId.trim() : '';
+      if (!ID_PATTERN.test(targetId)) {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'الرسالة المقتبسة غير موجودة.' },
+        };
+      }
+      const target = await firestoreRestGetDoc(
+        rest,
+        `rooms/${roomId}/messages/${targetId}`
+      );
+      if (!target) {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'الرسالة المقتبسة غير موجودة.' },
+        };
+      }
+      replyToMessageId = targetId;
+    }
+    let mentions: string[] = [];
+    if (body?.mentions !== undefined) {
+      const validated = await validateExplicitMentions(
+        rest,
+        roomId,
+        body.mentions,
+        caller.uid
+      );
+      if (validated === null) {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'قائمة الذكر غير صالحة.' },
+        };
+      }
+      mentions = validated;
+    } else if (extractMentionTokens(text).length > 0) {
+      const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+      mentions = await resolveRoomMentionsServer(
+        rest,
+        text,
+        caller.uid,
+        mentionMembersOf(members)
+      );
+    }
+    // The doc mirrors the client-written shape field-for-field
+    // (sendRoomMessage), plus viaApi: true. No senderRank, no edited.
+    const messageId = generateMessageId();
+    const doc: Record<string, unknown> = {
+      senderName: sender.memberName,
+      memberId: sender.memberId,
+      senderUid: caller.uid,
+      ...(sender.avatar ? { ...sender.avatar } : {}),
+      text,
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      ...(mentions.length > 0 ? { mentions } : {}),
+      roomCode: typeof room.data.code === 'string' ? room.data.code : '',
+      ts: new Date(nowMs),
+      viaApi: true,
+    };
+    const created = await firestoreRestCreate(
+      rest,
+      `rooms/${roomId}/messages`,
+      messageId,
+      doc
+    );
+    if (!created) {
+      // e.g. an id collision — the caller retries with a fresh id (§6.4).
+      return {
+        status: 503,
+        payload: { ok: false, error: 'تعذر إرسال الرسالة حالياً.' },
+      };
+    }
+    // Daily counter: incremented only after a successful create, so a
+    // failed send never consumes the cap. Concurrent sends may
+    // under-count by one (read-modify-write race, accepted §9.1).
+    if (kv && begun.ctx.dailyCapKey !== undefined) {
+      try {
+        await kv.put(
+          begun.ctx.dailyCapKey,
+          String((begun.ctx.dailyCount ?? 0) + 1)
+        );
+      } catch {
+        // Best effort — the message is stored; the cap is advisory.
+      }
+    }
+    await touchLastUsedAt(rest, caller, nowMs);
+    // Fan-out failure never fails a stored send (§8.2): the status
+    // stays 201 and the outcome is reported, never retried into a
+    // duplicate.
+    let webhooks: FanOutResult | { skipped: true } | { status: 'error' } = {
+      skipped: true,
+    };
+    try {
+      const after = await afterMessageWritten(
+        rest,
+        kv,
+        roomId,
+        roomName,
+        {
+          id: messageId,
+          senderName: sender.memberName,
+          senderUid: caller.uid,
+          text,
+          ts: new Date(nowMs),
+          mentions,
+          viaApi: true,
+        },
+        { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
+      );
+      webhooks = after.webhooks;
+    } catch {
+      webhooks = { status: 'error' };
+    }
+    return {
+      status: 201,
+      payload: {
+        ok: true,
+        roomId,
+        roomName,
+        message: publicMessage({ id: messageId, data: doc }),
+        webhooks,
+      },
+    };
+  } catch (e) {
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر إرسال الرسالة حالياً.' },
+      };
+    }
+    throw e;
+  }
+}
+
+// --- PATCH: edit my own message (§5.2) --------------------------------------
+
+export async function handleEditMessage(
+  env: any,
+  body: WriteMessageBody | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomMessagesDeps = {}
+): Promise<RoomMessagesPageResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const begun = await beginWriteOp(
+      env,
+      typeof body?.roomId === 'string' ? body.roomId : '',
+      authHeader,
+      deps,
+      {
+        dailyCap: false,
+        messageIdRaw: typeof body?.messageId === 'string' ? body.messageId : '',
+      }
+    );
+    if (!begun.ok) return begun.result;
+    const { rest, caller, roomId, roomName } = begun.ctx;
+    const messageId = (typeof body?.messageId === 'string' ? body.messageId : '').trim();
+    const existing = await firestoreRestGetDoc(
+      rest,
+      `rooms/${roomId}/messages/${messageId}`
+    );
+    if (!existing) {
+      return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
+    }
+    if (existing.data.senderUid !== caller.uid) {
+      return {
+        status: 403,
+        payload: { ok: false, error: 'لا يمكنك تعديل رسالة غيرك.' },
+      };
+    }
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
+    }
+    if (text.length > 2000) {
+      return {
+        status: 400,
+        payload: { ok: false, error: 'الرسالة يجب ألا تتجاوز 2000 حرفاً.' },
+      };
+    }
+    // FIX1 M1: the patch is { text, edited: true } plus `mentions`
+    // ONLY when the resolved list is non-empty OR the stored doc
+    // already had a `mentions` field — otherwise an edit would add a
+    // `mentions: []` key to a doc that never had one. An explicit
+    // `mentions: []` in the body still clears (patch `mentions: []`).
+    // Otherwise re-resolve-from-text stays the default when `mentions`
+    // is omitted (an edit that removes the @ clears the mention).
+    let mentions: string[];
+    if (body?.mentions !== undefined) {
+      const validated = await validateExplicitMentions(
+        rest,
+        roomId,
+        body.mentions,
+        caller.uid
+      );
+      if (validated === null) {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'قائمة الذكر غير صالحة.' },
+        };
+      }
+      mentions = validated;
+    } else if (extractMentionTokens(text).length > 0) {
+      const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+      mentions = await resolveRoomMentionsServer(
+        rest,
+        text,
+        caller.uid,
+        mentionMembersOf(members)
+      );
+    } else {
+      mentions = [];
+    }
+    const patch: Record<string, unknown> = { text, edited: true };
+    if (
+      body?.mentions !== undefined ||
+      mentions.length > 0 ||
+      'mentions' in existing.data
+    ) {
+      patch.mentions = mentions;
+    }
+    const ok = await firestoreRestPatch(
+      rest,
+      `rooms/${roomId}/messages/${messageId}`,
+      patch
+    );
+    if (!ok) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر تعديل الرسالة حالياً.' },
+      };
+    }
+    await touchLastUsedAt(rest, caller, nowMs);
+    // No fan-out on edit (§8.3). viaApi is preserved untouched — the
+    // merged doc carries whatever the original stored.
+    const merged = { ...existing.data, ...patch };
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        roomId,
+        roomName,
+        message: publicMessage({ id: messageId, data: merged }),
+      },
+    };
+  } catch (e) {
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر تعديل الرسالة حالياً.' },
+      };
+    }
+    throw e;
+  }
+}
+
+// --- DELETE: delete my own message, or any message as room creator (§5.3) ---
+
+export async function handleDeleteMessage(
+  env: any,
+  body: WriteMessageBody | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomMessagesDeps = {}
+): Promise<RoomMessagesPageResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const begun = await beginWriteOp(
+      env,
+      typeof body?.roomId === 'string' ? body.roomId : '',
+      authHeader,
+      deps,
+      {
+        dailyCap: false,
+        messageIdRaw: typeof body?.messageId === 'string' ? body.messageId : '',
+      }
+    );
+    if (!begun.ok) return begun.result;
+    const { rest, caller, roomId, room } = begun.ctx;
+    const messageId = (typeof body?.messageId === 'string' ? body.messageId : '').trim();
+    const existing = await firestoreRestGetDoc(
+      rest,
+      `rooms/${roomId}/messages/${messageId}`
+    );
+    if (!existing) {
+      return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
+    }
+    const isOwner = existing.data.senderUid === caller.uid;
+    const isCreator = room.data.creatorUid === caller.uid;
+    if (!isOwner && !isCreator) {
+      return {
+        status: 403,
+        payload: { ok: false, error: 'لا يمكنك حذف هذه الرسالة.' },
+      };
+    }
+    const ok = await firestoreRestDelete(rest, `rooms/${roomId}/messages/${messageId}`);
+    if (!ok) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر حذف الرسالة حالياً.' },
+      };
+    }
+    await touchLastUsedAt(rest, caller, nowMs);
+    // No fan-out on delete (§8.3). Known gap: inboxes keep the stale
+    // message.created copy; a delete event is v2 (§16).
+    return {
+      status: 200,
+      payload: { ok: true, roomId, messageId, deleted: true },
+    };
+  } catch (e) {
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر حذف الرسالة حالياً.' },
       };
     }
     throw e;

@@ -16,12 +16,11 @@ import {
 } from './_lib/firestore-rest.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
-  isChatApiFlagEnabled,
   resolveRestDeps,
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './_lib/notify-guard.ts';
-import { fanOutMessageWebhooks, type FanOutResult } from './_lib/webhook-fanout.ts';
+import { afterMessageWritten } from './_lib/after-message-written.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -98,54 +97,35 @@ export async function handleNotify(
     }
 
     const kv = deps.kv ?? env?.VISITS_KV;
-    const dedupeKey = `notify:${messageId}`;
-    if (kv && typeof kv.get === 'function') {
-      try {
-        if (await kv.get(dedupeKey)) {
-          return {
-            status: 200,
-            payload: { ok: true, deduped: true, fcm: { status: 'not-built', sent: 0 } },
-          };
-        }
-      } catch {
-        // A broken KV read never blocks the notify.
-      }
-    }
-
-    // The read-API fast-path pointer (SPEC-CHATAPI §9 F2) — updated on
-    // every first notify for a message, whether or not webhooks run.
-    if (kv && typeof kv.put === 'function') {
-      try {
-        await kv.put(
-          `room-latest:${roomId}`,
-          JSON.stringify({ messageId, ts: nowMs })
-        );
-        await kv.put(dedupeKey, '1', { expirationTtl: 24 * 60 * 60 });
-      } catch {
-        // Best effort.
-      }
-    }
-
-    let webhooks: FanOutResult | { skipped: true } = { skipped: true };
-    if (await isChatApiFlagEnabled(rest, 'webhooksEnabled')) {
-      const mentions = Array.isArray(message.data.mentions)
-        ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
-        : [];
-      webhooks = await fanOutMessageWebhooks(
-        rest,
-        kv,
-        roomId,
-        typeof room.data.name === 'string' ? room.data.name : roomId,
-        {
-          id: messageId,
-          senderName: typeof message.data.senderName === 'string' ? message.data.senderName : '',
-          senderUid,
-          text: typeof message.data.text === 'string' ? message.data.text : '',
-          ts: message.data.ts instanceof Date ? message.data.ts : null,
-          mentions,
-        },
-        { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
-      );
+    // SPEC-WRITEAPI §8.1 — the post-write block now lives in the shared
+    // helper (same dedupe key, same pointer, same fan-out). Observable
+    // behaviour is unchanged: a fan-out backend failure still answers
+    // 500 via the FirestoreRestError catch below (the §8.2 asymmetry —
+    // only the write handler downgrades it to webhooks: {status:'error'}).
+    const mentions = Array.isArray(message.data.mentions)
+      ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
+      : [];
+    const after = await afterMessageWritten(
+      rest,
+      kv,
+      roomId,
+      typeof room.data.name === 'string' ? room.data.name : roomId,
+      {
+        id: messageId,
+        senderName: typeof message.data.senderName === 'string' ? message.data.senderName : '',
+        senderUid,
+        text: typeof message.data.text === 'string' ? message.data.text : '',
+        ts: message.data.ts instanceof Date ? message.data.ts : null,
+        mentions,
+        ...(message.data.viaApi === true ? { viaApi: true as const } : {}),
+      },
+      { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
+    );
+    if (after.deduped) {
+      return {
+        status: 200,
+        payload: { ok: true, deduped: true, fcm: { status: 'not-built', sent: 0 } },
+      };
     }
 
     return {
@@ -153,7 +133,7 @@ export async function handleNotify(
       payload: {
         ok: true,
         deduped: false,
-        webhooks,
+        webhooks: after.webhooks,
         // BOUNDARY: FCM comes with the SPEC-NOTIF build; this function
         // deliberately sends no push notification yet.
         fcm: { status: 'not-built', sent: 0 },

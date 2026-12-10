@@ -15,6 +15,9 @@ export interface WebhookEventPayload {
     mentions: string[];
   };
   sentAt: string;
+  // SPEC-WRITEAPI §8.4 — provenance, top-level, only when true: a bot
+  // message carries viaApi so receivers can skip auto-replying to it.
+  viaApi?: true;
 }
 
 export function buildWebhookPayload(
@@ -26,6 +29,7 @@ export function buildWebhookPayload(
     text?: string;
     ts?: Date | null;
     mentions?: string[];
+    viaApi?: boolean;
   },
   nowMs: number
 ): WebhookEventPayload {
@@ -41,6 +45,7 @@ export function buildWebhookPayload(
       mentions: Array.isArray(message.mentions) ? message.mentions : [],
     },
     sentAt: new Date(nowMs).toISOString(),
+    ...(message.viaApi === true ? { viaApi: true as const } : {}),
   };
 }
 
