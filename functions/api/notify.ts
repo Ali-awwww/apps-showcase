@@ -11,6 +11,7 @@
 // blocks the message itself (the client retries silently in the
 // background; the next poll reads the message from Firestore anyway).
 import {
+  FirestoreRestError,
   firestoreRestGetDoc,
 } from './_lib/firestore-rest.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
@@ -75,89 +76,102 @@ export async function handleNotify(
   if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(messageId)) {
     return { status: 400, payload: { ok: false, error: 'معرّف الغرفة أو الرسالة غير صالح.' } };
   }
-  const message = await firestoreRestGetDoc(rest, `rooms/${roomId}/messages/${messageId}`);
-  if (!message) {
-    return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
-  }
-  const senderUid = typeof message.data.senderUid === 'string' ? message.data.senderUid : '';
-  if (senderUid !== uid) {
-    return { status: 403, payload: { ok: false, error: 'المنادي ليس كاتب الرسالة.' } };
-  }
-  const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
-  if (!room) {
-    return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
-  }
-  // SPEC-FIX3 defect 4/5 break A: the old inline userId runQuery here
-  // rejected plain members whose doc carries no userId (and creators
-  // with no member doc at all). Use the shared helper — the room doc
-  // is already fetched above, so this adds no extra read.
-  if (!(await isApprovedMemberOrCreator(rest, roomId, uid, room))) {
-    return { status: 403, payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' } };
-  }
+  try {
+    const message = await firestoreRestGetDoc(rest, `rooms/${roomId}/messages/${messageId}`);
+    if (!message) {
+      return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
+    }
+    const senderUid = typeof message.data.senderUid === 'string' ? message.data.senderUid : '';
+    if (senderUid !== uid) {
+      return { status: 403, payload: { ok: false, error: 'المنادي ليس كاتب الرسالة.' } };
+    }
+    const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+    if (!room) {
+      return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
+    }
+    // SPEC-FIX3 defect 4/5 break A: the old inline userId runQuery here
+    // rejected plain members whose doc carries no userId (and creators
+    // with no member doc at all). Use the shared helper — the room doc
+    // is already fetched above, so this adds no extra read.
+    if (!(await isApprovedMemberOrCreator(rest, roomId, uid, room))) {
+      return { status: 403, payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' } };
+    }
 
-  const kv = deps.kv ?? env?.VISITS_KV;
-  const dedupeKey = `notify:${messageId}`;
-  if (kv && typeof kv.get === 'function') {
-    try {
-      if (await kv.get(dedupeKey)) {
-        return {
-          status: 200,
-          payload: { ok: true, deduped: true, fcm: { status: 'not-built', sent: 0 } },
-        };
+    const kv = deps.kv ?? env?.VISITS_KV;
+    const dedupeKey = `notify:${messageId}`;
+    if (kv && typeof kv.get === 'function') {
+      try {
+        if (await kv.get(dedupeKey)) {
+          return {
+            status: 200,
+            payload: { ok: true, deduped: true, fcm: { status: 'not-built', sent: 0 } },
+          };
+        }
+      } catch {
+        // A broken KV read never blocks the notify.
       }
-    } catch {
-      // A broken KV read never blocks the notify.
     }
-  }
 
-  // The read-API fast-path pointer (SPEC-CHATAPI §9 F2) — updated on
-  // every first notify for a message, whether or not webhooks run.
-  if (kv && typeof kv.put === 'function') {
-    try {
-      await kv.put(
-        `room-latest:${roomId}`,
-        JSON.stringify({ messageId, ts: nowMs })
+    // The read-API fast-path pointer (SPEC-CHATAPI §9 F2) — updated on
+    // every first notify for a message, whether or not webhooks run.
+    if (kv && typeof kv.put === 'function') {
+      try {
+        await kv.put(
+          `room-latest:${roomId}`,
+          JSON.stringify({ messageId, ts: nowMs })
+        );
+        await kv.put(dedupeKey, '1', { expirationTtl: 24 * 60 * 60 });
+      } catch {
+        // Best effort.
+      }
+    }
+
+    let webhooks: FanOutResult | { skipped: true } = { skipped: true };
+    if (await isChatApiFlagEnabled(rest, 'webhooksEnabled')) {
+      const mentions = Array.isArray(message.data.mentions)
+        ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
+        : [];
+      webhooks = await fanOutMessageWebhooks(
+        rest,
+        kv,
+        roomId,
+        typeof room.data.name === 'string' ? room.data.name : roomId,
+        {
+          id: messageId,
+          senderName: typeof message.data.senderName === 'string' ? message.data.senderName : '',
+          senderUid,
+          senderRank: typeof message.data.senderRank === 'string' ? message.data.senderRank : null,
+          text: typeof message.data.text === 'string' ? message.data.text : '',
+          ts: message.data.ts instanceof Date ? message.data.ts : null,
+          mentions,
+        },
+        { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
       );
-      await kv.put(dedupeKey, '1', { expirationTtl: 24 * 60 * 60 });
-    } catch {
-      // Best effort.
     }
-  }
 
-  let webhooks: FanOutResult | { skipped: true } = { skipped: true };
-  if (await isChatApiFlagEnabled(rest, 'webhooksEnabled')) {
-    const mentions = Array.isArray(message.data.mentions)
-      ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
-      : [];
-    webhooks = await fanOutMessageWebhooks(
-      rest,
-      kv,
-      roomId,
-      typeof room.data.name === 'string' ? room.data.name : roomId,
-      {
-        id: messageId,
-        senderName: typeof message.data.senderName === 'string' ? message.data.senderName : '',
-        senderUid,
-        senderRank: typeof message.data.senderRank === 'string' ? message.data.senderRank : null,
-        text: typeof message.data.text === 'string' ? message.data.text : '',
-        ts: message.data.ts instanceof Date ? message.data.ts : null,
-        mentions,
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        deduped: false,
+        webhooks,
+        // BOUNDARY: FCM comes with the SPEC-NOTIF build; this function
+        // deliberately sends no push notification yet.
+        fcm: { status: 'not-built', sent: 0 },
       },
-      { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
-    );
+    };
+  } catch (e) {
+    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // never a wrong 404/403 or a silently skipped step. Only
+    // the backend failure is caught; anything else propagates.
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر إرسال الإشعار حالياً.' },
+      };
+    }
+    throw e;
   }
-
-  return {
-    status: 200,
-    payload: {
-      ok: true,
-      deduped: false,
-      webhooks,
-      // BOUNDARY: FCM comes with the SPEC-NOTIF build; this function
-      // deliberately sends no push notification yet.
-      fcm: { status: 'not-built', sent: 0 },
-    },
-  };
 }
 
 export async function onRequestPost(context: any): Promise<Response> {
@@ -167,11 +181,19 @@ export async function onRequestPost(context: any): Promise<Response> {
   } catch {
     return jsonResponse({ ok: false, error: 'يرجى إرسال معرّف الغرفة والرسالة بشكل صحيح.' }, 400);
   }
-  const result = await handleNotify(
-    context?.env,
-    body,
-    context?.request?.headers?.get('authorization'),
-    { kv: context?.env?.VISITS_KV }
-  );
+  let result;
+  try {
+    result = await handleNotify(
+      context?.env,
+      body,
+      context?.request?.headers?.get('authorization'),
+      { kv: context?.env?.VISITS_KV }
+    );
+  } catch {
+    // REVIEW-FIX4 N1 — same defensive catch-all as the room-messages
+    // thin route: a non-FirestoreRestError escape (e.g. a transport
+    // failure) answers JSON 500, never an uncaught exception.
+    return jsonResponse({ ok: false, error: 'تعذر إرسال الإشعار حالياً.' }, 500);
+  }
   return jsonResponse(result.payload, result.status);
 }

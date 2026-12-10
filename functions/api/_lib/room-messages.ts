@@ -5,6 +5,7 @@
 // back to a direct Firestore read when the pointer is absent (§9 F2).
 import {
   databaseIdOf,
+  FirestoreRestError,
   firestoreRestGetDoc,
   firestoreRestPatch,
   firestoreRestRunQuery,
@@ -81,176 +82,188 @@ export async function fetchRoomMessagesPage(
       payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' },
     };
   }
-  if (!(await isChatApiFlagEnabled(rest, 'readApiEnabled'))) {
-    return {
-      status: 503,
-      payload: { ok: false, error: 'واجهة القراءة متوقفة حالياً.' },
-    };
-  }
-
-  const roomId = (params.roomId ?? '').trim();
-  if (!ID_PATTERN.test(roomId)) {
-    return { status: 400, payload: { ok: false, error: 'معرّف الغرفة غير صالح.' } };
-  }
-  const after = params.after ? params.after.trim() : undefined;
-  if (after !== undefined && !ID_PATTERN.test(after)) {
-    return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير صالح.' } };
-  }
-  const limitRaw = params.limit ?? 50;
-  const limit = Number.isFinite(limitRaw)
-    ? Math.min(100, Math.max(1, Math.floor(limitRaw)))
-    : 50;
-
-  const caller = await verifyCaller(authHeader, env, deps);
-  if (!caller) {
-    return { status: 401, payload: { ok: false, error: 'يلزم رمز صالح للقراءة.' } };
-  }
-
-  // SPEC §3.3 — coarse rate limit (no per-request KV write counter).
-  const kv = deps.kv ?? env?.VISITS_KV;
-  if (kv) {
-    const rateKey = `lastpoll:${await sha256Hex(
-      caller.kind === 'bot-token'
-        ? `bot:${caller.tokenId ?? caller.uid}`
-        : `uid:${caller.uid}`
-    )}`;
-    const rate = await checkCoarseRateLimit(kv, rateKey, nowMs);
-    if (!rate.allowed) {
+  try {
+    if (!(await isChatApiFlagEnabled(rest, 'readApiEnabled'))) {
       return {
-        status: 429,
-        payload: { ok: false, error: 'فحص سريع جداً — انتظر قليلاً ثم أعد المحاولة.' },
-        retryAfterSeconds: rate.retryAfterSeconds,
+        status: 503,
+        payload: { ok: false, error: 'واجهة القراءة متوقفة حالياً.' },
       };
     }
-  }
 
-  const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
-  if (!room) {
-    return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
-  }
-  const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
-  const roomName = typeof room.data.name === 'string' ? room.data.name : roomId;
+    const roomId = (params.roomId ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) {
+      return { status: 400, payload: { ok: false, error: 'معرّف الغرفة غير صالح.' } };
+    }
+    const after = params.after ? params.after.trim() : undefined;
+    if (after !== undefined && !ID_PATTERN.test(after)) {
+      return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير صالح.' } };
+    }
+    const limitRaw = params.limit ?? 50;
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(100, Math.max(1, Math.floor(limitRaw)))
+      : 50;
 
-  if (caller.kind === 'bot-token' && !(caller.tokenRooms ?? []).includes(roomId)) {
-    return {
-      status: 403,
-      payload: { ok: false, error: 'هذه الغرفة خارج نطاق الرمز.' },
-    };
-  }
-  // SPEC-FIX2: the room doc is already fetched above — pass it in so
-  // the creator check needs no second read.
-  if (!(await isApprovedMemberOrCreator(rest, roomId, caller.uid, room))) {
-    return {
-      status: 403,
-      payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' },
-    };
-  }
+    const caller = await verifyCaller(authHeader, env, deps);
+    if (!caller) {
+      return { status: 401, payload: { ok: false, error: 'يلزم رمز صالح للقراءة.' } };
+    }
 
-  // Fast path (SPEC §9 F2): the KV pointer says the newest message is
-  // exactly the one the caller already has — answer empty with no
-  // Firestore read at all.
-  if (after && kv && typeof kv.get === 'function') {
-    try {
-      const raw = await kv.get(`room-latest:${roomId}`);
-      if (raw) {
-        const pointer = JSON.parse(raw) as { messageId?: unknown };
-        if (pointer.messageId === after) {
-          return {
-            status: 200,
-            payload: {
-              ok: true,
-              roomId,
-              roomName,
-              messages: [],
-              hasMore: false,
-              nextCursor: after,
-            },
-          };
-        }
+    // SPEC §3.3 — coarse rate limit (no per-request KV write counter).
+    const kv = deps.kv ?? env?.VISITS_KV;
+    if (kv) {
+      const rateKey = `lastpoll:${await sha256Hex(
+        caller.kind === 'bot-token'
+          ? `bot:${caller.tokenId ?? caller.uid}`
+          : `uid:${caller.uid}`
+      )}`;
+      const rate = await checkCoarseRateLimit(kv, rateKey, nowMs);
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          payload: { ok: false, error: 'فحص سريع جداً — انتظر قليلاً ثم أعد المحاولة.' },
+          retryAfterSeconds: rate.retryAfterSeconds,
+        };
       }
-    } catch {
-      // A broken pointer never blocks the read — fall through to Firestore.
     }
-  }
 
-  let afterTs: Date | null = null;
-  let afterName: string | null = null;
-  if (after) {
-    const afterDoc = await firestoreRestGetDoc(
-      rest,
-      `rooms/${roomId}/messages/${after}`
-    );
-    if (!afterDoc) {
-      return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير موجود.' } };
+    const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+    if (!room) {
+      return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
     }
-    afterTs = afterDoc.data.ts instanceof Date ? afterDoc.data.ts : null;
-    afterName = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}/messages/${after}`;
-  }
+    const roomName = typeof room.data.name === 'string' ? room.data.name : roomId;
 
-  const structuredQuery: Record<string, unknown> = {
-    from: [{ collectionId: 'messages' }],
-    where: {
-      fieldFilter: {
-        field: { fieldPath: 'roomCode' },
-        op: 'EQUAL',
-        value: { stringValue: roomCode },
-      },
-    },
-    orderBy: [
-      { field: { fieldPath: 'ts' }, direction: 'ASCENDING' },
-      { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
-    ],
-    // QA-B1: startAt is INCLUSIVE, so with `after` the query returns
-    // the cursor doc too and it is dropped below — fetch one extra
-    // (limit + 2: cursor + one probe) so hasMore can ever be true.
-    limit: after ? limit + 2 : limit + 1,
-  };
-  if (afterTs && afterName) {
-    structuredQuery.startAt = {
-      values: [
-        { timestampValue: afterTs.toISOString() },
-        { referenceValue: afterName },
+    if (caller.kind === 'bot-token' && !(caller.tokenRooms ?? []).includes(roomId)) {
+      return {
+        status: 403,
+        payload: { ok: false, error: 'هذه الغرفة خارج نطاق الرمز.' },
+      };
+    }
+    // SPEC-FIX2: the room doc is already fetched above — pass it in so
+    // the creator check needs no second read.
+    if (!(await isApprovedMemberOrCreator(rest, roomId, caller.uid, room))) {
+      return {
+        status: 403,
+        payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' },
+      };
+    }
+
+    // Fast path (SPEC §9 F2): the KV pointer says the newest message is
+    // exactly the one the caller already has — answer empty with no
+    // Firestore read at all.
+    if (after && kv && typeof kv.get === 'function') {
+      try {
+        const raw = await kv.get(`room-latest:${roomId}`);
+        if (raw) {
+          const pointer = JSON.parse(raw) as { messageId?: unknown };
+          if (pointer.messageId === after) {
+            return {
+              status: 200,
+              payload: {
+                ok: true,
+                roomId,
+                roomName,
+                messages: [],
+                hasMore: false,
+                nextCursor: after,
+              },
+            };
+          }
+        }
+      } catch {
+        // A broken pointer never blocks the read — fall through to Firestore.
+      }
+    }
+
+    let afterTs: Date | null = null;
+    let afterName: string | null = null;
+    if (after) {
+      const afterDoc = await firestoreRestGetDoc(
+        rest,
+        `rooms/${roomId}/messages/${after}`
+      );
+      if (!afterDoc) {
+        return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير موجود.' } };
+      }
+      afterTs = afterDoc.data.ts instanceof Date ? afterDoc.data.ts : null;
+      afterName = `projects/${rest.projectId}/databases/${databaseIdOf(rest)}/documents/rooms/${roomId}/messages/${after}`;
+    }
+
+    // SPEC-FIX4 defect 6 — NO `where roomCode ==` filter: an equality
+    // filter on one field plus orderBy on a different field is a
+    // composite query Firestore rejects without a composite index
+    // (FAILED_PRECONDITION — the live 200 + empty list). The filter was
+    // redundant anyway: the parent already scopes to this room's own
+    // messages subcollection. A plain orderBy ts (+ __name__ tiebreak,
+    // the single-field index's default direction) needs no index.
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: 'messages' }],
+      orderBy: [
+        { field: { fieldPath: 'ts' }, direction: 'ASCENDING' },
+        { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
       ],
-      before: false,
+      // QA-B1: startAt is INCLUSIVE, so with `after` the query returns
+      // the cursor doc too and it is dropped below — fetch one extra
+      // (limit + 2: cursor + one probe) so hasMore can ever be true.
+      limit: after ? limit + 2 : limit + 1,
     };
-  }
-  const docs = await firestoreRestRunQuery(
-    rest,
-    `rooms/${roomId}`,
-    structuredQuery
-  );
-  // startAt is inclusive — drop the cursor doc itself.
-  const fresh = after ? docs.filter((d) => d.id !== after) : docs;
-  const page = fresh.slice(0, limit);
-  const hasMore = fresh.length > limit;
-
-  // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
-  // per poll; KV/Firestore quotas).
-  if (
-    caller.kind === 'bot-token' &&
-    caller.tokenHash &&
-    (caller.tokenLastUsedAt === null ||
-      caller.tokenLastUsedAt === undefined ||
-      nowMs - caller.tokenLastUsedAt.getTime() >= 60 * 60 * 1000)
-  ) {
-    try {
-      await firestoreRestPatch(rest, `botTokens/${caller.tokenHash}`, {
-        lastUsedAt: new Date(nowMs),
-      });
-    } catch {
-      // Never fail a read over a bookkeeping write.
+    if (afterTs && afterName) {
+      structuredQuery.startAt = {
+        values: [
+          { timestampValue: afterTs.toISOString() },
+          { referenceValue: afterName },
+        ],
+        before: false,
+      };
     }
-  }
+    const docs = await firestoreRestRunQuery(
+      rest,
+      `rooms/${roomId}`,
+      structuredQuery
+    );
+    // startAt is inclusive — drop the cursor doc itself.
+    const fresh = after ? docs.filter((d) => d.id !== after) : docs;
+    const page = fresh.slice(0, limit);
+    const hasMore = fresh.length > limit;
 
-  return {
-    status: 200,
-    payload: {
-      ok: true,
-      roomId,
-      roomName,
-      messages: page.map(publicMessage),
-      hasMore,
-      nextCursor: page.length > 0 ? page[page.length - 1]?.id ?? after ?? null : (after ?? null),
-    },
-  };
+    // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
+    // per poll; KV/Firestore quotas).
+    if (
+      caller.kind === 'bot-token' &&
+      caller.tokenHash &&
+      (caller.tokenLastUsedAt === null ||
+        caller.tokenLastUsedAt === undefined ||
+        nowMs - caller.tokenLastUsedAt.getTime() >= 60 * 60 * 1000)
+    ) {
+      try {
+        await firestoreRestPatch(rest, `botTokens/${caller.tokenHash}`, {
+          lastUsedAt: new Date(nowMs),
+        });
+      } catch {
+        // Never fail a read over a bookkeeping write.
+      }
+    }
+
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        roomId,
+        roomName,
+        messages: page.map(publicMessage),
+        hasMore,
+        nextCursor: page.length > 0 ? page[page.length - 1]?.id ?? after ?? null : (after ?? null),
+      },
+    };
+  } catch (e) {
+    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500, never a
+    // silent empty list / wrong 404 / wrong 403. Only the backend
+    // failure is caught; anything else keeps propagating.
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر قراءة الرسائل حالياً.' },
+      };
+    }
+    throw e;
+  }
 }

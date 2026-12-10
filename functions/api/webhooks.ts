@@ -13,6 +13,7 @@
 // (rules: allow read, write: if false), so the security property — the
 // secret never leaves the server after creation — is preserved.
 import {
+  FirestoreRestError,
   firestoreRestCreate,
   firestoreRestDelete,
   firestoreRestGetDoc,
@@ -102,64 +103,82 @@ export async function handleCreateWebhook(
   if (!rest) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
-  if (!(await isChatApiFlagEnabled(rest, 'webhooksEnabled'))) {
-    return {
-      status: 503,
-      payload: { ok: false, error: 'الويبهوكات غير مفعّلة حالياً.' },
-    };
-  }
-  const url = typeof body?.url === 'string' ? body.url.trim() : '';
-  if (!isPublicHttpsWebhookUrl(url)) {
-    return {
-      status: 400,
-      payload: {
-        ok: false,
-        error: 'الرابط غير صالح: يجب أن يكون رابط HTTPS عاماً (لا localhost ولا عناوين خاصة).',
-      },
-    };
-  }
-  if (!isValidRoomList(body?.rooms)) {
-    return { status: 400, payload: { ok: false, error: 'حدّد غرفة واحدة على الأقل.' } };
-  }
-  const rooms = (body.rooms as string[]).map((r) => r.trim());
-  const name =
-    typeof body?.name === 'string' && body.name.trim()
-      ? body.name.trim().slice(0, 60)
-      : 'ويبهوك';
-  // Membership of every listed room (the webhook may only watch rooms
-  // the caller belongs to — Q9 scope). SPEC-FIX2: the room creator
-  // counts as an approved member (creatorUid on the room doc).
-  for (const roomId of rooms) {
-    if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
+  try {
+    if (!(await isChatApiFlagEnabled(rest, 'webhooksEnabled'))) {
       return {
-        status: 403,
-        payload: { ok: false, error: `لست عضواً معتمداً في الغرفة ${roomId}.` },
+        status: 503,
+        payload: { ok: false, error: 'الويبهوكات غير مفعّلة حالياً.' },
       };
     }
+    const url = typeof body?.url === 'string' ? body.url.trim() : '';
+    if (!isPublicHttpsWebhookUrl(url)) {
+      return {
+        status: 400,
+        payload: {
+          ok: false,
+          error: 'الرابط غير صالح: يجب أن يكون رابط HTTPS عاماً (لا localhost ولا عناوين خاصة).',
+        },
+      };
+    }
+    if (!isValidRoomList(body?.rooms)) {
+      return { status: 400, payload: { ok: false, error: 'حدّد غرفة واحدة على الأقل.' } };
+    }
+    const rooms = (body.rooms as string[]).map((r) => r.trim());
+    const name =
+      typeof body?.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 60)
+        : 'ويبهوك';
+    // Membership of every listed room (the webhook may only watch rooms
+    // the caller belongs to — Q9 scope). SPEC-FIX2: the room creator
+    // counts as an approved member (creatorUid on the room doc).
+    for (const roomId of rooms) {
+      if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
+        return {
+          status: 403,
+          payload: { ok: false, error: `لست عضواً معتمداً في الغرفة ${roomId}.` },
+        };
+      }
+    }
+    const webhookId =
+      deps.generateId?.() ?? `wh_${randomBase64Url(12)}`;
+    const secret = deps.generateSecret?.() ?? generateWebhookSecret();
+    // REVIEW-FIX4 N2 — a failed create must not answer 201 with a
+    // secret that was never stored.
+    const okHook = await firestoreRestCreate(rest, `users/${uid}/webhooks`, webhookId, {
+      url,
+      rooms,
+      name,
+      enabled: true,
+      status: 'active',
+      consecutiveFailures: 0,
+      createdAt: new Date(nowMs),
+    });
+    const okSecret = await firestoreRestCreate(rest, 'webhookSecrets', webhookId, {
+      ownerUid: uid,
+      secret,
+      secretHash: await sha256Hex(secret),
+      createdAt: new Date(nowMs),
+    });
+    if (!okHook || !okSecret) {
+      return { status: 503, payload: { ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' } };
+    }
+    // The full secret is shown ONCE — it never leaves the server again.
+    return {
+      status: 201,
+      payload: { ok: true, webhookId, secret },
+    };
+  } catch (e) {
+    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // never a wrong 404/403 or a silently skipped step. Only
+    // the backend failure is caught; anything else propagates.
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' },
+      };
+    }
+    throw e;
   }
-  const webhookId =
-    deps.generateId?.() ?? `wh_${randomBase64Url(12)}`;
-  const secret = deps.generateSecret?.() ?? generateWebhookSecret();
-  await firestoreRestCreate(rest, `users/${uid}/webhooks`, webhookId, {
-    url,
-    rooms,
-    name,
-    enabled: true,
-    status: 'active',
-    consecutiveFailures: 0,
-    createdAt: new Date(nowMs),
-  });
-  await firestoreRestCreate(rest, 'webhookSecrets', webhookId, {
-    ownerUid: uid,
-    secret,
-    secretHash: await sha256Hex(secret),
-    createdAt: new Date(nowMs),
-  });
-  // The full secret is shown ONCE — it never leaves the server again.
-  return {
-    status: 201,
-    payload: { ok: true, webhookId, secret },
-  };
 }
 
 export async function handleDeleteWebhook(
@@ -181,14 +200,27 @@ export async function handleDeleteWebhook(
   if (!ID_PATTERN.test(webhookId)) {
     return { status: 400, payload: { ok: false, error: 'معرّف الويبهوك غير صالح.' } };
   }
-  const existing = await firestoreRestGetDoc(rest, `users/${uid}/webhooks/${webhookId}`);
-  if (!existing) {
-    return { status: 404, payload: { ok: false, error: 'الويبهوك غير موجود.' } };
+  try {
+    const existing = await firestoreRestGetDoc(rest, `users/${uid}/webhooks/${webhookId}`);
+    if (!existing) {
+      return { status: 404, payload: { ok: false, error: 'الويبهوك غير موجود.' } };
+    }
+    // Delete is deliberately NOT gated on the kill-switch.
+    await firestoreRestDelete(rest, `users/${uid}/webhooks/${webhookId}`);
+    await firestoreRestDelete(rest, `webhookSecrets/${webhookId}`);
+    return { status: 200, payload: { ok: true, deleted: true } };
+  } catch (e) {
+    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // never a wrong 404/403 or a silently skipped step. Only
+    // the backend failure is caught; anything else propagates.
+    if (e instanceof FirestoreRestError) {
+      return {
+        status: 500,
+        payload: { ok: false, error: 'تعذر حذف الويبهوك حالياً.' },
+      };
+    }
+    throw e;
   }
-  // Delete is deliberately NOT gated on the kill-switch.
-  await firestoreRestDelete(rest, `users/${uid}/webhooks/${webhookId}`);
-  await firestoreRestDelete(rest, `webhookSecrets/${webhookId}`);
-  return { status: 200, payload: { ok: true, deleted: true } };
 }
 
 export async function onRequestPost(context: any): Promise<Response> {
@@ -198,12 +230,18 @@ export async function onRequestPost(context: any): Promise<Response> {
   } catch {
     return jsonResponse({ ok: false, error: 'يرجى إرسال الرابط والغرف بشكل صحيح.' }, 400);
   }
-  const result = await handleCreateWebhook(
-    context?.env,
-    body,
-    context?.request?.headers?.get('authorization'),
-    {}
-  );
+  let result;
+  try {
+    result = await handleCreateWebhook(
+      context?.env,
+      body,
+      context?.request?.headers?.get('authorization'),
+      {}
+    );
+  } catch {
+    // REVIEW-FIX4 N1 — defensive catch-all (see room-messages.ts).
+    return jsonResponse({ ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' }, 500);
+  }
   return jsonResponse(result.payload, result.status);
 }
 
@@ -214,11 +252,17 @@ export async function onRequestDelete(context: any): Promise<Response> {
   } catch {
     return jsonResponse({ ok: false, error: 'يرجى إرسال معرّف الويبهوك بشكل صحيح.' }, 400);
   }
-  const result = await handleDeleteWebhook(
-    context?.env,
-    body,
-    context?.request?.headers?.get('authorization'),
-    {}
-  );
+  let result;
+  try {
+    result = await handleDeleteWebhook(
+      context?.env,
+      body,
+      context?.request?.headers?.get('authorization'),
+      {}
+    );
+  } catch {
+    // REVIEW-FIX4 N1 — defensive catch-all (see room-messages.ts).
+    return jsonResponse({ ok: false, error: 'تعذر حذف الويبهوك حالياً.' }, 500);
+  }
   return jsonResponse(result.payload, result.status);
 }

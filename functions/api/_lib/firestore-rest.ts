@@ -21,6 +21,36 @@ export interface FirestoreRestDeps {
   databaseId?: string;
 }
 
+// SPEC-FIX4-1.0.0 defect 6 — a failed Firestore REST call is an error,
+// never a silent empty answer. The old helpers returned [] / null on
+// ANY non-200, so a live FAILED_PRECONDITION rejection on the messages
+// query surfaced as "200 + empty messages". Callers catch this (and
+// only this) and answer 500; genuinely-missing docs (404) still
+// return null from GetDoc.
+export class FirestoreRestError extends Error {
+  readonly status: number;
+  // Firestore error status string when the backend supplied one
+  // (e.g. 'FAILED_PRECONDITION', 'NOT_FOUND', 'INTERNAL').
+  readonly firestoreStatus?: string;
+  constructor(status: number, firestoreStatus?: string) {
+    // REVIEW-FIX4 N5 — include the Firestore status in the message so
+    // server-side logs carry the diagnosable token (e.g.
+    // FAILED_PRECONDITION); the message is never serialized into a
+    // client response (handlers answer with generic Arabic strings).
+    super(
+      `Firestore REST request failed with HTTP ${status}${firestoreStatus ? ` (${firestoreStatus})` : ''}`
+    );
+    this.name = 'FirestoreRestError';
+    this.status = status;
+    this.firestoreStatus = firestoreStatus;
+  }
+}
+
+function firestoreErrorStatus(body: any): string | undefined {
+  const s = body?.error?.status;
+  return typeof s === 'string' ? s : undefined;
+}
+
 export function databaseIdOf(deps: FirestoreRestDeps): string {
   return deps.databaseId ?? FIRESTORE_DATABASE_ID;
 }
@@ -128,7 +158,9 @@ async function restJson(
   return { status: res.status, body };
 }
 
-// GET one document; null when it does not exist (404).
+// GET one document; null when it does not exist (404). Any other
+// failure throws FirestoreRestError (SPEC-FIX4) — a backend failure
+// must not masquerade as "missing".
 export async function firestoreRestGetDoc(
   deps: FirestoreRestDeps,
   path: string
@@ -137,7 +169,9 @@ export async function firestoreRestGetDoc(
     method: 'GET',
   });
   if (status === 404) return null;
-  if (status !== 200 || !body?.name) return null;
+  if (status !== 200 || !body?.name) {
+    throw new FirestoreRestError(status, firestoreErrorStatus(body));
+  }
   return {
     id: docIdFromName(body.name),
     data: firestoreFieldsToPlain(body.fields),
@@ -160,7 +194,9 @@ export async function firestoreRestRunQuery(
       structuredQuery,
     }),
   });
-  if (status !== 200 || !Array.isArray(body)) return [];
+  if (status !== 200 || !Array.isArray(body)) {
+    throw new FirestoreRestError(status, firestoreErrorStatus(body));
+  }
   const docs: FirestoreDoc[] = [];
   for (const row of body) {
     const doc = row?.document;
@@ -182,8 +218,15 @@ export async function firestoreRestList(
 ): Promise<FirestoreDoc[]> {
   const url = `${docUrl(deps, collectionPath)}?pageSize=${pageSize}`;
   const { status, body } = await restJson(deps, url, { method: 'GET' });
-  if (status !== 200 || !Array.isArray(body?.documents)) return [];
-  return body.documents.map((doc: any) => ({
+  // REVIEW-FIX4 B1 — ListDocumentsResponse.documents is a proto3
+  // repeated field: serializers OMIT it when empty, so a successful list
+  // of an empty collection is HTTP 200 with `{}`. A MISSING documents
+  // field on 200 is an empty list; only a non-200, or a PRESENT but
+  // non-array documents, is a failure.
+  if (status !== 200 || (body?.documents !== undefined && !Array.isArray(body.documents))) {
+    throw new FirestoreRestError(status, firestoreErrorStatus(body));
+  }
+  return (body?.documents ?? []).map((doc: any) => ({
     id: docIdFromName(doc.name),
     data: firestoreFieldsToPlain(doc.fields),
   }));

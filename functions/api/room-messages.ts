@@ -16,15 +16,21 @@ function jsonResponse(payload: unknown, status = 200, retryAfter?: number): Resp
 export async function onRequestGet(context: any): Promise<Response> {
   const url = new URL(context.request.url);
   const limitRaw = url.searchParams.get('limit');
-  const result = await fetchRoomMessagesPage(
-    context?.env,
-    {
-      roomId: url.searchParams.get('roomId') ?? '',
-      after: url.searchParams.get('after') ?? undefined,
-      limit: limitRaw !== null ? Number(limitRaw) : undefined,
-    },
-    context?.request?.headers?.get('authorization'),
-    { kv: context?.env?.VISITS_KV }
-  );
-  return jsonResponse(result.payload, result.status, result.retryAfterSeconds);
+  try {
+    const result = await fetchRoomMessagesPage(
+      context?.env,
+      {
+        roomId: url.searchParams.get('roomId') ?? '',
+        after: url.searchParams.get('after') ?? undefined,
+        limit: limitRaw !== null ? Number(limitRaw) : undefined,
+      },
+      context?.request?.headers?.get('authorization'),
+      { kv: context?.env?.VISITS_KV }
+    );
+    return jsonResponse(result.payload, result.status, result.retryAfterSeconds);
+  } catch {
+    // SPEC-FIX4 defect 6 — the read endpoint must answer 500 (JSON),
+    // never fail with an uncaught exception.
+    return jsonResponse({ ok: false, error: 'تعذر قراءة الرسائل حالياً.' }, 500);
+  }
 }

@@ -23,6 +23,12 @@ export interface FakeDb {
   patches: Array<{ path: string; data: Record<string, unknown> }>;
   creates: Array<{ path: string; data: Record<string, unknown> }>;
   deletes: string[];
+  // SPEC-FIX4 defect 6 — forced runQuery failure, per collectionId
+  // (null = execute normally). Lets tests simulate a live backend
+  // rejection (e.g. FAILED_PRECONDITION) for one collection only.
+  runQueryErrorFor?: (
+    collectionId: string
+  ) => { status: number; body: any } | null;
 }
 
 export function wireDoc(path: string, data: Record<string, unknown>) {
@@ -51,11 +57,39 @@ export function makeFakeFetch(db: FakeDb) {
       const sq = body.structuredQuery ?? {};
       const collectionId = sq.from?.[0]?.collectionId;
       db.runQueryCalls.push(`${roomId}/${collectionId}`);
+      // SPEC-FIX4 defect 6 — forced failure hook (per collection).
+      const forced = db.runQueryErrorFor?.(collectionId) ?? null;
+      if (forced) return json(forced.status, forced.body);
+      // SPEC-FIX4 defect 6 — index-faithful fake: Firestore rejects a
+      // query that combines an equality filter on one field with an
+      // orderBy on a DIFFERENT field unless a composite index exists
+      // (Context7 /websites/cloud_google_firestore_native:
+      // "If you need to run a compound query ... or if you need to sort
+      // by a different field, you must create a manual index").
+      // No composite index exists in this project, so the live backend
+      // answers FAILED_PRECONDITION. A filter alone (membership leg 3)
+      // and an orderBy alone (new messages shape) are served by the
+      // automatic single-field indexes and execute normally.
+      const where = sq.where?.fieldFilter;
+      const orderBy: Array<{ field?: { fieldPath?: string } }> =
+        sq.orderBy ?? [];
+      if (
+        where?.op === 'EQUAL' &&
+        orderBy.some((o) => o.field?.fieldPath !== where.field?.fieldPath)
+      ) {
+        return json(400, {
+          error: {
+            code: 400,
+            status: 'FAILED_PRECONDITION',
+            message:
+              'The query requires an index. You can create it here: https://console.firebase.google.com/',
+          },
+        });
+      }
       const prefix = `rooms/${roomId}/${collectionId}/`;
       let docs = [...db.docs.entries()]
         .filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
         .map(([p, data]) => ({ path: p, data }));
-      const where = sq.where?.fieldFilter;
       if (where?.op === 'EQUAL') {
         const field = where.field?.fieldPath;
         const want = where.value?.stringValue;
@@ -91,12 +125,17 @@ export function makeFakeFetch(db: FakeDb) {
     const path = m?.[1] ?? '';
     if (method === 'GET') {
       // List: /documents/<collection>?pageSize=N
+      // REVIEW-FIX4 B1 — ListDocumentsResponse.documents is a proto3
+      // repeated field: serializers OMIT it when empty, so a successful
+      // list of an empty collection is HTTP 200 with `{}` — no
+      // `documents` key. The fake MUST emit that exact shape, or the
+      // suite stays blind to empty-list handling (as fix 4 was).
       if (url.includes('?pageSize=')) {
         const prefix = `${path}/`;
         const documents = [...db.docs.entries()]
           .filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
           .map(([p, data]) => wireDoc(p, data));
-        return json(200, { documents });
+        return documents.length ? json(200, { documents }) : json(200, {});
       }
       const data = db.docs.get(path);
       if (!data) return json(404, { error: 'not found' });
