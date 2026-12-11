@@ -4,10 +4,13 @@
 // runs in Workers and in the Bun test suite.
 //
 // Outbound shape per message: one POST to the subscription endpoint
-// with Content-Encoding: aes128gcm, TTL 86400, and a VAPID JWT
-// (Authorization: vapid t=<jwt>, k=<public key> + Crypto-Key for old
-// push services). The payload is the JSON { roomId, messageId,
-// senderName, roomName } — NEVER the message text (SC15).
+// with Content-Encoding: aes128gcm, TTL 86400, Urgency: high, and a
+// VAPID JWT (Authorization: vapid t=<jwt>, k=<public key> + Crypto-Key
+// for old push services). The payload is the JSON { roomId, messageId,
+// senderName, roomName, text? } — the message text, trimmed and
+// truncated to ~200 code points, carried by Ali's order 2026-12-11
+// (SPEC-NOTIF11 revokes SC15: the notification shows the text on the
+// lock screen). No text key at all when the message has no text.
 
 export interface PushSubscriptionKeys {
   endpoint: string;
@@ -187,17 +190,23 @@ export async function encryptPushPayload(
   return { body: concat(header, ciphertext), asPublic, salt };
 }
 
-// SPEC-NOTIF-1.1.0 §9 F2 — the encrypted payload: names only, never
-// the message text (SC15, decision A5).
+// SPEC-NOTIF11-1.0.0 §2 slice 1 — the encrypted payload: names plus
+// the message text (trimmed, truncated to ~200 code points so the
+// payload stays far under the 4096-byte Web Push limit even in
+// Arabic/emoji). SC15 (never the message text) was revoked by Ali's
+// order 2026-12-11; the text key is omitted entirely when empty.
 export function buildPushPayload(
   roomId: string,
   messageId: string,
   senderName: string,
-  roomName: string
+  roomName: string,
+  text?: string
 ): Uint8Array {
-  return new TextEncoder().encode(
-    JSON.stringify({ roomId, messageId, senderName, roomName })
-  );
+  const trimmed = typeof text === 'string' ? text.trim() : '';
+  const clipped = trimmed ? Array.from(trimmed).slice(0, 200).join('') : '';
+  const payload: Record<string, string> = { roomId, messageId, senderName, roomName };
+  if (clipped) payload.text = clipped;
+  return new TextEncoder().encode(JSON.stringify(payload));
 }
 
 // --- VAPID (RFC 8292) ------------------------------------------------------
@@ -371,6 +380,11 @@ export async function sendWebPush(
       headers: {
         'Content-Encoding': 'aes128gcm',
         TTL: '86400',
+        // SPEC-NOTIF11-1.0.0 §2 slice 1 — RFC 8030: high urgency wakes
+        // the device from Doze at once instead of waiting for a
+        // maintenance window; the only standard lever for instant
+        // delivery on Ali's 2G phone.
+        Urgency: 'high',
         Authorization: auth.authorization,
         'Crypto-Key': auth.cryptoKey,
       },

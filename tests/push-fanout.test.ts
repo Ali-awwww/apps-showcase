@@ -7,7 +7,75 @@ import { readFileSync } from 'node:fs';
 import { D1ChatStore } from '../functions/api/_lib/d1-store';
 import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
 import { fanOutPushNotifications } from '../functions/api/_lib/push-fanout';
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  derivePushKeyMaterial,
+} from '../functions/api/_lib/web-push';
 import { makeFakeKv } from './helpers/chatapi-fake';
+
+// The UA private key matching P256DH (RFC 8291 §5 uaPrivate) — the
+// fan-out tests decrypt the actually-sent body like a user agent.
+const UA_PRIVATE = 'q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94';
+
+async function importUaKeyPair(): Promise<CryptoKeyPair> {
+  const pub = base64UrlDecode(P256DH);
+  const x = pub.slice(1, 33);
+  const y = pub.slice(33, 65);
+  const jwk: JsonWebKey = {
+    kty: 'EC',
+    crv: 'P-256',
+    x: base64UrlEncode(x),
+    y: base64UrlEncode(y),
+    d: UA_PRIVATE,
+  };
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y },
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    []
+  );
+  return { privateKey, publicKey };
+}
+
+// Decrypt an aes128gcm body exactly as a user agent would (RFC 8291
+// §3.3–§4): salt + rs + keylen + as_public header, then AES-GCM.
+async function decryptSentBody(body: Uint8Array): Promise<Record<string, unknown>> {
+  const uaKeys = await importUaKeyPair();
+  const salt = body.slice(0, 16);
+  const asPublic = body.slice(21, 86);
+  const mat = await derivePushKeyMaterial({
+    uaPublic: base64UrlDecode(P256DH),
+    asPublic,
+    auth: base64UrlDecode(AUTH),
+    ownPrivateKey: uaKeys.privateKey,
+    peerPublic: asPublic,
+    salt,
+  });
+  const cekKey = await crypto.subtle.importKey(
+    'raw',
+    mat.cek as BufferSource,
+    { name: 'AES-GCM', length: 128 },
+    false,
+    ['decrypt']
+  );
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: mat.nonce as BufferSource },
+    cekKey,
+    body.slice(86) as BufferSource
+  );
+  const bytes = new Uint8Array(plain);
+  expect(bytes[bytes.length - 1]).toBe(0x02);
+  return JSON.parse(new TextDecoder().decode(bytes.slice(0, -1))) as Record<string, unknown>;
+}
 
 const SCHEMA = ['0001_init', '0002_messages_version', '0003_creator_uid_index', '0004_push_subscriptions']
   .map((m) => readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), 'utf-8'))
@@ -59,7 +127,17 @@ function fetchFor(statusByEndpoint: Record<string, number>) {
   return { fetchImpl, calls };
 }
 
-const MESSAGE = { id: 'msg1', senderName: 'علي', senderUid: 'uid1' };
+// Like fetchFor, but also captures each POST body for decryption.
+function fetchCapturing(statusByEndpoint: Record<string, number> = {}) {
+  const calls: Array<{ url: string; init: any }> = [];
+  const fetchImpl = (async (url: string, init: any) => {
+    calls.push({ url, init });
+    return { status: statusByEndpoint[url] ?? 201 };
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const MESSAGE = { id: 'msg1', senderName: 'علي', senderUid: 'uid1', text: 'مرحباً بالجميع' };
 
 describe('fanOutPushNotifications', () => {
   test('sends to approved members except the sender; skips null-userId and pending members', async () => {
@@ -145,6 +223,54 @@ describe('fanOutPushNotifications', () => {
       );
       expect(res.sent).toBe(2);
       expect(calls.length).toBe(2);
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('the actually-sent encrypted body carries the message text (SPEC-NOTIF11)', async () => {
+    const { d1, store } = await seed();
+    try {
+      const { kv } = makeFakeKv();
+      const env = await vapidEnv();
+      const { fetchImpl, calls } = fetchCapturing();
+      const res = await fanOutPushNotifications(store, kv, env, 'room1', 'غرفة الاختبار', MESSAGE, {
+        deliverFetch: fetchImpl,
+        nowMs: NOW,
+      });
+      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0 });
+      expect(calls.length).toBe(2);
+      for (const call of calls) {
+        expect(call.init.body instanceof Uint8Array).toBe(true);
+        const decoded = await decryptSentBody(call.init.body as Uint8Array);
+        expect(decoded.text).toBe('مرحباً بالجميع');
+        expect(decoded.roomId).toBe('room1');
+        expect(decoded.messageId).toBe('msg1');
+        expect(decoded.senderName).toBe('علي');
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('a message without text sends a payload with no text key (SPEC-NOTIF11)', async () => {
+    const { d1, store } = await seed();
+    try {
+      const { kv } = makeFakeKv();
+      const env = await vapidEnv();
+      const { fetchImpl, calls } = fetchCapturing();
+      const { text: _ignored, ...noText } = MESSAGE;
+      const res = await fanOutPushNotifications(store, kv, env, 'room1', 'غرفة الاختبار', noText, {
+        deliverFetch: fetchImpl,
+        nowMs: NOW,
+      });
+      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0 });
+      expect(calls.length).toBe(2);
+      for (const call of calls) {
+        const decoded = await decryptSentBody(call.init.body as Uint8Array);
+        expect('text' in decoded).toBe(false);
+        expect(decoded.roomId).toBe('room1');
+      }
     } finally {
       d1.close();
     }

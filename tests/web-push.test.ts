@@ -113,7 +113,7 @@ describe('web-push (RFC 8291)', () => {
   test('a round-trip decrypt with the UA private key recovers the plaintext', async () => {
     const asKeys = await importRfcKeyPair(RFC.asPrivate, RFC.asPublic);
     const uaKeys = await importRfcKeyPair(RFC.uaPrivate, RFC.uaPublic);
-    const payload = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار');
+    const payload = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', 'مرحباً بالجميع');
     const sub: PushSubscriptionKeys = {
       endpoint: 'https://push.example.net/push/abc',
       p256dh: RFC.uaPublic,
@@ -159,22 +159,59 @@ describe('web-push (RFC 8291)', () => {
       messageId: 'msg1',
       senderName: 'علي',
       roomName: 'غرفة الاختبار',
+      text: 'مرحباً بالجميع',
     });
   });
 
-  test('the payload never carries message text (SC15)', () => {
-    const payload = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار');
+  test('the payload carries the message text (SPEC-NOTIF11: SC15 revoked by Ali)', () => {
+    const payload = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', 'مرحباً بالجميع');
     const json = new TextDecoder().decode(payload);
-    expect(json).not.toContain('مرحباً');
-    expect(json).not.toContain('text');
-    expect(json).not.toContain('preview');
+    expect(json).toContain('مرحباً بالجميع');
     const parsed = JSON.parse(json) as Record<string, unknown>;
     expect(Object.keys(parsed).sort()).toEqual([
       'messageId',
       'roomId',
       'roomName',
       'senderName',
+      'text',
     ]);
+    expect(parsed.text).toBe('مرحباً بالجميع');
+  });
+
+  test('text is trimmed, truncated to 200 code points, and the payload stays under 4096 bytes', () => {
+    // 250 ASCII chars -> exactly 200.
+    const long = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', 'a'.repeat(250));
+    const parsedLong = JSON.parse(new TextDecoder().decode(long)) as Record<string, unknown>;
+    expect(Array.from(parsedLong.text as string).length).toBe(200);
+    // 250 emoji -> exactly 200 code points (no broken surrogate pairs).
+    const emoji = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', '😀'.repeat(250));
+    const parsedEmoji = JSON.parse(new TextDecoder().decode(emoji)) as Record<string, unknown>;
+    expect(Array.from(parsedEmoji.text as string).length).toBe(200);
+    expect(parsedEmoji.text).toBe('😀'.repeat(200));
+    // 1000 chars of Arabic + emoji -> truncated payload still < 4096 bytes.
+    const mixed = 'مرحباً بالجميع 😀'.repeat(70); // > 1000 code points
+    expect(Array.from(mixed).length).toBeGreaterThan(1000);
+    const big = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', mixed);
+    expect(big.length).toBeLessThan(4096);
+    const parsedBig = JSON.parse(new TextDecoder().decode(big)) as Record<string, unknown>;
+    expect(Array.from(parsedBig.text as string).length).toBe(200);
+    // Leading/trailing whitespace is trimmed.
+    const padded = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', '  مرحباً  ');
+    expect((JSON.parse(new TextDecoder().decode(padded)) as Record<string, unknown>).text).toBe('مرحباً');
+  });
+
+  test('empty or whitespace-only text sends no text key', () => {
+    for (const t of [undefined, '', '   ', '\n\t ']) {
+      const payload = buildPushPayload('room1', 'msg1', 'علي', 'غرفة الاختبار', t);
+      const parsed = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
+      expect(Object.keys(parsed).sort()).toEqual([
+        'messageId',
+        'roomId',
+        'roomName',
+        'senderName',
+      ]);
+      expect('text' in parsed).toBe(false);
+    }
   });
 });
 
@@ -293,6 +330,7 @@ describe('sendWebPush', () => {
     const headers = seen[0].init.headers as Record<string, string>;
     expect(headers['Content-Encoding']).toBe('aes128gcm');
     expect(headers.TTL).toBe('86400');
+    expect(headers.Urgency).toBe('high');
     expect(String(headers.Authorization)).toMatch(/^vapid t=/);
     expect(seen[0].init.method).toBe('POST');
     expect(seen[0].init.body instanceof Uint8Array).toBe(true);

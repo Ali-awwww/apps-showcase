@@ -49,6 +49,10 @@ export async function fanOutPushNotifications(
     senderName: string;
     senderUid: string;
     viaApi?: boolean;
+    // SPEC-NOTIF11-1.0.0 §2 slice 2 — the message text, passed through
+    // to buildPushPayload (SC15 revoked by Ali 2026-12-11). Absent for
+    // attachment-only messages; buildPushPayload then omits the key.
+    text?: string;
   },
   deps: PushFanOutDeps = {}
 ): Promise<PushFanOutResult> {
@@ -75,7 +79,7 @@ export async function fanOutPushNotifications(
   }
   if (eligible.length === 0) return result;
   const subsByUid = await store.listPushSubscriptionsForUsers(eligible);
-  const payload = buildPushPayload(roomId, message.id, message.senderName, roomName);
+  const payload = buildPushPayload(roomId, message.id, message.senderName, roomName, message.text);
   for (const uid of eligible) {
     for (const sub of subsByUid[uid] ?? []) {
       result.attempted++;

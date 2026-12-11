@@ -49,10 +49,13 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// --- Web Push notifications (SPEC-NOTIF-1.1.0 §9 F2/F3) ------------------
-// The encrypted payload is { roomId, messageId, senderName, roomName }
-// — never the message text. The notification shows the sender + room
-// as the title and the generic «رسالة جديدة» as the body, one visible
+// --- Web Push notifications (SPEC-NOTIF11-1.0.0 §2 slice 3) -------------
+// The encrypted payload is { roomId, messageId, senderName, roomName,
+// text? } — the message text, trimmed and truncated to ~200 code
+// points, carried by Ali's order 2026-12-11 (SC15 revoked). The
+// notification shows the sender's name as the title and the message
+// text (truncated to ~120 code points) as the body; a message with no
+// text shows the generic «رسالة جديدة» as before. One visible
 // notification per room (tag: room:{roomId}).
 //
 // Suppression (§10-3): when any client of this site is VISIBLE, no
@@ -78,11 +81,12 @@ self.addEventListener('push', (event) => {
   }
   const roomId = typeof data.roomId === 'string' ? data.roomId : '';
   const senderName = typeof data.senderName === 'string' ? data.senderName : '';
-  const roomName = typeof data.roomName === 'string' ? data.roomName : '';
+  const rawText = typeof data.text === 'string' ? data.text.trim() : '';
   if (!roomId) return;
-  const title = senderName && roomName ? `${senderName} في ${roomName}` : 'رسالة جديدة';
+  const title = senderName || 'رسالة جديدة';
+  const body = rawText ? Array.from(rawText).slice(0, 120).join('') : 'رسالة جديدة';
   const options = {
-    body: 'رسالة جديدة',
+    body,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     tag: `room:${roomId}`,
