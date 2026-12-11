@@ -52,6 +52,29 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorUid == request.auth.uid;
     }
 
+    // SPEC-SCR §3.6.3.5 (fix round, REVIEW F1) — approved-member anchor,
+    // factored out of the members list rule (LAUNCH-ITEM5 reuses it for
+    // messages list and presence get/list): an approved member (creator
+    // or member) whose synced users/{uid}/rooms/{roomId} entry carries
+    // the room's live code, anchored on the entry's memberId resolving
+    // to a real APPROVED member doc owned by the requester. Member docs
+    // can only be created by the creator with a proof, so the anchor is
+    // unforgeable; a self-written entry (role + roomCode alone) grants
+    // nothing. Uses only get()/exists() on known paths, so it is valid
+    // in list rules (evaluated per document).
+    function isApprovedRoomMember(roomId) {
+      return isSignedIn()
+        && isNotSuspended()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.role in ['creator', 'member']
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
+        && 'memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.status == 'approved';
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'isDeveloper', 'status', 'avatarType', 'avatarIcon', 'avatarUrl', 'roomProfileCompleted', 'activeSessionId', 'createdAt', 'updatedAt'])
@@ -172,7 +195,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['name', 'rank', 'status', 'roomCode', 'preAllowed', 'isCreator', 'userId', 'avatarType', 'avatarIcon', 'avatarUrl', 'proofId', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && (!('rank' in data) || (data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40))
-        && data.status in ['approved', 'removed']
+        && data.status in ['approved', 'removed', 'banned']
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
         && (!('preAllowed' in data) || data.preAllowed is bool)
         && data.isCreator is bool
@@ -190,7 +213,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['memberId', 'memberName', 'eventType', 'rank', 'previousRank', 'roomCode', 'proofId', 'ts'])
         && isValidId(data.memberId)
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 60
-        && data.eventType in ['joined', 'rank_changed', 'removed']
+        && data.eventType in ['joined', 'rank_changed', 'removed', 'banned', 'unbanned']
         && (!('rank' in data) || (data.rank is string && data.rank.size() >= 1 && data.rank.size() <= 40))
         && (!('previousRank' in data) || (data.previousRank is string && data.previousRank.size() >= 1 && data.previousRank.size() <= 40))
         && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 64
@@ -590,28 +613,7 @@ service cloud.firestore {
           );
         allow list: if isDeveloper()
           || isRoomCreator(roomId)
-          || (
-            // SPEC-SCR §3.6.3.5 (fix round, REVIEW F1): an approved member
-            // (creator or member) whose synced users/{uid}/rooms/{roomId}
-            // entry carries the room's live code may list the approved
-            // members — anchored on the entry's memberId resolving to a
-            // real APPROVED member doc owned by the requester. Member
-            // docs can only be created by the creator with a proof, so
-            // the anchor is unforgeable; a self-written entry (role +
-            // roomCode alone) no longer grants the list. For list queries
-            // the rule is evaluated per document (resource is that doc),
-            // so this branch uses only get()/exists() on known paths.
-            isSignedIn()
-            && isNotSuspended()
-            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.role in ['creator', 'member']
-            && exists(/databases/$(database)/documents/rooms/$(roomId))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code
-            && 'memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data
-            && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId))
-            && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.userId == request.auth.uid
-            && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(get(/databases/$(database)/documents/users/$(request.auth.uid)/rooms/$(roomId)).data.memberId)).data.status == 'approved'
-          );
+          || isApprovedRoomMember(roomId);
         allow create: if isSignedIn()
           && isNotSuspended()
           && isValidId(roomId)
@@ -789,13 +791,17 @@ service cloud.firestore {
       // Messages subcollection: readable with roomCode (or by developer/creator), writable only by active approved members, deletable by developer, room creator, or the message owner (SPEC-ROOMUX R3.2).
       match /messages/{messageId} {
         allow get: if isValidId(roomId) && isValidId(messageId) && (isDeveloper() || isRoomCreator(roomId));
+        // LAUNCH-ITEM5: listing messages requires approved membership
+        // (isApprovedRoomMember anchor) — knowing the room code alone
+        // unlocks nothing. The old read gate compared each message
+        // doc's own roomCode field to the room's code — true for every
+        // genuine message, so any signed-in user could list any room's
+        // messages. The live D1 API already enforces membership
+        // (fetchRoomMessagesPage → checkMembershipWithLeg); the archive
+        // rules now match it.
         allow list: if isDeveloper()
           || isRoomCreator(roomId)
-          || (isSignedIn()
-              && isNotSuspended()
-              && isValidId(roomId)
-              && exists(/databases/$(database)/documents/rooms/$(roomId))
-              && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code);
+          || isApprovedRoomMember(roomId);
         allow create: if isSignedIn()
           && isNotSuspended()
           && isValidId(roomId)
@@ -876,27 +882,22 @@ service cloud.firestore {
           );
       }
 
-      // Room presence heartbeats: readable with matching roomCode (or creator/developer), writable only by the approved member.
+      // Room presence heartbeats: readable only by developer, creator, or
+      // an approved member (LAUNCH-ITEM5 — same fix as messages list:
+      // the old read gate compared each presence doc's own roomCode
+      // field to the room's code — true for every genuine doc, so any
+      // signed-in user could read any room's presence).
       match /presence/{memberId} {
         allow get: if isValidId(roomId)
           && isValidId(memberId)
           && (
             isDeveloper()
             || isRoomCreator(roomId)
-            || (isSignedIn()
-                && isNotSuspended()
-                && resource != null
-                && 'roomCode' in existing()
-                && exists(/databases/$(database)/documents/rooms/$(roomId))
-                && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code)
+            || isApprovedRoomMember(roomId)
           );
         allow list: if isDeveloper()
           || isRoomCreator(roomId)
-          || (isSignedIn()
-              && isNotSuspended()
-              && isValidId(roomId)
-              && exists(/databases/$(database)/documents/rooms/$(roomId))
-              && existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code);
+          || isApprovedRoomMember(roomId);
         allow create: if isSignedIn()
           && isNotSuspended()
           && isValidId(roomId)

@@ -52,10 +52,26 @@ describe('489 — clean pathname deep-links (parseHashRoute)', () => {
     expect(parseHashRoute()).toBe('/');
     setLocation('', '/');
     expect(parseHashRoute()).toBe('/');
-    setLocation('', '/tutorials');
-    expect(parseHashRoute()).toBe('/');
     setLocation('', '/something-else');
     expect(parseHashRoute()).toBe('/');
+  });
+
+  // Launch item 8: '/tutorials' is a real page again (one tutorial per
+  // app, from its README) — the cycle-2 removal no longer applies.
+  test('pathname /tutorials (and /tutorials/, /TUTORIALS) → /tutorials', () => {
+    setLocation('', '/tutorials');
+    expect(parseHashRoute()).toBe('/tutorials');
+    setLocation('', '/tutorials/');
+    expect(parseHashRoute()).toBe('/tutorials');
+    setLocation('', '/TUTORIALS');
+    expect(parseHashRoute()).toBe('/tutorials');
+    setLocation('#/tutorials', '/');
+    expect(parseHashRoute()).toBe('/tutorials');
+    setLocation('#/tutorials/', '/');
+    expect(parseHashRoute()).toBe('/tutorials');
+    // Extra segment is not a tutorials route (like /new/extra).
+    setLocation('#/tutorials/extra', '/');
+    expect(parseHashRoute()).toBe('/tutorials/extra');
   });
 
   test('hash still wins when both are present', () => {
@@ -227,7 +243,7 @@ describe('497 — hash-branch normalisation (parseHashRoute)', () => {
     expect(parseHashRoute()).toBe('/new');
   });
 
-  test('other hash paths are still returned verbatim (e.g. /tutorials → home)', () => {
+  test('other hash paths are still returned verbatim (e.g. /tutorials, /new/extra)', () => {
     setLocation('#/tutorials', '/');
     expect(parseHashRoute()).toBe('/tutorials');
     setLocation('#/new/extra', '/');
@@ -253,8 +269,9 @@ describe('498 — end-to-end routing: URL → parseHashRoute → renderPage matc
   // publish stays the parent's job, as in prior cycles.
   function resolvePage(route: string): string {
     if (route === '/new') return 'page:/new';
-    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
-      return 'page:home';
+    // Launch item 8: '/tutorials' is the tutorials page again, not home.
+    if (route === '/tutorials') {
+      return 'page:tutorials';
     }
     if (route.startsWith('/app/')) {
       const encodedRepo = route.slice('/app/'.length);
@@ -322,6 +339,11 @@ describe('498 — end-to-end routing: URL → parseHashRoute → renderPage matc
     expectPage('#/app/phone-agent', '/', '/app/phone-agent', 'detail:phone-agent');
     expectPage('#/app/AW', '/', '/app/AW', 'detail:-AW');
     expectPage('#/new', '/', '/new', 'page:/new');
+    // Launch item 8: the tutorials page, on both branches.
+    expectPage('#/tutorials', '/', '/tutorials', 'page:tutorials');
+    expectPage('#/tutorials/', '/', '/tutorials', 'page:tutorials');
+    expectPage('', '/tutorials', '/tutorials', 'page:tutorials');
+    expectPage('', '/tutorials/', '/tutorials', 'page:tutorials');
     expectPage('#/app/phone-agent/', '/', '/app/phone-agent', 'detail:phone-agent');
     expectPage('#/app/Phone-Agent', '/', '/app/phone-agent', 'detail:phone-agent');
     expectPage('#/app/phone-agent/extra', '/', '/app/phone-agent', 'detail:phone-agent');
@@ -443,8 +465,9 @@ describe('cycle 19 — O2 /new/ prefix casing + O3 encoded slash in a slug', () 
   // composition the app performs).
   function resolvePage(route: string): string {
     if (route === '/new') return 'page:/new';
-    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
-      return 'page:home';
+    // Launch item 8: '/tutorials' is the tutorials page again, not home.
+    if (route === '/tutorials') {
+      return 'page:tutorials';
     }
     if (route.startsWith('/app/')) {
       const encodedRepo = route.slice('/app/'.length);

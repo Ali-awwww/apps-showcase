@@ -165,7 +165,7 @@ export function shouldMarkRoomAsRead(
 export interface RoomMemberForMentions {
   userId?: string;
   name: string;
-  status: 'approved' | 'removed';
+  status: 'approved' | 'removed' | 'banned';
 }
 
 export interface ResolveRoomMentionsDeps {

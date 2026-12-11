@@ -55,6 +55,10 @@ export function buildSitemap(apps: LatestApp[]): string {
     .at(-1) ?? null;
   lines.push(urlEntry(`${SITE}/`, newest));
   lines.push(urlEntry(`${SITE}/#/new`, newest));
+  // SPEC-LAUNCH-ITEM3 §4: the legal pages are static content — they
+  // share the newest lastmod with the root.
+  lines.push(urlEntry(`${SITE}/#/privacy`, newest));
+  lines.push(urlEntry(`${SITE}/#/terms`, newest));
   for (const app of apps) {
     const slug = getAppRouteSlug(app.repo);
     lines.push(

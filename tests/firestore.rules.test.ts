@@ -112,8 +112,13 @@ describe('Firestore security rules & blueprint invariants', () => {
     expect(rulesText).toMatch(
       /match \/developerLogs\/\{logId\}[\s\S]*allow get:\s*if isValidId\(logId\) && isDeveloper\(\);[\s\S]*allow list:\s*if isDeveloper\(\);[\s\S]*allow update, delete:\s*if false;/
     );
-    expect(rulesText).toContain(
-      'existing().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code'
+    // LAUNCH-ITEM5: the tautological `existing().roomCode == ...` read
+    // gate is gone from messages list / presence get+list (it was true
+    // for every genuine doc); reads now use the approved-member anchor.
+    expect(rulesText).not.toContain('existing().roomCode ==');
+    expect(rulesText).toContain('function isApprovedRoomMember(roomId)');
+    expect(rulesText).toMatch(
+      /match \/messages\/\{messageId\}[\s\S]*allow list:\s*if isDeveloper\(\)\s*\|\| isRoomCreator\(roomId\)\s*\|\| isApprovedRoomMember\(roomId\);/
     );
     expect(rulesText).toContain(
       'incoming().roomCode == get(/databases/$(database)/documents/rooms/$(roomId)).data.code'
@@ -291,10 +296,13 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
     return db;
   }
 
-  test('correct roomCode allows listing messages, submitting joinRequest, and sending message; wrong roomCode is denied', () => {
+  test('correct roomCode allows submitting joinRequest and sending message; listing messages needs membership (LAUNCH-ITEM5); wrong roomCode is denied', () => {
     const db = buildSeedDatabase('LIVE99');
 
-    // Correct code allows listing messages
+    // LAUNCH-ITEM5: knowing the live code alone does NOT allow listing
+    // messages — only an approved member (anchor), the creator or the
+    // developer may list. The member/creator/developer positives live
+    // in the LAUNCH-ITEM5 test below.
     expect(
       evaluator.canList(
         db,
@@ -303,7 +311,7 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         { uid: VISITOR_UID },
         NOW
       )
-    ).toBe(true);
+    ).toBe(false);
 
     // Wrong code is denied for listing messages (even for an authenticated member)
     expect(
@@ -433,6 +441,123 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         },
         { uid: MEMBER_UID },
         [],
+        NOW
+      )
+    ).toBe(false);
+  });
+
+  test('LAUNCH-ITEM5: knowing the room code alone unlocks no message or presence reads — only approved members, creator, developer', () => {
+    const db = buildSeedDatabase('LIVE99');
+    // Approved member's synced anchor entry (same shape as the
+    // members-list anchor test) + a presence doc to read.
+    db.set(`users/${MEMBER_UID}/rooms/${ROOM_ID}`, {
+      roomId: ROOM_ID,
+      roomName: 'غرفة الاختبار',
+      role: 'member',
+      roomCode: 'LIVE99',
+      memberId: 'mem_member2',
+      memberName: 'خالد',
+      updatedAt: TS_OLD,
+    });
+    db.set(`rooms/${ROOM_ID}/presence/mem_member2`, {
+      memberId: 'mem_member2',
+      uid: MEMBER_UID,
+      name: 'خالد',
+      isCreator: false,
+      isOnline: true,
+      roomCode: 'LIVE99',
+      lastSeen: TS_OLD,
+    });
+
+    // 1. A signed-in stranger who knows the live code reads NOTHING.
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/messages`,
+        { roomCode: 'LIVE99' },
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/presence`,
+        { roomCode: 'LIVE99' },
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(false);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { uid: VISITOR_UID },
+        NOW
+      )
+    ).toBe(false);
+
+    // 2. Approved member (with anchor), creator and developer still read.
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/messages`,
+        { roomCode: 'LIVE99' },
+        { uid: MEMBER_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/messages`,
+        { roomCode: 'LIVE99' },
+        { uid: CREATOR_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/messages`,
+        { roomCode: 'LIVE99' },
+        { uid: DEVELOPER_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/presence`,
+        { roomCode: 'LIVE99' },
+        { uid: MEMBER_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { uid: MEMBER_UID },
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      evaluator.canGet(
+        db,
+        `rooms/${ROOM_ID}/presence/mem_member2`,
+        { uid: CREATOR_UID },
+        NOW
+      )
+    ).toBe(true);
+
+    // 3. A suspended account reads nothing even with the live code.
+    expect(
+      evaluator.canList(
+        db,
+        `rooms/${ROOM_ID}/messages`,
+        { roomCode: 'LIVE99' },
+        { uid: SUSPENDED_UID },
         NOW
       )
     ).toBe(false);
@@ -798,6 +923,9 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
       )
     ).toBe(true);
 
+    // LAUNCH-ITEM5: a stranger who knows the live code lists NOTHING
+    // (presence reads need the approved-member anchor, creator, or
+    // developer — the positives are asserted in the LAUNCH-ITEM5 test).
     expect(
       evaluator.canList(
         db,
@@ -806,7 +934,7 @@ describe('Firestore security rules behavioral evaluation (Prompt 11)', () => {
         { uid: OTHER_USER_UID },
         NOW
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(
       evaluator.canList(
         db,

@@ -30,6 +30,18 @@ const INSTALL_USAGE_HEADING_KEYWORDS = [
   'usage',
   'تشغيل',
   'البدء',
+  // Launch item 8 — user-facing usage sections that carry real start
+  // steps, not developer install: the market's buyer/shop-owner
+  // steps («للمشتري» / «لصاحب الدكان»), a «كيفية …» how-to section
+  // (accessibility activation, «كيفية الاستخدام») and a requirements
+  // section («المتطلبات» — e.g. the crash diagnoser's Shizuku setup).
+  // Developer-only sections are still excluded wholesale by
+  // DEV_SECTION_KEYWORDS below, and dev command lines by
+  // filterInstallLines.
+  'للمشتري',
+  'لصاحب الدكان',
+  'كيفية',
+  'المتطلبات',
 ];
 
 // Top-level install-section headings that are developer-only despite

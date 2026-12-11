@@ -10,6 +10,7 @@ import { AppGeometricIcon } from './AppGeometricIcon';
 import { ShareButton } from './ShareButton';
 import { buildAppShareUrl, buildShareText } from '../lib/share';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
+import { verifyDownload } from '../lib/downloadVerify';
 import { formatFileSize } from '../services/github';
 
 interface AppCardProps {
@@ -178,6 +179,19 @@ export function AppCard({
   const { status, release } = releaseState;
   const hasRelease = status === 'ready' && release !== null;
   const hasApk = hasRelease && Boolean(release.apkUrl);
+  // LAUNCH-ITEM6 — same gate as the detail page: a non-official APK
+  // URL is never rendered as a download link (no button, no open-app
+  // fallback). An official URL without a hash stays downloadable
+  // (unverified), exactly like the detail page.
+  const hasDownloadableApk =
+    hasApk &&
+    release !== null &&
+    verifyDownload({
+      repo: app.repo,
+      tag: release.tagName,
+      apkUrl: release.apkUrl,
+      apkSha256: release.apkSha256 ?? null,
+    }).status !== 'invalid';
   const isNew = hasRelease && release.isNew;
 
   // "Open the app" button: only on Android, only for apps shipped as Android
@@ -188,7 +202,7 @@ export function AppCard({
   // abu-jrin-market (1/5). No app has both — cycle 15, item 482
   // (Sibaq, the only app that had both, is retired).
   const showOpenApp =
-    isAndroid() && hasApk && Boolean(app.androidPackage) && Boolean(app.androidScheme);
+    isAndroid() && hasDownloadableApk && Boolean(app.androidPackage) && Boolean(app.androidScheme);
   // No full-width-download rule anymore (cycle 6): the old 434px rule
   // existed ONLY to keep Share from orphaning alone on row 3 of the
   // 5-button Android row (cycle 5, RESEARCH-4 C3). Share has now left
@@ -524,7 +538,7 @@ export function AppCard({
           above for the new wrap states. */}
       <div className="pt-4 border-t border-sky-400/15 space-y-2">
         <div className="flex flex-wrap items-stretch gap-2.5">
-        {hasApk && release?.apkUrl ? (
+        {hasDownloadableApk && release?.apkUrl ? (
           <a
             href={release.apkUrl}
             target="_blank"
@@ -559,7 +573,7 @@ export function AppCard({
             buttons: the download above and this play button. (The old
             code showed the web button only when there was no APK, so
             Sibaq — which has both — showed no play button at all.) */}
-        {hasApk && app.webUrl && (
+        {hasDownloadableApk && app.webUrl && (
           <a
             href={app.webUrl}
             target="_blank"
@@ -600,7 +614,7 @@ export function AppCard({
             that explicitly where the button would be, instead of
             pretending it exists on desktop. Only for apps that declare
             a custom scheme (phone-agent, sadiq-al-muslim, sibaq-al-maalumat). */}
-        {hasApk &&
+        {hasDownloadableApk &&
           app.androidPackage &&
           app.androidScheme &&
           !isAndroid() && (

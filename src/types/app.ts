@@ -23,11 +23,32 @@ export interface AppScreenshot {
   alt: string;
 }
 
+/** One sensitive permission the Android app really declares — read from
+ * the app's real AndroidManifest.xml (see SPEC-LAUNCH-ITEM4.md §2 for
+ * the per-app source). Nothing invented: `id` is the exact Android
+ * permission name as declared, except 'accessibility-service', which
+ * is the accessibility SERVICE declaration (not a uses-permission, but
+ * the most sensitive grant of all). `title` + `why` are one plain
+ * Arabic line each — what it is, and why the app really needs it. */
+export interface AppPermission {
+  id: string;
+  title: string;
+  why: string;
+}
+
 export interface AppDefinition {
   repo: string;
   name: string;
   category: AppCategory;
   iconId: AppIconId;
+  /** Curated Arabic keywords describing what the app DOES (launch
+   * item 8): matched by the home-page search at rank 1 — below the
+   * name/repo (0), above the README description/category (2). A word
+   * that is the app's category or part of its name is NOT a tag (the
+   * category and the name already match on their own). «برمجة» belongs
+   * only to the app whose real job is programming — never invent a tag
+   * to make a query hit. Optional so existing fixtures keep compiling. */
+  tags?: string[];
   /** Live web version URL, when the app is also published as a web app/game.
    * Verified live before setting (see the app's README / Pages deploy
    * workflow). Renders an "العب على الويب" button next to the APK download. */
@@ -39,6 +60,15 @@ export interface AppDefinition {
   androidPackage?: string;
   /** Custom URL scheme the Android app declares (intent-filter). Required for the "Open the app" button to launch it. */
   androidScheme?: string;
+  /** Sensitive permissions the app really declares, as structured
+   * entries (launch item 4, SPEC-LAUNCH-ITEM4.md): each entry is one
+   * permission from the app's real AndroidManifest.xml (or its
+   * accessibility service) with a plain-Arabic title + why. The
+   * detail page renders the «الصلاحيات» section from this list BEFORE
+   * the download button. An empty array means explicitly "no sensitive
+   * permissions" (family-games: fully offline by design); undefined
+   * means "not filled yet" and renders nothing. */
+  permissions?: AppPermission[];
   /** Real screenshots of the app, as structured entries (cycle 11,
    * backlog 405 — the ordering/caption mechanism, built before any
    * real image exists so the first screenshots render correctly):
@@ -96,6 +126,13 @@ export interface ParsedRelease {
   // detail page hides the line instead of showing a placeholder.
   // Optional so existing fixtures without the field keep compiling.
   apkSha256?: string | null;
+  // LAUNCH-ITEM6: the server's verdict — true only when the APK URL
+  // is official for this repo+tag AND apkSha256 is a 64-hex hash of
+  // the file at that URL. False / absent in the client-side GitHub
+  // fallback (it never carries a hash). The UI re-verifies from the
+  // same fields at render time (src/lib/downloadVerify.ts), so the
+  // flag is carried, not blindly trusted.
+  downloadVerified?: boolean | null;
   // Differential-update file (xdelta), when the release attaches one.
   // Null when there is none — the detail page renders the delta link
   // only when deltaUrl is present, so an absent field never shows a

@@ -473,6 +473,40 @@ export interface ChatStore {
     proofId: string,
     proofData: Record<string, unknown>
   ): Promise<boolean>;
+  // SPEC-LAUNCH-ITEM2 — ban: same shape as removeMemberBundle, but
+  // the member doc lands on status 'banned' (not 'removed'), so the
+  // join paths can refuse re-entry. The icon claim is released like
+  // a removal; the user_rooms pointer goes to role 'removed'.
+  banMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+  // SPEC-LAUNCH-ITEM2 — unban: the mirror image — status back to
+  // 'approved', pointer role back to 'member', history 'unbanned'.
+  unbanMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+  // SPEC-LAUNCH-ITEM2 — message reports (migration 0006). data:
+  // { messageId, reporterUid, reporterName, reason, details?, createdAt }.
+  // The reporter uid is stored (dedupe + audit) but NEVER returned by
+  // the list endpoint — listReports rows are mapped by the handler.
+  createReport(
+    roomId: string,
+    reportId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  listReports(roomId: string): Promise<FirestoreDoc[]>;
   updateRoomSettingsBundle(
     roomId: string,
     roomPatch: Record<string, unknown>,

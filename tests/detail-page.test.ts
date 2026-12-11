@@ -299,18 +299,29 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
       '<loc>https://apps-showcase.pages.dev/#/app/abu-jrin-market</loc>'
     );
     expect(xml).not.toContain('abu-jrin-market</loc><lastmod>');
-    // The checked-in file is a generated one, with all 7 lastmods
+    // The checked-in file is a generated one, with all 9 lastmods
     // (count dated entries — the header comment mentions <lastmod>
     // in prose once, so match the date form).
     // Cycle 16 slice 9: cycle 15 retired four apps, so the
     // regenerated file lists the 5 remaining apps only (root +
-    // #/new + 5 app pages = 7 lastmods, was 11). The retired slugs
-    // are pinned absent so a stale regeneration fails loudly.
+    // #/new + #/privacy + #/terms + 5 app pages = 9 lastmods, was 11).
+    // The retired slugs are pinned absent so a stale regeneration
+    // fails loudly.
     const checkedIn = readFileSync(
       new URL('../public/sitemap.xml', import.meta.url),
       'utf8'
     );
-    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(7);
+    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(9);
+    // SPEC-LAUNCH-ITEM3 §4: the legal pages are listed, sharing the
+    // newest lastmod with the root and #/new.
+    expect(checkedIn).toContain('#/privacy</loc><lastmod>2026-12-04</lastmod>');
+    expect(checkedIn).toContain('#/terms</loc><lastmod>2026-12-04</lastmod>');
+    expect(xml).toContain(
+      '<loc>https://apps-showcase.pages.dev/#/privacy</loc><lastmod>2026-12-04</lastmod>'
+    );
+    expect(xml).toContain(
+      '<loc>https://apps-showcase.pages.dev/#/terms</loc><lastmod>2026-12-04</lastmod>'
+    );
     // SECFIX-1 FIX-4: the internal comment block is gone from the
     // emitted XML (and from this checked-in file) — the file is plain
     // data now. The old assertion pinned 'GENERATED at build time';

@@ -66,7 +66,7 @@ const MEMBER3_UID = 'uid_member3';
 type CannedMember = {
   id: string;
   name: string;
-  status: 'approved';
+  status: 'approved' | 'banned';
   roomCode: string;
   isCreator: boolean;
   userId?: string;
@@ -134,6 +134,22 @@ const editCalls: Array<{ roomId: string; code: string; messageId: string; input:
 const deleteCalls: Array<{ roomId: string; code: string; messageId: string }> = [];
 const joinRequestsOpened: string[] = [];
 const removedMembers: string[] = [];
+const bannedMembers: string[] = [];
+const unbannedMembers: string[] = [];
+const reportCalls: Array<{
+  roomId: string;
+  messageId: string;
+  reason: string;
+  details?: string;
+}> = [];
+let cannedReports: Array<{
+  id: string;
+  messageId: string;
+  reporterName: string;
+  reason: 'spam' | 'abuse' | 'inappropriate' | 'other';
+  details?: string;
+  createdAt: Date;
+}> = [];
 // SPEC-JOINCODE-1.0.0 §7.2.4 — direct-join calls recorded for the
 // code-gate test below.
 const directJoinCalls: Array<{
@@ -215,6 +231,36 @@ mock.module('../src/services/rooms', () => ({
   ) => {
     removedMembers.push(member.id);
   },
+  banMember: async (
+    _roomId: string,
+    _code: string,
+    _token: string,
+    member: CannedMember
+  ) => {
+    bannedMembers.push(member.id);
+  },
+  unbanMember: async (
+    _roomId: string,
+    _code: string,
+    _token: string,
+    member: CannedMember
+  ) => {
+    unbannedMembers.push(member.id);
+  },
+  REPORT_REASON_LABELS: {
+    spam: 'إزعاج أو بريد مزعج',
+    abuse: 'إساءة أو مضايقة',
+    inappropriate: 'محتوى غير لائق',
+    other: 'أخرى',
+  },
+  submitRoomReport: async (
+    roomId: string,
+    input: { messageId: string; reason: string; details?: string }
+  ) => {
+    reportCalls.push({ roomId, ...input });
+    return { reportId: 'rep_1' };
+  },
+  listRoomReports: async () => cannedReports,
   repairRoomCodeSync: async () => ({
     code: ROOM_CODE,
     updatedMembersCount: 0,
@@ -561,6 +607,10 @@ afterEach(async () => {
   deleteCalls.length = 0;
   joinRequestsOpened.length = 0;
   removedMembers.length = 0;
+  bannedMembers.length = 0;
+  unbannedMembers.length = 0;
+  reportCalls.length = 0;
+  cannedReports = [];
   directJoinCalls.length = 0;
   scrollIntoViewCalls.length = 0;
   scrollToCalls.length = 0;
@@ -771,18 +821,117 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
     expect(othersTexts).not.toContain('تعديل');
   });
 
-  test('as a plain member: another’s message shows رد only', async () => {
+  test('as a plain member: another’s message shows رد + إبلاغ', async () => {
     await mountAsMember();
     const othersTexts = actionButtons(messageLi('msg_2')).map((b) =>
       b.textContent?.trim()
     );
-    expect(othersTexts).toEqual(['رد']);
+    // SPEC-LAUNCH-ITEM2: every member can report another's message.
+    expect(othersTexts).toEqual(['رد', 'إبلاغ']);
     const ownTexts = actionButtons(messageLi('msg_1')).map((b) =>
       b.textContent?.trim()
     );
     expect(ownTexts).toContain('رد');
     expect(ownTexts).toContain('تعديل');
     expect(ownTexts).toContain('حذف');
+  });
+
+  test('report: إبلاغ opens the reason panel; send calls the service and confirms', async () => {
+    await mountAsMember();
+    // msg_2 is another member's message (علي) for the viewer (خالد).
+    await click(buttonWithText(messageLi('msg_2'), 'إبلاغ'));
+    const row = messageLi('msg_2');
+    expect(row.textContent).toContain('الإبلاغ عن هذه الرسالة');
+    expect(row.textContent).toContain('بلاغك سري');
+    await click(buttonWithText(row, 'إرسال البلاغ'));
+    expect(reportCalls).toEqual([
+      { roomId: ROOM_ID, messageId: 'msg_2', reason: 'abuse' },
+    ]);
+    expect(messageLi('msg_2').textContent).toContain(
+      'تم إرسال البلاغ. شكراً لك.'
+    );
+  });
+
+  test('report: no إبلاغ button on my own message', async () => {
+    await mountAsMember();
+    const ownTexts = actionButtons(messageLi('msg_1')).map((b) =>
+      b.textContent?.trim()
+    );
+    expect(ownTexts).not.toContain('إبلاغ');
+  });
+
+  test('ban: two-step confirm in the members panel calls banMember', async () => {
+    await mountRoomPage();
+    await click(
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
+    );
+    const panel = document.querySelector('#room-members-panel')!;
+    const khaledRow = Array.from(panel.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes('خالد')
+    )!;
+    const banBtn = Array.from(khaledRow.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'حظر'
+    )!;
+    await click(banBtn);
+    expect(bannedMembers).toHaveLength(0);
+    const confirmBtn = Array.from(khaledRow.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'تأكيد الحظر؟'
+    )!;
+    await click(confirmBtn);
+    expect(bannedMembers).toEqual(['mem_2']);
+  });
+
+  test('unban: a banned member shows in محظورون with إلغاء الحظر', async () => {
+    cannedMembers = [
+      ...defaultMembers(),
+      makeMember({
+        id: 'mem_banned',
+        name: 'محظور',
+        status: 'banned',
+        userId: 'uid_banned',
+      }),
+    ];
+    await mountRoomPage();
+    await click(
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
+    );
+    const panel = document.querySelector('#room-members-panel')!;
+    expect(panel.textContent).toContain('محظورون');
+    expect(panel.textContent).toContain('محظور');
+    const bannedRow = Array.from(panel.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes('محظور')
+    )!;
+    const unbanBtn = Array.from(bannedRow.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'إلغاء الحظر'
+    )!;
+    await click(unbanBtn);
+    expect(unbannedMembers).toEqual(['mem_banned']);
+  });
+
+  test('reports section (creator): lists reports with reason + reporter', async () => {
+    cannedReports = [
+      {
+        id: 'rep_1',
+        messageId: 'msg_1',
+        reporterName: 'سارة',
+        reason: 'abuse',
+        createdAt: new Date('2026-01-01T00:05:00Z'),
+      },
+    ];
+    await mountRoomPage();
+    await click(
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
+    );
+    await act(async () => {
+      await sleep(20);
+    });
+    const section = document.querySelector(
+      'section[aria-label="بلاغات الغرفة"]'
+    )!;
+    expect(section).not.toBeNull();
+    expect(section.textContent).toContain('أهلا بالجميع');
+    expect(section.textContent).toContain('إساءة أو مضايقة');
+    expect(section.textContent).toContain('سارة');
   });
 
   test('delete: two-step confirm, then the message vanishes with no placeholder', async () => {

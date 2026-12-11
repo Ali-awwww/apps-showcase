@@ -478,7 +478,7 @@ function newLogId(): string {
     : `log_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
 
-async function writeUserDeleteAudit(
+export async function writeUserDeleteAudit(
   store: any,
   entry: {
     action: string;

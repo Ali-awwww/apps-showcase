@@ -12,12 +12,18 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { AppGeometricIcon } from '../components/AppGeometricIcon';
+import {
+  AppPermissions,
+  ReportIssueButton,
+  SideloadWarning,
+} from '../components/AppPermissions';
 import { MarkdownContent, renderInlineMarkdown } from '../components/MarkdownContent';
 import { QrCodeBox } from '../components/QrCodeBox';
 import { ReleaseNotes, extractStandingInfo, firstVisibleBullet } from '../components/ReleaseNotes';
 import { ShareButton } from '../components/ShareButton';
 import { buildAppShareUrl, buildShareText, copyText } from '../lib/share';
 import { APPS_CATALOG, getAppRouteSlug, getRepoGithubUrl, getWebButtonLabel, isRetiredSlug } from '../data/apps';
+import { isOfficialApkUrl, isOfficialDeltaUrl, verifyDownload } from '../lib/downloadVerify';
 import { buildOpenAppIntentUrl, isAndroid } from '../lib/openApp';
 import { sortScreenshots } from '../lib/screenshots';
 import { formatFileSize, isLargeApkDownload } from '../services/github';
@@ -153,6 +159,24 @@ export function AppDetailPage({
   const { status, release, errorMessage } = releaseState;
   const hasRelease = status === 'ready' && release !== null;
   const hasApk = hasRelease && Boolean(release.apkUrl);
+  // LAUNCH-ITEM6 — verification before the download button: the link
+  // must be the official GitHub release asset of this repo+tag, and
+  // the SHA-256 must be present for the 'verified' state. An official
+  // link without a hash is 'unverified' (button stays, with a note —
+  // hashing is lazy, so a missing hash never breaks the download);
+  // a non-official link is 'invalid' and is never rendered anywhere
+  // (no button, no QR, no copy, no open-app fallback).
+  const downloadCheck =
+    hasRelease && release
+      ? verifyDownload({
+          repo: app.repo,
+          tag: release.tagName,
+          apkUrl: release.apkUrl,
+          apkSha256: release.apkSha256 ?? null,
+        })
+      : { status: 'invalid' as const, reason: 'no-url' };
+  const hasDownloadableApk =
+    hasApk && downloadCheck.status !== 'invalid';
   const apkSizeLabel = hasRelease ? formatFileSize(release.apkSizeBytes) : null;
   // Cycle 30, item 280: strictly above 50 MiB (isLargeApkDownload) — no
   // live APK triggers this today (largest live: Vibe, ~23.8 MB), so the
@@ -160,6 +184,17 @@ export function AppDetailPage({
   const showLargeApkWarning =
     hasRelease && isLargeApkDownload(release.apkSizeBytes);
   const hasDelta = hasRelease && Boolean(release.deltaUrl);
+  // LAUNCH-ITEM6: a delta file is a download link too — shown only
+  // when it is the official .delta asset of this repo+tag.
+  const hasOfficialDelta =
+    hasDelta &&
+    Boolean(release?.deltaUrl) &&
+    Boolean(release?.tagName) &&
+    isOfficialDeltaUrl(
+      app.repo,
+      release?.tagName as string,
+      release?.deltaUrl ?? null
+    );
   const deltaSizeLabel = hasRelease ? formatFileSize(release.deltaSizeBytes) : null;
   const githubRepoUrl = getRepoGithubUrl(app.repo);
 
@@ -172,10 +207,13 @@ export function AppDetailPage({
     ? buildOpenAppIntentUrl(
         app.androidScheme as string,
         app.androidPackage as string,
-        release?.apkUrl ??
-          (isDeveloper
+        // LAUNCH-ITEM6: the fallback is the APK URL only when it is a
+        // downloadable (official) one — never an unverified link.
+        hasDownloadableApk && release?.apkUrl
+          ? release.apkUrl
+          : isDeveloper
             ? `${githubRepoUrl}/releases`
-            : buildAppShareUrl(getAppRouteSlug(app.repo))),
+            : buildAppShareUrl(getAppRouteSlug(app.repo)),
       )
     : null;
 
@@ -622,10 +660,18 @@ export function AppDetailPage({
           </div>
         )}
 
+        {/* Launch item 4 (SPEC-LAUNCH-ITEM4): the permissions section
+            sits BEFORE the download block — the visitor reads what the
+            app asks for before pressing download. */}
+        <AppPermissions permissions={app.permissions} />
+
         <div className="pt-5 border-t border-sky-400/15 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-6">
           <div className="flex-1 space-y-3">
-            {hasApk && release?.apkUrl ? (
+            {hasDownloadableApk && release?.apkUrl ? (
               <>
+                {/* Launch item 4: sideload warning BEFORE the download
+                    buttons — the file comes from outside Google Play. */}
+                <SideloadWarning />
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                   <a
                     href={release.apkUrl}
@@ -698,6 +744,23 @@ export function AppDetailPage({
                     {release.apkSha256}
                   </p>
                 )}
+                {/* LAUNCH-ITEM6: verification state, next to the button
+                    that it gates. 'verified' = official URL + 64-hex
+                    hash of the file at that URL. 'unverified' = official
+                    URL but the hash is not available yet (hashing is
+                    lazy — the download still works, and the visitor is
+                    told to check the URL before installing). */}
+                {downloadCheck.status === 'verified' && (
+                  <p className="text-xs sm:text-sm text-emerald-300">
+                    تم التحقق من الرابط والبصمة
+                  </p>
+                )}
+                {downloadCheck.status === 'unverified' && (
+                  <p className="text-xs sm:text-sm text-amber-200/90">
+                    البصمة غير متوفرة بعد — تأكد أن الرابط يبدأ بـ
+                    github.com/Ali-awwww قبل التثبيت.
+                  </p>
+                )}
                 {/* Cycle 30, item 280: large-file Wi-Fi warning — shown
                     ONLY when the APK is strictly above 50 MiB
                     (isLargeApkDownload). It carries the real size label
@@ -725,7 +788,7 @@ export function AppDetailPage({
                     it never replaces the full APK above. When the field
                     is absent (no delta asset, or an old KV cache entry
                     that predates it) nothing renders here — no dead link. */}
-                {hasDelta && release?.deltaUrl && (
+                {hasOfficialDelta && release?.deltaUrl && (
                   <div className="space-y-1">
                     {/* The delta filename is long (36 chars, ~302px in
                         JetBrains Mono @14px) and the link used to be a
@@ -795,6 +858,26 @@ export function AppDetailPage({
                   )}
                 </div>
               </>
+            ) : hasApk ? (
+              // LAUNCH-ITEM6: the release carries an APK URL that is NOT
+              // the official GitHub asset of this repo+tag — no button,
+              // no QR, no copy, and the URL itself is never printed.
+              // The visitor is told plainly instead of seeing a dead
+              // or misleading download.
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="w-full sm:w-auto min-h-[54px] px-8 py-3.5 rounded-xl font-bold text-base bg-slate-900 text-slate-400 border border-slate-700 cursor-not-allowed inline-flex items-center justify-center"
+                >
+                  تحميل غير متاح
+                </button>
+                <p className="text-xs sm:text-sm text-amber-200/90">
+                  رابط التحميل غير رسمي — لن يعرض الموقع هذا الرابط.
+                  راجع صفحة الإصدار على GitHub للتأكد.
+                </p>
+              </div>
             ) : app.webUrl ? (
               <div className="space-y-2">
                 <a
@@ -843,7 +926,7 @@ export function AppDetailPage({
               encoding the WEB url (kind="web", its own caption) — never
               the APK url twice. Stacked vertically so two 176px boxes
               never overflow a 360px viewport side by side. */}
-          {hasApk && release?.apkUrl && (
+          {hasDownloadableApk && release?.apkUrl && (
             <div className="flex flex-col gap-3 shrink-0">
               <QrCodeBox url={release.apkUrl} appName={app.name} />
               {app.webUrl && (
@@ -852,6 +935,10 @@ export function AppDetailPage({
             </div>
           )}
         </div>
+
+        {/* Launch item 4: report-a-problem opens the app repo's GitHub
+            Issues page (the existing channel — no new backend). */}
+        <ReportIssueButton repo={app.repo} />
       </section>
 
       {/* Two-column grid only when both sections exist; with the features
@@ -1094,6 +1181,18 @@ export function AppDetailPage({
                         const rowKey =
                           prev.tag ?? prev.publishedAt ?? prev.repo;
                         const isExpanded = expandedPrev.has(rowKey);
+                        // LAUNCH-ITEM6: an old release's APK link renders
+                        // only when it is the official GitHub asset of
+                        // this repo+tag (previous releases carry no hash,
+                        // so the URL check is the whole gate here).
+                        const prevApkOfficial =
+                          Boolean(prev.apkUrl) &&
+                          Boolean(prev.tag) &&
+                          isOfficialApkUrl(
+                            app.repo,
+                            prev.tag as string,
+                            prev.apkUrl
+                          );
                         // Cycle 14, 476: one-line preview — the first
                         // VISIBLE bullet of this row (same pipeline as
                         // the expanded notes, with the same next-older
@@ -1186,7 +1285,7 @@ export function AppDetailPage({
                                     />
                                   </button>
                                 )}
-                                {prev.apkUrl && (
+                                {prevApkOfficial && prev.apkUrl && (
                                   <a
                                     href={prev.apkUrl}
                                     target="_blank"

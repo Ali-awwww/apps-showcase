@@ -34,6 +34,11 @@ export interface ServerLatestApp {
   // server-side. Absent (undefined) in old KV cache entries — the
   // conversion below tolerates that with `?? null`.
   apkSha256?: string | null;
+  // LAUNCH-ITEM6: the server's verdict — true only when the APK URL
+  // is official for this repo+tag AND apkSha256 is a 64-hex hash of
+  // the file at that URL. Absent (undefined) in old KV cache entries —
+  // the conversion below tolerates that with `?? null`.
+  downloadVerified?: boolean | null;
   // Differential-update file (xdelta), when the release attaches one.
   // May be absent (undefined) in old KV cache entries (key v1) that
   // predate the field — the conversion below tolerates that with `?? null`.
@@ -95,6 +100,7 @@ function serverItemToReleaseState(item: ServerLatestApp): RepoReleaseState {
       apkSizeBytes: item.apkSizeBytes,
       apkDownloadCount: item.apkDownloadCount ?? null,
       apkSha256: item.apkSha256 ?? null,
+      downloadVerified: item.downloadVerified ?? null,
       deltaUrl: item.deltaUrl ?? null,
       deltaName: item.deltaName ?? null,
       deltaSizeBytes: item.deltaSizeBytes ?? null,

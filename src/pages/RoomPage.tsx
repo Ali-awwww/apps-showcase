@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Download,
+  Flag,
   Info,
   KeyRound,
   Link2,
@@ -117,7 +118,12 @@ import {
   markRoomPresenceOffline,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
+  banMember,
+  listRoomReports,
   removeMember,
+  unbanMember,
+  REPORT_REASON_LABELS,
+  submitRoomReport,
   repairRoomCodeSync,
   resolveCreatorDirectEntry,
   saveVisitorSessionForRoom,
@@ -134,7 +140,9 @@ import {
   upsertRoomPresence,
   verifyRoomCodeAndFetchMembers,
   type CreatorRoomSession,
+  type ReportReason,
   type RoomMemberRecord,
+  type RoomReportRecord,
   type RoomMessageRecord,
   type RoomSearchResult,
   type RoomTypingEntry,
@@ -159,6 +167,7 @@ type GateStep =
   | 'pending_approval'
   | 'rejected'
   | 'removed'
+  | 'banned'
   | 'unlocked';
 
 interface RoomPageProps {
@@ -386,6 +395,22 @@ export function RoomPage({
   const [messageActionBusyId, setMessageActionBusyId] = useState<string | null>(
     null
   );
+  // SPEC-LAUNCH-ITEM2: reporting a message — session-only state, never
+  // persisted. The reporter's identity never leaves the client except
+  // to the server; the UI shows only the confirmation.
+  const [reportingMessageId, setReportingMessageId] = useState<string | null>(
+    null
+  );
+  const [reportReason, setReportReason] = useState<ReportReason>('abuse');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportedMessageIds, setReportedMessageIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [reportError, setReportError] = useState<{
+    messageId: string;
+    text: string;
+  } | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
@@ -467,6 +492,7 @@ export function RoomPage({
       gateStep !== 'code' &&
       gateStep !== 'rejected' &&
       gateStep !== 'removed' &&
+      gateStep !== 'banned' &&
       !onboardingDoneLocally &&
       !hasCompletedRoomProfile(authSession.profile)
   );
@@ -551,9 +577,12 @@ export function RoomPage({
             member.roomCode || syncedUserRoom.roomCode
           );
           setVerifiedCode(liveCode);
-          if (member.status === 'removed' && !member.isCreator) {
+          if (
+            (member.status === 'removed' || member.status === 'banned') &&
+            !member.isCreator
+          ) {
             setActiveMember(member);
-            setGateStep('removed');
+            setGateStep(member.status === 'banned' ? 'banned' : 'removed');
             if (authSession.user) {
               void upsertUserRoomEntry(authSession.user.uid, {
                 roomId,
@@ -810,7 +839,10 @@ export function RoomPage({
       if (nextCode !== verifiedCode) {
         setVerifiedCode(nextCode);
       }
-      if (updated.status === 'removed' && !updated.isCreator) {
+      if (
+        (updated.status === 'removed' || updated.status === 'banned') &&
+        !updated.isCreator
+      ) {
         saveVisitorSessionForRoom({
           roomId,
           code: nextCode,
@@ -827,7 +859,7 @@ export function RoomPage({
           memberName: updated.name,
         });
         setActiveMember(updated);
-        setGateStep('removed');
+        setGateStep(updated.status === 'banned' ? 'banned' : 'removed');
       } else {
         if (!updated.isCreator) {
           saveVisitorSessionForRoom({
@@ -889,7 +921,11 @@ export function RoomPage({
               // tick is what expels a removed member from the UI.
               if (activeMember && !activeMember.isCreator) {
                 const mine = list.find((m) => m.id === activeMember.id);
-                if (!mine || mine.status === 'removed') {
+                if (
+                  !mine ||
+                  mine.status === 'removed' ||
+                  mine.status === 'banned'
+                ) {
                   handleOwnMemberUpdate(
                     mine ?? { ...activeMember, status: 'removed' as const }
                   );
@@ -1469,6 +1505,10 @@ export function RoomPage({
       return 'joined';
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      if (msg === 'تم حظرك من هذه الغرفة.') {
+        setGateStep('banned');
+        return 'removed';
+      }
       if (msg === 'تم إخراجك من هذه الغرفة.') {
         setGateStep('removed');
         return 'removed';
@@ -1587,8 +1627,11 @@ export function RoomPage({
             setGateStep('unlocked');
             return;
           }
-          if (found && found.status === 'removed') {
-            setGateStep('removed');
+          if (
+            found &&
+            (found.status === 'removed' || found.status === 'banned')
+          ) {
+            setGateStep(found.status === 'banned' ? 'banned' : 'removed');
             return;
           }
         }
@@ -1610,8 +1653,11 @@ export function RoomPage({
             setGateStep('unlocked');
             return;
           }
-          if (found && found.status === 'removed') {
-            setGateStep('removed');
+          if (
+            found &&
+            (found.status === 'removed' || found.status === 'banned')
+          ) {
+            setGateStep(found.status === 'banned' ? 'banned' : 'removed');
             return;
           }
         }
@@ -2140,6 +2186,110 @@ export function RoomPage({
       setMemberBusyId(null);
     }
   };
+
+  const handleCreatorBanMember = async (member: RoomMemberRecord) => {
+    if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
+    setMemberBusyId(member.id);
+    setMemberActionError(null);
+    try {
+      await banMember(
+        roomId,
+        verifiedCode,
+        savedCreatorSession.creatorToken,
+        member
+      );
+      // A ban frees the icon too (the server releases the claim;
+      // the client mirrors the remove path best-effort).
+      if (member.avatarType === 'icon' && member.avatarIcon) {
+        void releaseIconClaim(roomId, member.avatarIcon);
+      }
+    } catch {
+      setMemberActionError('تعذر حظر العضو.');
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
+
+  const handleCreatorUnbanMember = async (member: RoomMemberRecord) => {
+    if (!savedCreatorSession || !verifiedCode || memberBusyId) return;
+    setMemberBusyId(member.id);
+    setMemberActionError(null);
+    try {
+      await unbanMember(
+        roomId,
+        verifiedCode,
+        savedCreatorSession.creatorToken,
+        member
+      );
+    } catch {
+      setMemberActionError('تعذر إلغاء حظر العضو.');
+    } finally {
+      setMemberBusyId(null);
+    }
+  };
+
+  // SPEC-LAUNCH-ITEM2: report a message. One decision per screen: the
+  // reason picker is a small inline panel under the message; success
+  // shows one confirmation line and disables the button for that
+  // message. The reporter's identity is never shown to anyone.
+  const handleSubmitReport = async (msg: RoomMessageRecord) => {
+    if (reportBusy) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      await submitRoomReport(roomId, {
+        messageId: msg.id,
+        reason: reportReason,
+        ...(reportDetails.trim() ? { details: reportDetails.trim() } : {}),
+      });
+      setReportedMessageIds((prev) => new Set(prev).add(msg.id));
+      setReportingMessageId(null);
+      setReportDetails('');
+    } catch (err) {
+      setReportError({
+        messageId: msg.id,
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر إرسال البلاغ.',
+      });
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
+  const bannedMembers = useMemo(
+    () => members.filter((m) => m.status === 'banned'),
+    [members]
+  );
+
+  // SPEC-LAUNCH-ITEM2: the creator's reports list — loaded when the
+  // info screen opens, creator only. The reporter NAME is shown;
+  // the reporter uid never reaches the client at all.
+  const [roomReports, setRoomReports] = useState<RoomReportRecord[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState<string | null>(null);
+  useEffect(() => {
+    if (roomView !== 'info' || !isCreatorActive || gateStep !== 'unlocked') {
+      return;
+    }
+    let cancelled = false;
+    setReportsLoading(true);
+    setReportsError(null);
+    listRoomReports(roomId)
+      .then((reports) => {
+        if (!cancelled) setRoomReports(reports);
+      })
+      .catch(() => {
+        if (!cancelled) setReportsError('تعذر تحميل البلاغات.');
+      })
+      .finally(() => {
+        if (!cancelled) setReportsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomView, isCreatorActive, gateStep, roomId]);
 
   // SPEC-CHATAPI-1.0.0 §9 F5: change my icon in this room (claim the
   // new icon first, then move, then release the old one). REV-B1: the
@@ -2714,7 +2864,105 @@ export function RoomPage({
                               حذف
                             </button>
                           ))}
+                        {!isOwn && !reportedMessageIds.has(msg.id) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportingMessageId(
+                                reportingMessageId === msg.id ? null : msg.id
+                              );
+                              setReportReason('abuse');
+                              setReportError(null);
+                            }}
+                            aria-label={`الإبلاغ عن رسالة ${msg.senderName}`}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold text-amber-300 hover:text-amber-100 hover:bg-amber-400/10 transition-colors inline-flex items-center gap-1"
+                          >
+                            <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>إبلاغ</span>
+                          </button>
+                        )}
+                        {reportedMessageIds.has(msg.id) && (
+                          <span className="text-xs font-semibold text-emerald-300">
+                            تم إرسال البلاغ. شكراً لك.
+                          </span>
+                        )}
                       </div>
+                      {reportingMessageId === msg.id && (
+                        <div className="rounded-xl bg-[#071127] border border-amber-400/30 p-3 space-y-2">
+                          <p className="text-xs font-bold text-amber-200">
+                            الإبلاغ عن هذه الرسالة
+                          </p>
+                          <div
+                            className="flex flex-wrap gap-2"
+                            role="group"
+                            aria-label="سبب البلاغ"
+                          >
+                            {(
+                              Object.keys(
+                                REPORT_REASON_LABELS
+                              ) as ReportReason[]
+                            ).map((reason) => (
+                              <button
+                                key={reason}
+                                type="button"
+                                aria-pressed={reportReason === reason}
+                                onClick={() => setReportReason(reason)}
+                                className={`min-h-[32px] px-3 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                                  reportReason === reason
+                                    ? 'bg-amber-500/25 border-amber-300/60 text-amber-100'
+                                    : 'bg-[#050d20] border-sky-400/25 text-slate-300 hover:border-amber-400/50 hover:text-white'
+                                }`}
+                              >
+                                {REPORT_REASON_LABELS[reason]}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="text"
+                            value={reportDetails}
+                            onChange={(e) => setReportDetails(e.target.value)}
+                            maxLength={200}
+                            placeholder="ملاحظة اختيارية (حتى 200 حرف)"
+                            aria-label="ملاحظة البلاغ"
+                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-xs focus:border-[#00b4ff] focus:outline-none"
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleSubmitReport(msg)}
+                              disabled={reportBusy}
+                              className="min-h-[36px] px-4 py-1.5 rounded-xl bg-amber-500/25 border border-amber-300/50 text-amber-100 hover:bg-amber-500/35 text-xs font-bold inline-flex items-center justify-center disabled:opacity-60"
+                            >
+                              <span>
+                                {reportBusy ? 'جاري الإرسال...' : 'إرسال البلاغ'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReportingMessageId(null);
+                                setReportError(null);
+                              }}
+                              disabled={reportBusy}
+                              className="min-h-[36px] px-4 py-1.5 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center justify-center disabled:opacity-60"
+                            >
+                              <span>إلغاء</span>
+                            </button>
+                          </div>
+                          {reportError &&
+                            reportError.messageId === msg.id && (
+                              <p
+                                role="alert"
+                                className="text-xs text-rose-200"
+                              >
+                                {reportError.text}
+                              </p>
+                            )}
+                          <p className="text-[11px] text-slate-400">
+                            بلاغك سري — لا يعرف أحد أنك المُبلِغ.
+                          </p>
+                        </div>
+                      )}
                     </>
                   )}
                   {messageActionError &&
@@ -3218,6 +3466,13 @@ export function RoomPage({
           onRemoveMember={(member) =>
             void handleCreatorRemoveMember(member)
           }
+          bannedMembers={bannedMembers}
+          onBanMember={(member) =>
+            void handleCreatorBanMember(member)
+          }
+          onUnbanMember={(member) =>
+            void handleCreatorUnbanMember(member)
+          }
           activeMemberId={activeMember?.id}
           activeMemberIconId={
             activeMember?.avatarType === 'icon'
@@ -3230,6 +3485,67 @@ export function RoomPage({
           iconError={iconError}
           onChangeIcon={(iconId) => void handleChangeMyIcon(iconId)}
         />
+
+        {isCreatorActive && (
+          <section
+            aria-label="بلاغات الغرفة"
+            className="mt-6 pt-5 border-t border-sky-400/20 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 font-display font-bold text-base sm:text-lg text-white">
+                <Flag className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                <span>البلاغات</span>
+              </h2>
+              <span className="text-xs font-mono-tabular text-slate-400">
+                {roomReports.length}
+              </span>
+            </div>
+            {reportsLoading ? (
+              <p className="text-sm text-slate-400">جاري تحميل البلاغات...</p>
+            ) : reportsError ? (
+              <p role="alert" className="text-sm text-rose-200">
+                {reportsError}
+              </p>
+            ) : roomReports.length === 0 ? (
+              <p className="text-sm text-slate-400">لا توجد بلاغات.</p>
+            ) : (
+              <ul className="space-y-2">
+                {roomReports.map((report) => {
+                  const reported = messagesById.get(report.messageId);
+                  const snippet = reported?.text
+                    ? reported.text.slice(0, 80)
+                    : reported?.mediaType === 'video'
+                      ? 'فيديو'
+                      : reported
+                        ? 'صورة'
+                        : 'رسالة غير متوفرة';
+                  return (
+                    <li
+                      key={report.id}
+                      className="rounded-xl bg-[#071127]/80 border border-amber-400/20 px-3 py-2 space-y-1"
+                    >
+                      <p className="text-sm text-slate-100 break-words">
+                        {snippet}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        {REPORT_REASON_LABELS[report.reason]} · أبلغ عنه{' '}
+                        {report.reporterName}
+                        {report.createdAt
+                          ? ` · ${formatMessageTime(report.createdAt)}`
+                          : ''}
+                      </p>
+                      {report.details && (
+                        <p className="text-xs text-slate-300 break-words">
+                          {report.details}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
 
         {isCreatorActive && (
           <button
@@ -3581,6 +3897,33 @@ export function RoomPage({
               className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/30 bg-[#081530] text-sky-200 hover:text-white text-sm font-medium"
             >
               تقديم طلب جديد
+            </button>
+          </div>
+        </section>
+      )}
+
+      {gateStep === 'banned' && (
+        <section
+          role="alert"
+          className="cyber-card rounded-2xl p-8 text-center space-y-4 border-rose-400/40"
+        >
+          <UserMinus
+            className="w-10 h-10 text-rose-400 mx-auto"
+            aria-hidden="true"
+          />
+          <h2 className="font-display text-2xl font-bold text-rose-200">
+            تم حظرك من الغرفة
+          </h2>
+          <p className="text-sm sm:text-base text-slate-300">
+            قام منشئ الغرفة بحظرك، ولا يمكنك الدخول إليها مجدداً.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onBackRooms}
+              className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm"
+            >
+              العودة إلى غرف الدردشة
             </button>
           </div>
         </section>

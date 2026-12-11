@@ -799,6 +799,71 @@ export class FirestoreChatStore implements ChatStore {
     await this.releaseIconClaim(roomId, memberId);
     return true;
   }
+  // SPEC-LAUNCH-ITEM2 — ban/unban mirror removeMemberBundle (same
+  // sequential writes the reference store already uses there).
+  async banMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean> {
+    await this.patchRoomMember(roomId, memberId, {
+      status: 'banned',
+      updatedAt: historyData.ts,
+    });
+    if (uid) {
+      const entry = await this.getUserRoomEntry(uid, roomId);
+      if (entry) {
+        await this.putUserRoomEntry(uid, roomId, { ...entry.data, role: 'removed' });
+      }
+    }
+    await this.createMemberHistory(roomId, historyId, historyData);
+    await this.createCreatorProof(roomId, proofId, proofData);
+    await this.releaseIconClaim(roomId, memberId);
+    return true;
+  }
+  async unbanMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean> {
+    await this.patchRoomMember(roomId, memberId, {
+      status: 'approved',
+      updatedAt: historyData.ts,
+    });
+    if (uid) {
+      const entry = await this.getUserRoomEntry(uid, roomId);
+      if (entry) {
+        await this.putUserRoomEntry(uid, roomId, { ...entry.data, role: 'member' });
+      }
+    }
+    await this.createMemberHistory(roomId, historyId, historyData);
+    await this.createCreatorProof(roomId, proofId, proofData);
+    return true;
+  }
+  // SPEC-LAUNCH-ITEM2 — reports live under rooms/{roomId}/reports.
+  async createReport(
+    roomId: string,
+    reportId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean> {
+    return firestoreRestCreate(
+      this.rest,
+      `rooms/${roomId}/reports`,
+      reportId,
+      data
+    );
+  }
+  listReports(roomId: string): Promise<FirestoreDoc[]> {
+    return firestoreRestListAll(this.rest, `rooms/${roomId}/reports`);
+  }
   async updateRoomSettingsBundle(
     roomId: string,
     roomPatch: Record<string, unknown>,

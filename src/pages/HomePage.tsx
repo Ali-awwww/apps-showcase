@@ -264,6 +264,15 @@ export function HomePage({
               url={buildPlatformShareUrl()}
               label="شارك المنصة"
             />
+            {/* Launch item 8: plain hash link — the hashchange handler
+                routes '#/tutorials' to the tutorials page, so no new
+                prop is needed here. */}
+            <a
+              href="#/tutorials"
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#081530] border border-sky-400/35 hover:border-[#00b4ff] text-sky-200 hover:text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              شروحات التطبيقات
+            </a>
           </div>
         </div>
       </section>

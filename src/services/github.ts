@@ -1,5 +1,10 @@
 import { GITHUB_OWNER } from '../data/apps';
 import {
+  isOfficialApkUrl,
+  isOfficialDeltaUrl,
+  isOfficialReleasePageUrl,
+} from '../lib/downloadVerify';
+import {
   AppDefinition,
   GitHubReleaseRaw,
   ParsedRelease,
@@ -84,7 +89,17 @@ export function isLargeApkDownload(bytes: number | null): boolean {
 // can never disagree.
 // Exported for tests (cycle 41): the arm64 rule is unit-proven in
 // tests/arm64-apk-pick.test.ts.
-export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
+// LAUNCH-ITEM6: when `repo` is given, a picked asset URL that is not
+// the official release asset of that repo+tag is dropped to null —
+// the same rule the server applies in parseReleaseRaw, so the two
+// parse sites can never disagree about which links are servable.
+// Without `repo` (legacy unit-test call shape) no validation is
+// possible and the payload is returned as before; production callers
+// (fetchRepoLatestRelease) always pass the repo.
+export function parseReleasePayload(
+  raw: GitHubReleaseRaw,
+  repo?: string
+): ParsedRelease {
   const assets = Array.isArray(raw.assets) ? raw.assets : [];
   const apkAsset =
     assets.find(
@@ -117,27 +132,60 @@ export function parseReleasePayload(raw: GitHubReleaseRaw): ParsedRelease {
         typeof asset.browser_download_url === 'string'
     ) ?? null;
 
+  // LAUNCH-ITEM6: validate the picked URLs when the repo is known
+  // (see the note on the function signature above).
+  const tag = raw.tag_name || '';
+  const apkUrl =
+    apkAsset && repo && tag
+      ? isOfficialApkUrl(repo, tag, apkAsset.browser_download_url)
+        ? apkAsset.browser_download_url
+        : null
+      : apkAsset
+        ? apkAsset.browser_download_url
+        : null;
+  const deltaUrl =
+    deltaAsset && repo && tag
+      ? isOfficialDeltaUrl(repo, tag, deltaAsset.browser_download_url)
+        ? deltaAsset.browser_download_url
+        : null
+      : deltaAsset
+        ? deltaAsset.browser_download_url
+        : null;
+  const htmlUrl =
+    repo && tag && typeof raw.html_url === 'string' && raw.html_url !== ''
+      ? isOfficialReleasePageUrl(repo, tag, raw.html_url)
+        ? raw.html_url
+        : ''
+      : raw.html_url || '';
+
   return {
     tagName: raw.tag_name || '',
     publishedAt: raw.published_at || '',
     formattedDate: raw.published_at ? formatArabicDate(raw.published_at) : '',
     body: typeof raw.body === 'string' ? raw.body.trim() : '',
-    htmlUrl: raw.html_url || '',
-    apkUrl: apkAsset ? apkAsset.browser_download_url : null,
-    apkName: apkAsset ? apkAsset.name : null,
-    apkSizeBytes: apkAsset && typeof apkAsset.size === 'number' ? apkAsset.size : null,
+    htmlUrl,
+    apkUrl,
+    apkName: apkUrl ? apkAsset?.name ?? null : null,
+    apkSizeBytes:
+      apkUrl && apkAsset && typeof apkAsset.size === 'number'
+        ? apkAsset.size
+        : null,
     apkDownloadCount:
-      apkAsset && typeof apkAsset.download_count === 'number'
+      apkUrl && apkAsset && typeof apkAsset.download_count === 'number'
         ? apkAsset.download_count
         : null,
     // SECFIX-1 FIX-5: the client-side GitHub fallback cannot hash the
     // APK — only /api/latest carries apkSha256. Null here, never a
     // placeholder.
     apkSha256: null,
-    deltaUrl: deltaAsset ? deltaAsset.browser_download_url : null,
-    deltaName: deltaAsset ? deltaAsset.name : null,
+    // LAUNCH-ITEM6: no hash in this path, so never verified.
+    downloadVerified: false,
+    deltaUrl,
+    deltaName: deltaUrl ? deltaAsset?.name ?? null : null,
     deltaSizeBytes:
-      deltaAsset && typeof deltaAsset.size === 'number' ? deltaAsset.size : null,
+      deltaUrl && deltaAsset && typeof deltaAsset.size === 'number'
+        ? deltaAsset.size
+        : null,
     isNew: raw.published_at ? isWithinLastSevenDays(raw.published_at) : false,
   };
 }
@@ -190,7 +238,7 @@ export async function fetchRepoLatestRelease(
     const data = (await response.json()) as GitHubReleaseRaw;
     return {
       status: 'ready',
-      release: parseReleasePayload(data),
+      release: parseReleasePayload(data, repo),
       errorReason: null,
       errorMessage: null,
     };

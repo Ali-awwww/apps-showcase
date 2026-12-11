@@ -27,6 +27,7 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
   // in both branches (pinned by the 489/497 tests) — so it can never
   // be '/whats-new'. Removed; zero rendered-output change.
   const isNew = currentPath === '/new';
+  const isTutorials = currentPath === '/tutorials';
   const isRooms =
     currentPath === '/rooms' ||
     currentPath === '/create-room' ||
@@ -96,6 +97,22 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
             }`}
           >
             ما الجديد
+          </a>
+          {/* Launch item 8: the tutorials page — one short tutorial per
+              app, from its real README. */}
+          <a
+            href="#/tutorials"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/tutorials');
+            }}
+            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              isTutorials
+                ? 'border-[#00b4ff] text-sky-300'
+                : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
+            }`}
+          >
+            الشروحات
           </a>
           <a
             href="#/rooms"

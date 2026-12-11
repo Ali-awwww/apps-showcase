@@ -17,8 +17,98 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'وكيل الهاتف',
     category: 'أدوات',
     iconId: 'phone-agent',
+    // Launch item 8: curated keywords for what the app does (never
+    // the category or part of the name — those already match).
+    tags: ['أوامر صوتية', 'أتمتة', 'تنظيم التطبيقات', 'منبه', 'تذكير', 'مساعد ذكي'],
     androidPackage: 'com.aistudio.phoneagent.wakeel',
     androidScheme: 'phoneagent',
+    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main
+    // (2026-12-11) + the README's own six-permission list + the
+    // accessibility config (screen reading + gestures + screenshots).
+    // Plumbing excluded per SPEC §3: FOREGROUND_SERVICE*,
+    // WAKE_LOCK, VIBRATE, ACCESS_NETWORK_STATE.
+    permissions: [
+      {
+        id: 'accessibility-service',
+        title: 'خدمة إمكانية الوصول',
+        why: 'يقرأ عناصر الشاشة (النصوص والأزرار) ليتحقق من كل خطوة قبل تنفيذها، ويضغط ويمرّر بموافقتك، وقد يلتقط صورة للشاشة للتحقق فقط.',
+      },
+      {
+        id: 'android.permission.RECORD_AUDIO',
+        title: 'الميكروفون',
+        why: 'يسمع أوامرك الصوتية بالعربية وينفذها.',
+      },
+      {
+        id: 'android.permission.QUERY_ALL_PACKAGES',
+        title: 'قائمة التطبيقات المثبّتة',
+        why: 'يعرض تطبيقاتك ويرتّبها ويبحث فيها ويفتحها لك.',
+      },
+      {
+        id: 'android.permission.PACKAGE_USAGE_STATS',
+        title: 'إحصائيات استخدام التطبيقات',
+        why: 'يعرف أي التطبيقات لم تستخدمها منذ مدة ليقترح إخفاءها.',
+      },
+      {
+        id: 'android.permission.POST_NOTIFICATIONS',
+        title: 'الإشعارات',
+        why: 'يُظهر تنبيهات التذكيرات والمنبهات التي ضبطتها.',
+      },
+      {
+        id: 'android.permission.SCHEDULE_EXACT_ALARM',
+        title: 'المنبهات الدقيقة',
+        why: 'يضبط منبهاتك وتذكيراتك في وقتها المحدد بالضبط.',
+      },
+      {
+        id: 'com.android.alarm.permission.SET_ALARM',
+        title: 'ضبط المنبه',
+        why: 'يضيف منبهاً إلى تطبيق الساعة في هاتفك.',
+      },
+      {
+        id: 'android.permission.MANAGE_EXTERNAL_STORAGE',
+        title: 'الوصول إلى كل الملفات',
+        why: 'يصل إلى ملفات جهازك عندما تطلب منه مهمة تتعلق بملف.',
+      },
+      {
+        id: 'android.permission.SYSTEM_ALERT_WINDOW',
+        title: 'العرض فوق التطبيقات الأخرى',
+        why: 'يُظهر نافذة الوكيل فوق أي تطبيق تستخدمه لتتحدث معه دون مغادرة تطبيقك.',
+      },
+      {
+        id: 'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+        title: 'العمل دون قيود البطارية',
+        why: 'حتى لا يوقف النظام خدمة الاستماع والمنبهات لتوفير البطارية.',
+      },
+      {
+        id: 'android.permission.RECEIVE_BOOT_COMPLETED',
+        title: 'البدء عند تشغيل الهاتف',
+        why: 'يعيد تشغيل خدمة الوكيل والتذكيرات بعد إعادة تشغيل الهاتف.',
+      },
+      {
+        id: 'android.permission.USE_BIOMETRIC',
+        title: 'البصمة',
+        why: 'يسمح للتطبيق بطلب التحقق ببصمتك عند الحاجة.',
+      },
+      {
+        id: 'android.permission.USE_FINGERPRINT',
+        title: 'بصمة الإصبع (الاسم القديم)',
+        why: 'الاسم القديم لإذن البصمة في إصدارات أندرويد السابقة.',
+      },
+      {
+        id: 'android.permission.WRITE_SETTINGS',
+        title: 'تغيير إعدادات النظام',
+        why: 'يغيّر إعدادات مثل الصوت أو السطوع عندما تطلب منه ذلك.',
+      },
+      {
+        id: 'android.permission.MODIFY_AUDIO_SETTINGS',
+        title: 'إعدادات الصوت',
+        why: 'يضبط الصوت أثناء تنفيذ أوامرك الصوتية.',
+      },
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'يرسل طلباتك إلى الذكاء الاصطناعي (Gemini) ويعيد إجاباته.',
+      },
+    ],
   },
   {
     repo: 'abu-jrin-market',
@@ -30,31 +120,125 @@ export const APPS_CATALOG: AppDefinition[] = [
     webUrl: 'https://ali-awwww.github.io/abu-jrin-market/',
     // Not a game: the button reads "افتح نسخة الويب", not "العب على الويب".
     webLabel: 'افتح نسخة الويب',
+    // Launch item 8 tags: what the app does (buyer price comparison
+    // across the village shops, WhatsApp booking, village map).
+    tags: ['دكاكين', 'مقارنة الأسعار', 'خريطة', 'واتساب'],
     androidPackage: 'com.abujrin.market',
     // No androidScheme: the repo ships no AndroidManifest and its
     // capacitor.config.ts only sets server.androidScheme "https" (the
     // WebView serving scheme, not a deep link). No deep-link scheme is
     // declared anywhere, so there is no "Open the app" button for it.
+    // Launch item 4 — no committed manifest: INTERNET is the Capacitor
+    // default, RECORD_AUDIO comes from the @capacitor-community/
+    // speech-recognition dependency (its own manifest declares it).
+    permissions: [
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'لعرض منتجات السوق وصورها.',
+      },
+      {
+        id: 'android.permission.RECORD_AUDIO',
+        title: 'الميكروفون',
+        why: 'للبحث الصوتي عن المنتجات فقط عندما تضغط زر الميكروفون.',
+      },
+    ],
   },
   {
     repo: '-Vibe-coding',
     name: 'فيب كودينغ',
     category: 'تطوير',
     iconId: '-Vibe-coding',
+    // Launch item 8 tags: the one app whose real job is programming —
+    // «برمجة» matches here and nowhere else (crash-diagnoser's README
+    // says «دون أن تكون مطوّراً»; phone-agent is a personal assistant).
+    tags: ['برمجة', 'تحليل الأعطال', 'ذكاء اصطناعي', 'مطورين'],
     androidPackage: 'com.aistudio.crashintelligence.vyfrip',
     // No androidScheme: the app declares no `vibecoding` scheme. Its only
     // custom scheme is its own package id, bound to host `auth` and the
     // fixed paths /recovery and /email-confirmation (OAuth callback) — a
     // generic open intent could never match it. No "Open the app" button.
+    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main
+    // + MyAppsDiagnosisAccessibilityService.kt (reads the current screen
+    // to detect crash/ANR dialogs; never reads passwords).
+    permissions: [
+      {
+        id: 'accessibility-service',
+        title: 'خدمة إمكانية الوصول',
+        why: 'يقرأ الشاشة الحالية لاكتشاف حوار انهيار أو تجمّد التطبيق وتشخيص سببه، ولا يقرأ كلمات المرور أبداً.',
+      },
+      {
+        id: 'android.permission.POST_NOTIFICATIONS',
+        title: 'الإشعارات',
+        why: 'يُعلمك عند اكتشاف عطل أو انتهاء التشخيص.',
+      },
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'لجلب المحتوى من الإنترنت عند الحاجة.',
+      },
+    ],
   },
   {
     repo: '-AW',
     name: 'AW',
     category: 'أدوات',
     iconId: '-AW',
+    // Launch item 8 tags.
+    tags: ['مشغل وسائط', 'فيديو', 'موسيقى', 'صوتيات', 'قوائم تشغيل', 'دون اتصال'],
     androidPackage: 'com.aistudio.awplayer.kxmpzq',
     // No androidScheme: the manifest declares no custom URL scheme at
     // all (launcher + media session only). No "Open the app" button.
+    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main.
+    // FOREGROUND_SERVICE_MEDIA_PLAYBACK is the one foreground-service
+    // type shown: it is why playback keeps going in the background.
+    permissions: [
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'لبثّ الوسائط وتحميل بياناتها.',
+      },
+      {
+        id: 'android.permission.READ_MEDIA_AUDIO',
+        title: 'ملفات الصوت',
+        why: 'يجد ملفات الصوت في جهازك ويشغّلها.',
+      },
+      {
+        id: 'android.permission.READ_MEDIA_VIDEO',
+        title: 'ملفات الفيديو',
+        why: 'يجد ملفات الفيديو في جهازك ويشغّلها.',
+      },
+      {
+        id: 'android.permission.READ_EXTERNAL_STORAGE',
+        title: 'قراءة الملفات (الاسم القديم)',
+        why: 'الاسم القديم لإذن قراءة ملفات الوسائط في إصدارات أندرويد السابقة.',
+      },
+      {
+        id: 'android.permission.WRITE_EXTERNAL_STORAGE',
+        title: 'حفظ الملفات (الاسم القديم)',
+        why: 'الاسم القديم لإذن حفظ ملفات الوسائط في إصدارات أندرويد السابقة.',
+      },
+      {
+        id: 'android.permission.MODIFY_AUDIO_SETTINGS',
+        title: 'إعدادات الصوت',
+        why: 'يضبط صوت التشغيل ومسارات الصوت.',
+      },
+      {
+        id: 'android.permission.POST_NOTIFICATIONS',
+        title: 'الإشعارات',
+        why: 'يُظهر شريط التحكم بالتشغيل في الإشعارات.',
+      },
+      {
+        id: 'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+        title: 'العمل دون قيود البطارية',
+        why: 'حتى لا يوقف النظام التشغيل في الخلفية لتوفير البطارية.',
+      },
+      {
+        id: 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+        title: 'التشغيل في الخلفية',
+        why: 'يواصل تشغيل الصوت والفيديو وأنت تستخدم تطبيقاً آخر.',
+      },
+    ],
   },
   {
     // Present in the live deployed bundle but missing from this checkout —
@@ -65,7 +249,27 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'مشخّص الكراش',
     category: 'أدوات',
     iconId: 'crash-diagnoser',
+    // Launch item 8 tags.
+    tags: ['تشخيص الأعطال', 'كراش', 'سجل الأعطال', 'شيزوكو'],
     androidPackage: 'com.aistudio.crashdiagnoser',
+    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main.
+    permissions: [
+      {
+        id: 'android.permission.QUERY_ALL_PACKAGES',
+        title: 'قائمة التطبيقات المثبّتة',
+        why: 'يعرف أي تطبيق تعطّل ليشخّص سببه.',
+      },
+      {
+        id: 'android.permission.POST_NOTIFICATIONS',
+        title: 'الإشعارات',
+        why: 'يُعلمك عند اكتشاف عطل أو انتهاء التشخيص.',
+      },
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'لجلب المحتوى من الإنترنت عند الحاجة.',
+      },
+    ],
   },
   {
     // Cycle 40, backlog 564: the family 4-player mini-games app.
@@ -78,7 +282,13 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'تحدي العائلة',
     category: 'ألعاب',
     iconId: 'family-games',
+    // Launch item 8 tags.
+    tags: ['عائلة', 'لاعبين', 'بطولة', 'روبوت', 'دون اتصال'],
     androidPackage: 'com.aistudio.familygames',
+    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main:
+    // zero uses-permission — fully offline by design (the manifest's own
+    // comment: no ads can load, no data can leave the device).
+    permissions: [],
   },
   {
     // صديق المسلم — Mushaf app, restored to the showcase by Ali's
@@ -89,8 +299,36 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'صديق المسلم',
     category: 'أدوات',
     iconId: 'sadiq-al-muslim',
+    // Launch item 8 tags.
+    tags: ['قرآن', 'مصحف', 'تلاوة', 'تفسير', 'ختمة', 'قراء'],
     androidPackage: 'com.sadiqalmuslim.app',
     androidScheme: 'sadiqalmuslim',
+    // Launch item 4 — source: android/app/src/main/AndroidManifest.xml
+    // on main (the Flutter manifest; namespace/applicationId
+    // com.sadiqalmuslim.app in android/app/build.gradle.kts). The stale
+    // app/src/main/AndroidManifest.xml (old native shell) is ignored.
+    permissions: [
+      {
+        id: 'android.permission.POST_NOTIFICATIONS',
+        title: 'الإشعارات',
+        why: 'ليُنبّهك في أوقات الصلاة والتذكيرات التي ضبطتها.',
+      },
+      {
+        id: 'android.permission.SCHEDULE_EXACT_ALARM',
+        title: 'المنبهات الدقيقة',
+        why: 'ليُنبّهك في وقت الصلاة المحدد بالضبط.',
+      },
+      {
+        id: 'android.permission.RECEIVE_BOOT_COMPLETED',
+        title: 'البدء عند تشغيل الهاتف',
+        why: 'يعيد ضبط منبهات الصلاة بعد إعادة تشغيل الهاتف.',
+      },
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'لجلب المحتوى من الإنترنت عند الحاجة.',
+      },
+    ],
   },
   {
     // سباق المعلومات — quiz game, restored to the showcase by Ali's
@@ -103,9 +341,20 @@ export const APPS_CATALOG: AppDefinition[] = [
     name: 'سباق المعلومات',
     category: 'ألعاب',
     iconId: 'sibaq-al-maalumat',
+    // Launch item 8 tags.
+    tags: ['أسئلة', 'معلومات إسلامية', 'سباق', 'تحدي يومي', 'بطولة', 'فقه', 'حديث', 'سيرة'],
     webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/',
     androidPackage: 'com.sibaqalmaalumat.app',
     androidScheme: 'sibaqalmaalumat',
+    // Launch item 4 — source: android/app/src/main/AndroidManifest.xml
+    // on main: INTERNET only.
+    permissions: [
+      {
+        id: 'android.permission.INTERNET',
+        title: 'الاتصال بالإنترنت',
+        why: 'للاتصال بالإنترنت للعب الجماعي وتحميل الأسئلة.',
+      },
+    ],
   },
 ];
 

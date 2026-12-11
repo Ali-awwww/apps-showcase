@@ -14,7 +14,10 @@ const MA_RELEASE = {
   assets: [
     {
       name: 'app-release.apk',
-      browser_download_url: 'https://example.invalid/market.apk',
+      // LAUNCH-ITEM6: fixtures must be official GitHub release URLs —
+      // parseReleaseRaw drops any other host to null.
+      browser_download_url:
+        'https://github.com/Ali-awwww/abu-jrin-market/releases/download/v1.5.10/app-release.apk',
       size: 3525057,
       // Cycle 8, (ح4) 335: GitHub's per-asset download count.
       download_count: 1234,
@@ -30,7 +33,9 @@ const MA_RELEASE_OLD = {
   assets: [
     {
       name: 'app-release.apk',
-      browser_download_url: 'https://example.invalid/market-old.apk',
+      // LAUNCH-ITEM6: official GitHub release URL (see MA_RELEASE).
+      browser_download_url:
+        'https://github.com/Ali-awwww/abu-jrin-market/releases/download/v1.5.9/app-release.apk',
       size: 3400000,
     },
   ],
@@ -66,7 +71,9 @@ describe('getRepoReleases', () => {
     expect(result.source).toBe('live');
     expect(result.fetchError).toBe(false);
     expect(result.items.map((i) => i.tag)).toEqual(['v1.5.10', 'v1.5.9']);
-    expect(result.items[0].apkUrl).toBe('https://example.invalid/market.apk');
+    expect(result.items[0].apkUrl).toBe(
+      'https://github.com/Ali-awwww/abu-jrin-market/releases/download/v1.5.10/app-release.apk'
+    );
     expect(result.items[0].apkSizeBytes).toBe(3525057);
     expect(result.items[0].hasRelease).toBe(true);
     // Cycle 8, (ح4) 335: the APK asset's download_count is kept.

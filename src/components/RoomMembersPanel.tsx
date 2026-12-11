@@ -1,4 +1,5 @@
-import { UserCheck, UserMinus, Users, X } from 'lucide-react';
+import { Ban, ShieldCheck, UserCheck, UserMinus, Users, X } from 'lucide-react';
+import { useState } from 'react';
 import type { RoomMemberPanelEntry } from '../lib/presence';
 import { PRESET_AVATAR_ICONS } from '../lib/avatars';
 import type { RoomMemberRecord } from '../services/rooms';
@@ -22,6 +23,12 @@ interface RoomMembersPanelProps {
   memberActionError?: string | null;
   onOpenJoinRequests?: () => void;
   onRemoveMember?: (member: RoomMemberRecord) => void;
+  // SPEC-LAUNCH-ITEM2: ban (two taps to confirm — it blocks re-entry)
+  // and unban. Banned members never appear in `entries` (the panel
+  // only lists approved members); they arrive separately.
+  bannedMembers?: RoomMemberRecord[];
+  onBanMember?: (member: RoomMemberRecord) => void;
+  onUnbanMember?: (member: RoomMemberRecord) => void;
   // SPEC-CHATAPI-1.0.0 §9 F5: «تغيير أيقونتي في هذه الغرفة» — the
   // viewer picks a free preset icon; used ones are greyed out.
   activeMemberId?: string;
@@ -43,6 +50,9 @@ export function RoomMembersPanel({
   memberActionError,
   onOpenJoinRequests,
   onRemoveMember,
+  bannedMembers,
+  onBanMember,
+  onUnbanMember,
   activeMemberId,
   activeMemberIconId,
   usedIconIds,
@@ -59,6 +69,9 @@ export function RoomMembersPanel({
   const showCreatorControls = Boolean(
     isCreator && members && onRemoveMember
   );
+  // SPEC-LAUNCH-ITEM2: two-tap confirm for the ban only (unban is
+  // reversible with one tap). Local state — never persisted.
+  const [confirmingBanId, setConfirmingBanId] = useState<string | null>(null);
   return (
     <div
       id="room-members-panel"
@@ -236,6 +249,43 @@ export function RoomMembersPanel({
                         <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>إخراج</span>
                       </button>
+                      {onBanMember &&
+                        (confirmingBanId === entry.memberId ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmingBanId(null);
+                                onBanMember(record);
+                              }}
+                              disabled={isBusy}
+                              className="min-h-[38px] px-3 py-1 rounded-xl border border-red-400/60 bg-red-900/60 hover:bg-red-800/70 text-red-100 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                            >
+                              <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {isBusy ? 'جاري الحظر...' : 'تأكيد الحظر؟'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmingBanId(null)}
+                              disabled={isBusy}
+                              className="min-h-[38px] px-3 py-1 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-200 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                            >
+                              <span>إلغاء</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingBanId(entry.memberId)}
+                            disabled={isBusy}
+                            className="min-h-[38px] px-3 py-1 rounded-xl border border-amber-400/40 bg-amber-950/40 hover:bg-amber-900/60 text-amber-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                          >
+                            <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>حظر</span>
+                          </button>
+                        ))}
                     </div>
                   )}
                 </li>
@@ -244,6 +294,59 @@ export function RoomMembersPanel({
           </ul>
         )}
       </div>
+
+      {/* SPEC-LAUNCH-ITEM2: banned members — creator only, so the ban
+          can be lifted. Ordinary members never see this section. */}
+      {isCreator && bannedMembers && bannedMembers.length > 0 && (
+        <div className="rounded-xl bg-[#050d20]/85 border border-red-400/25 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display font-bold text-sm text-red-300">
+              محظورون
+            </h3>
+            <span className="text-xs font-mono-tabular text-slate-400">
+              {bannedMembers.length}
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            المحظور لا يرى الغرفة ولا يستطيع العودة إليها حتى تُلغي حظره.
+          </p>
+          <ul className="space-y-2">
+            {bannedMembers.map((member) => {
+              const isBusy = memberBusyId === member.id;
+              return (
+                <li
+                  key={member.id}
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl bg-[#071127]/80 border border-red-400/15 px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <MemberAvatar
+                      name={member.name}
+                      avatarType={member.avatarType}
+                      avatarIcon={member.avatarIcon}
+                      avatarUrl={member.avatarUrl}
+                      size="sm"
+                    />
+                    <p className="font-display font-bold text-sm text-slate-100 truncate">
+                      {member.name}
+                    </p>
+                  </div>
+                  {onUnbanMember && (
+                    <button
+                      type="button"
+                      onClick={() => onUnbanMember(member)}
+                      disabled={isBusy}
+                      className="min-h-[38px] px-3 py-1 rounded-xl border border-emerald-400/40 bg-emerald-950/40 hover:bg-emerald-900/60 text-emerald-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 self-start sm:self-auto"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isBusy ? 'جاري...' : 'إلغاء الحظر'}</span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

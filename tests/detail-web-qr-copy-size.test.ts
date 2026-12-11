@@ -83,7 +83,10 @@ afterAll(() => {
 const MARKET_APK_URL =
   'https://github.com/Ali-awwww/abu-jrin-market/releases/download/v1.0.0/app.apk';
 const PHONE_APK_URL =
-  'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.28/app.apk';
+  // LAUNCH-ITEM6: the URL tag must match the fixture's tagName v1.0.0
+  // (the old v1.0.28 URL was inconsistent with it — the allowlist now
+  // catches that class of mismatch).
+  'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.0/app.apk';
 
 // 87.69 MB as the item quotes it (87.69 * 1024 * 1024, rounded).
 const BIG_APK_BYTES = 91_951_514;

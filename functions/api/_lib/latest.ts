@@ -90,6 +90,123 @@ export function resolveRepoParam(param: string): string | null {
   return null;
 }
 
+// LAUNCH-ITEM6 — official download-URL allowlist (server mirror of
+// src/lib/downloadVerify.ts — the Functions bundle cannot import src/,
+// so the two copies must stay in sync; the launch-item6 test pins
+// them against each other). A release asset URL is official only when
+// it is exactly
+// https://github.com/Ali-awwww/<repo>/releases/download/<tag>/<file>
+// for this repo+tag — any other host, owner, repo, tag, or a query
+// string fails. parseReleaseRaw drops non-official URLs to null, so a
+// tampered GitHub payload can never smuggle a download link through.
+const OFFICIAL_OWNER_FOLDED = 'ali-awwww';
+
+function officialPathSegments(url: string | null | undefined): string[] | null {
+  if (typeof url !== 'string' || url.length === 0) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (parsed.hostname !== 'github.com') {
+    return null;
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    return null;
+  }
+  return parsed.pathname
+    .split('/')
+    .filter((s) => s.length > 0)
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    });
+}
+
+function isOfficialReleaseAsset(
+  repo: string,
+  tag: string,
+  url: string | null | undefined,
+  fileSuffix: string
+): boolean {
+  const segments = officialPathSegments(url);
+  if (segments === null || segments.length !== 6) {
+    return false;
+  }
+  const [owner, urlRepo, releases, download, urlTag, file] = segments;
+  return (
+    owner.toLowerCase() === OFFICIAL_OWNER_FOLDED &&
+    urlRepo === repo &&
+    releases === 'releases' &&
+    download === 'download' &&
+    urlTag === tag &&
+    file.length > fileSuffix.length &&
+    file.toLowerCase().endsWith(fileSuffix)
+  );
+}
+
+export function isOfficialApkUrl(
+  repo: string,
+  tag: string,
+  url: string | null | undefined
+): boolean {
+  return isOfficialReleaseAsset(repo, tag, url, '.apk');
+}
+
+export function isOfficialDeltaUrl(
+  repo: string,
+  tag: string,
+  url: string | null | undefined
+): boolean {
+  return isOfficialReleaseAsset(repo, tag, url, '.delta');
+}
+
+export function isOfficialReleasePageUrl(
+  repo: string,
+  tag: string,
+  url: string | null | undefined
+): boolean {
+  const segments = officialPathSegments(url);
+  if (segments === null || segments.length !== 5) {
+    return false;
+  }
+  const [owner, urlRepo, releases, tagWord, urlTag] = segments;
+  return (
+    owner.toLowerCase() === OFFICIAL_OWNER_FOLDED &&
+    urlRepo === repo &&
+    releases === 'releases' &&
+    tagWord === 'tag' &&
+    urlTag === tag
+  );
+}
+
+// LAUNCH-ITEM6 — a release is download-verified only when its APK URL
+// is official for this repo+tag AND a 64-hex SHA-256 is present (the
+// hash is computed server-side from the file at that URL, so the two
+// are bound together). A missing hash is unverified, never verified.
+export function computeDownloadVerified(item: {
+  repo: string;
+  tag: string | null;
+  apkUrl: string | null;
+  apkSha256: string | null | undefined;
+}): boolean {
+  return (
+    item.tag !== null &&
+    isOfficialApkUrl(item.repo, item.tag, item.apkUrl) &&
+    typeof item.apkSha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(item.apkSha256)
+  );
+}
+
 export interface LatestReleaseItem {
   repo: string;
   name: string;
@@ -118,6 +235,11 @@ export interface LatestReleaseItem {
   // apkDownloadCount: old KV cache entries predate the field — the
   // buildSnapshot normalisation below turns undefined into null.
   apkSha256?: string | null;
+  // LAUNCH-ITEM6: true only when the APK URL is official for this
+  // repo+tag AND apkSha256 is a 64-hex hash of the file at that URL
+  // (see computeDownloadVerified). Optional like apkSha256: old KV
+  // cache entries predate the field — buildSnapshot derives it below.
+  downloadVerified?: boolean | null;
   // Differential-update file (xdelta), when the release attaches one
   // (e.g. <new-tag>-from-<old-tag>.delta — the shape of a delta
   // filename; no remaining app has shipped one yet, so no live
@@ -332,6 +454,25 @@ export function parseReleaseRaw(
         typeof a.browser_download_url === 'string'
     ) ?? null;
   const { damascus, damascusDate } = formatDamascus(publishedAt);
+  // LAUNCH-ITEM6: a picked asset URL that is not the official release
+  // asset of this repo+tag is dropped to null — it never reaches a
+  // download button. GitHub only ever returns the official form, so a
+  // mismatch means a tampered payload, never a legitimate asset.
+  const apkUrl =
+    apk?.browser_download_url &&
+    isOfficialApkUrl(meta.repo, raw.tag_name, apk.browser_download_url)
+      ? apk.browser_download_url
+      : null;
+  const deltaUrl =
+    delta?.browser_download_url &&
+    isOfficialDeltaUrl(meta.repo, raw.tag_name, delta.browser_download_url)
+      ? delta.browser_download_url
+      : null;
+  const htmlUrl =
+    typeof raw.html_url === 'string' &&
+    isOfficialReleasePageUrl(meta.repo, raw.tag_name, raw.html_url)
+      ? raw.html_url
+      : null;
   return {
     repo: meta.repo,
     name: meta.name,
@@ -342,20 +483,25 @@ export function parseReleaseRaw(
     damascus,
     damascusDate,
     relative: formatAgo(Date.now() - new Date(publishedAt).getTime(), 'منذ'),
-    apkUrl: apk?.browser_download_url ?? null,
-    apkName: apk?.name ?? null,
-    apkSizeBytes: typeof apk?.size === 'number' ? apk.size : null,
+    apkUrl,
+    apkName: apkUrl ? apk?.name ?? null : null,
+    apkSizeBytes: apkUrl && typeof apk?.size === 'number' ? apk.size : null,
     apkDownloadCount:
-      typeof apk?.download_count === 'number' ? apk.download_count : null,
+      apkUrl && typeof apk?.download_count === 'number'
+        ? apk.download_count
+        : null,
     // FIX-5: hashing happens later, in attachApkHashes — parsing alone
     // never downloads the APK.
     apkSha256: null,
-    deltaUrl: delta?.browser_download_url ?? null,
-    deltaName: delta?.name ?? null,
-    deltaSizeBytes: typeof delta?.size === 'number' ? delta.size : null,
+    // LAUNCH-ITEM6: no hash yet at parse time, so never verified yet.
+    downloadVerified: false,
+    deltaUrl,
+    deltaName: deltaUrl ? delta?.name ?? null : null,
+    deltaSizeBytes:
+      deltaUrl && typeof delta?.size === 'number' ? delta.size : null,
     webUrl: meta.webUrl ?? null,
     androidScheme: meta.androidScheme ?? null,
-    htmlUrl: typeof raw.html_url === 'string' ? raw.html_url : null,
+    htmlUrl,
     // Full release body, never truncated: the old `.slice(0, 1500)`
     // cap cut changelogs mid-sentence in the served data itself
     // (Mushaf v1.4.16: 1,828 chars on GitHub, exactly 1,500 here).
@@ -395,6 +541,7 @@ async function fetchOneRelease(
     apkSizeBytes: null,
     apkDownloadCount: null,
     apkSha256: null,
+    downloadVerified: false,
     deltaUrl: null,
     deltaName: null,
     deltaSizeBytes: null,
@@ -470,6 +617,17 @@ export function buildSnapshot(
       apkDownloadCount: item.apkDownloadCount ?? null,
       // SECFIX-1 FIX-5: old KV cache entries predate the hash field.
       apkSha256: item.apkSha256 ?? null,
+      // LAUNCH-ITEM6: old KV cache entries predate the flag — derive
+      // it from the URL + hash when absent, so a cached verified
+      // release stays verified and an unverified one stays unverified.
+      downloadVerified:
+        item.downloadVerified ??
+        computeDownloadVerified({
+          repo: item.repo,
+          tag: item.tag,
+          apkUrl: item.apkUrl,
+          apkSha256: item.apkSha256 ?? null,
+        }),
       webUrl: item.webUrl ?? meta?.webUrl ?? null,
       androidScheme: item.androidScheme ?? meta?.androidScheme ?? null,
       // Old KV cache entries predate the cycle-7 fetchError flag: an
@@ -583,14 +741,21 @@ export async function attachApkHashes(
   const out: LatestReleaseItem[] = [];
   for (const item of items) {
     if (!item.hasRelease || !item.apkUrl || !item.tag) {
-      out.push({ ...item, apkSha256: null });
+      out.push({ ...item, apkSha256: null, downloadVerified: false });
       continue;
     }
     const key = apkSha256CacheKey(item.repo, item.tag);
     try {
       const cached = await kv.get(key);
       if (cached && /^[0-9a-f]{64}$/.test(cached)) {
-        out.push({ ...item, apkSha256: cached });
+        out.push({
+          ...item,
+          apkSha256: cached,
+          downloadVerified: computeDownloadVerified({
+            ...item,
+            apkSha256: cached,
+          }),
+        });
         continue;
       }
     } catch {
@@ -599,7 +764,7 @@ export async function attachApkHashes(
     if (Date.now() - startedAt >= budgetMs) {
       // Budget spent — leave the rest null this round; a later refresh
       // hashes them (KV persists the ones already done).
-      out.push({ ...item, apkSha256: null });
+      out.push({ ...item, apkSha256: null, downloadVerified: false });
       continue;
     }
     const hash = await hashApkUrl(item.apkUrl, item.apkSizeBytes, fetchImpl);
@@ -612,7 +777,11 @@ export async function attachApkHashes(
         // KV write failure: the hash is still served this round.
       }
     }
-    out.push({ ...item, apkSha256: hash });
+    out.push({
+      ...item,
+      apkSha256: hash,
+      downloadVerified: computeDownloadVerified({ ...item, apkSha256: hash }),
+    });
   }
   return out;
 }
@@ -685,6 +854,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           apkSizeBytes: null,
           apkDownloadCount: null,
           apkSha256: null,
+          downloadVerified: false,
           deltaUrl: null,
           deltaName: null,
           deltaSizeBytes: null,

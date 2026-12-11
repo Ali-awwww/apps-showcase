@@ -129,7 +129,7 @@ export interface CreateRoomResult {
 export interface RoomMemberRecord {
   id: string;
   name: string;
-  status: 'approved' | 'removed';
+  status: 'approved' | 'removed' | 'banned';
   roomCode?: string;
   isCreator: boolean;
   userId?: string;
@@ -168,7 +168,7 @@ export interface MemberHistoryRecord {
   id: string;
   memberId: string;
   memberName: string;
-  eventType: 'joined' | 'rank_changed' | 'removed';
+  eventType: 'joined' | 'rank_changed' | 'removed' | 'banned' | 'unbanned';
   ts: Date | null;
 }
 
@@ -444,7 +444,12 @@ function mapMemberRecord(raw: Record<string, unknown>): RoomMemberRecord {
   return {
     id: typeof raw.id === 'string' ? raw.id : '',
     name: typeof raw.name === 'string' ? raw.name : '',
-    status: raw.status === 'removed' ? 'removed' : 'approved',
+    status:
+      raw.status === 'removed'
+        ? 'removed'
+        : raw.status === 'banned'
+          ? 'banned'
+          : 'approved',
     ...(typeof raw.roomCode === 'string' ? { roomCode: raw.roomCode } : {}),
     isCreator: raw.isCreator === true,
     ...(typeof raw.userId === 'string' ? { userId: raw.userId } : {}),
@@ -1805,6 +1810,145 @@ export async function removeMember(
     method: 'POST',
     body: {},
   });
+}
+
+// SPEC-LAUNCH-ITEM2 — ban / unban a member (creator only; the server
+// enforces it via creatorUid). Same shape as removeMember: the
+// creator token is a client-side guard, the uid is the authority.
+export async function banMember(
+  roomId: string,
+  roomCode: string,
+  creatorToken: string,
+  member: RoomMemberRecord
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code || !creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
+  }
+  const validMemberId = member.id.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    throw new Error('معرّف العضو غير صالح.');
+  }
+  requireAuthenticatedUid();
+  await apiFetch(`/api/rooms/${validRoomId}/members/${validMemberId}/ban`, {
+    method: 'POST',
+    body: {},
+  });
+}
+
+export async function unbanMember(
+  roomId: string,
+  roomCode: string,
+  creatorToken: string,
+  member: RoomMemberRecord
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  if (!code || !creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
+  }
+  const validMemberId = member.id.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    throw new Error('معرّف العضو غير صالح.');
+  }
+  requireAuthenticatedUid();
+  await apiFetch(`/api/rooms/${validRoomId}/members/${validMemberId}/unban`, {
+    method: 'POST',
+    body: {},
+  });
+}
+
+// SPEC-LAUNCH-ITEM2 — message reports. Reasons are a fixed server-side
+// enum; the client never sends free-form reasons.
+export const REPORT_REASONS = [
+  'spam',
+  'abuse',
+  'inappropriate',
+  'other',
+] as const;
+export type ReportReason = (typeof REPORT_REASONS)[number];
+
+export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
+  spam: 'إزعاج أو بريد مزعج',
+  abuse: 'إساءة أو مضايقة',
+  inappropriate: 'محتوى غير لائق',
+  other: 'أخرى',
+};
+
+export interface RoomReportRecord {
+  id: string;
+  messageId: string;
+  reporterName: string;
+  reason: ReportReason;
+  details?: string;
+  createdAt: Date | null;
+}
+
+export async function submitRoomReport(
+  roomId: string,
+  input: { messageId: string; reason: ReportReason; details?: string }
+): Promise<{ reportId: string; alreadyReported?: boolean }> {
+  const validRoomId = assertValidRoomId(roomId);
+  const messageId = input.messageId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(messageId)) {
+    throw new Error('معرّف الرسالة غير صالح.');
+  }
+  if (!(REPORT_REASONS as readonly string[]).includes(input.reason)) {
+    throw new Error('سبب البلاغ غير صالح.');
+  }
+  const details = (input.details ?? '').trim();
+  if (details.length > 200) {
+    throw new Error('يجب ألا تتجاوز ملاحظة البلاغ 200 حرفاً.');
+  }
+  requireAuthenticatedUid();
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/reports`, {
+    method: 'POST',
+    body: {
+      messageId,
+      reason: input.reason,
+      ...(details ? { details } : {}),
+    },
+  });
+  return {
+    reportId: typeof payload.reportId === 'string' ? payload.reportId : '',
+    ...(payload.alreadyReported === true
+      ? { alreadyReported: true as const }
+      : {}),
+  };
+}
+
+export async function listRoomReports(
+  roomId: string
+): Promise<RoomReportRecord[]> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuthenticatedUid();
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/reports`, {
+    method: 'GET',
+  });
+  const raw = Array.isArray(payload.reports) ? payload.reports : [];
+  return raw
+    .filter(
+      (r): r is Record<string, unknown> =>
+        Boolean(r) && typeof r === 'object'
+    )
+    .map((r) => ({
+      id: typeof r.id === 'string' ? r.id : '',
+      messageId: typeof r.messageId === 'string' ? r.messageId : '',
+      reporterName:
+        typeof r.reporterName === 'string' ? r.reporterName : '',
+      reason: (
+        (REPORT_REASONS as readonly string[]).includes(
+          typeof r.reason === 'string' ? r.reason : ''
+        )
+          ? r.reason
+          : 'other'
+      ) as ReportReason,
+      ...(typeof r.details === 'string' && r.details
+        ? { details: r.details }
+        : {}),
+      createdAt: toDateOrNull(r.createdAt),
+    }));
 }
 
 export interface HealCreatorDuplicatesDeps {

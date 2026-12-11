@@ -543,6 +543,25 @@ export function AuthGatePanel({
           )}
         </button>
       </form>
+
+      {/* SPEC-LAUNCH-ITEM3 §4: the legal pages from the sign-in screen. */}
+      <p className="text-xs text-slate-400 text-center max-w-md leading-relaxed">
+        بإنشائك حساباً أو تسجيل دخولك أنت توافق على{' '}
+        <a
+          href="#/terms"
+          className="text-sky-300 hover:text-white underline"
+        >
+          شروط الاستخدام
+        </a>{' '}
+        وعلى{' '}
+        <a
+          href="#/privacy"
+          className="text-sky-300 hover:text-white underline"
+        >
+          سياسة الخصوصية
+        </a>
+        .
+      </p>
     </section>
   );
 }

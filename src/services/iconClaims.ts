@@ -19,7 +19,7 @@ export interface RoomMemberIconLike {
   userId?: string;
   avatarType?: string;
   avatarIcon?: string;
-  status: 'approved' | 'removed';
+  status: 'approved' | 'removed' | 'banned';
 }
 
 // Icons already taken in the room, from the loaded member list — no

@@ -284,6 +284,8 @@ export interface WriteMessageBody {
 
 const WRITE_API_401 = 'يلزم رمز صالح للكتابة.';
 const WRITE_API_503_FLAG = 'واجهة الكتابة متوقفة حالياً.';
+// SPEC-LAUNCH-ITEM2 §4 شريحة 3 — حدّ الاندفاع: رسائل/دقيقة/مستخدم/غرفة.
+export const MESSAGE_BURST_PER_MINUTE = 20;
 
 // Server-generated 20-character id from the Firestore auto-ID alphabet
 // (A-Za-z0-9), crypto.getRandomValues — the same shape the client SDK
@@ -723,6 +725,58 @@ async function beginWriteOp(
           429,
           'وصلت إلى الحد اليومي للإرسال (100 رسالة). حاول غداً.',
           secondsUntilDamascusMidnight(nowMs)
+        ),
+      };
+    }
+  }
+  // SPEC-LAUNCH-ITEM2 §4 شريحة 3 — حدّ الاندفاع: 20 رسالة في الدقيقة
+  // لكل مستخدم في كل غرفة (KV). يعمل في مسار الإرسال فقط (dailyCap)،
+  // وبعد الحد اليومي — فعند بلوغ الحدين معاً يفوز الحد اليومي
+  // برسالة أدق. الفاصل (٢ ث) والحد اليومي (١٠٠) يبقيان كما هما؛
+  // الاندفاع يكبح الإزعاج المستمر (٢٠/دقيقة < ٣٠/دقيقة التي
+  // يسمح بها الفاصل وحده). KV معطّل → 429 مغلق (مثل فحص الفاصل).
+  if (kv && opts.dailyCap) {
+    const minute = Math.floor(nowMs / 60000);
+    const burstKey = `sendburst:${await sha256Hex(
+      caller.kind === 'bot-token'
+        ? `bot:${caller.tokenId ?? caller.uid}:${roomId}`
+        : `uid:${caller.uid}:${roomId}`
+    )}:${minute}`;
+    let burstCount: number;
+    try {
+      const raw = await kv.get(burstKey);
+      burstCount = raw ? Number(raw) || 0 : 0;
+    } catch {
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
+          5
+        ),
+      };
+    }
+    if (burstCount >= MESSAGE_BURST_PER_MINUTE) {
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'أرسلت رسائل كثيرة خلال دقيقة — انتظر قليلاً ثم أعد المحاولة.',
+          Math.max(1, Math.ceil(((minute + 1) * 60000 - nowMs) / 1000))
+        ),
+      };
+    }
+    try {
+      await kv.put(burstKey, String(burstCount + 1), {
+        expirationTtl: 120,
+      });
+    } catch {
+      return {
+        ok: false,
+        result: writeError(
+          429,
+          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
+          5
         ),
       };
     }

@@ -4,7 +4,7 @@
 // they replace, fail-closed 500s (D19). No new kill-switch except
 // where noted (reuse readApiEnabled / writeApiEnabled /
 // webhooksEnabled). Dates leave the API as ISO strings (D2).
-import { generateMessageId } from './room-messages.ts';
+import { generateMessageId, resolveSenderMember } from './room-messages.ts';
 import { verifyDeveloperUid } from './dev-bot-tokens.ts';
 import { isStoreError, type ChatStore } from './chat-store.ts';
 import { isApprovedMemberOrCreator } from './membership.ts';
@@ -73,7 +73,7 @@ export function normalizeRoomCode(raw: string): string {
     .toUpperCase();
 }
 
-async function requireUid(
+export async function requireUid(
   authHeader: string | null | undefined,
   deps: GuardDeps
 ): Promise<string | null> {
@@ -108,7 +108,15 @@ function memberRecord(doc: FirestoreDoc): Record<string, unknown> {
   return {
     id: doc.id,
     name: typeof d.name === 'string' ? d.name : '',
-    status: d.status === 'removed' ? 'removed' : 'approved',
+    // SPEC-LAUNCH-ITEM2: 'banned' is a real member state now — the
+    // creator's list shows it (for unban), everyone else filters it
+    // out client-side (dedupeRoomMembers keeps approved only).
+    status:
+      d.status === 'removed'
+        ? 'removed'
+        : d.status === 'banned'
+          ? 'banned'
+          : 'approved',
     ...(typeof d.roomCode === 'string' ? { roomCode: d.roomCode } : {}),
     isCreator: d.isCreator === true,
     ...(typeof d.userId === 'string' ? { userId: d.userId } : {}),
@@ -834,6 +842,9 @@ export async function submitJoinRequest(
       const members = await store.listRoomMembers(roomId);
       const own = members.find((m) => m.data.userId === uid);
       if (own) {
+        if (own.data.status === 'banned') {
+          return err(400, 'تم حظرك من هذه الغرفة.');
+        }
         if (own.data.status === 'removed') {
           return err(400, 'تم إخراجك من هذه الغرفة.');
         }
@@ -910,6 +921,15 @@ export async function submitJoinRequest(
     if (!room) return err(404, 'الغرفة غير موجودة.');
     if (room.data.creatorUid === uid) {
       return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
+    }
+    // SPEC-LAUNCH-ITEM2: a banned member cannot ask to come back either.
+    const members = await store.listRoomMembers(roomId);
+    if (
+      members.some(
+        (m) => m.data.userId === uid && m.data.status === 'banned'
+      )
+    ) {
+      return err(400, 'تم حظرك من هذه الغرفة.');
     }
     const pending = await store.listJoinRequests(roomId);
     const existing = pending.find((r) => r.data.uid === uid);
@@ -1029,6 +1049,18 @@ export async function approveJoinRequest(
     if (!request) return err(404, 'الطلب غير موجود.');
     const reqUid = typeof request.data.uid === 'string' ? request.data.uid : null;
     const reqName = typeof request.data.name === 'string' ? request.data.name : '';
+    // SPEC-LAUNCH-ITEM2: a request filed before the ban must not let
+    // a banned member back in through approval.
+    if (reqUid) {
+      const members = await store.listRoomMembers(roomId);
+      if (
+        members.some(
+          (m) => m.data.userId === reqUid && m.data.status === 'banned'
+        )
+      ) {
+        return err(400, 'هذا العضو محظور من الغرفة.');
+      }
+    }
     const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
     const memberId = generateMessageId();
     const proofId = generateMessageId();
@@ -1247,6 +1279,245 @@ export async function removeRoomMember(
     return { status: 200, payload: { ok: true, removed: true } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر إزالة العضو حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/members/{memberId}/ban + /unban ----------------------
+// SPEC-LAUNCH-ITEM2 §4 شريحة 2 — creator only, on the existing
+// requireCreator model (no moderator role in this item). Ban moves the
+// member doc to status 'banned' (join paths refuse it); unban restores
+// 'approved'. Ban requires an approved member — a removed member is
+// already out, and banning them would make unban resurrect them
+// without a join.
+async function changeMemberBan(
+  env: any,
+  roomIdRaw: string,
+  memberIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps,
+  ban: boolean
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const memberId = (memberIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(memberId)) {
+      return err(400, 'معرّف الغرفة أو العضو غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const creator = await requireCreator(store, roomId, uid);
+    if (!creator.ok) return creator.result;
+    const room = creator.room;
+    const member = await store.getRoomMember(roomId, memberId);
+    if (!member) return err(404, 'العضو غير موجود.');
+    if (member.data.isCreator === true) {
+      return err(400, ban ? 'لا يمكن حظر منشئ الغرفة.' : 'لا يمكن إلغاء حظر منشئ الغرفة.');
+    }
+    const status = member.data.status;
+    if (ban && status === 'banned') {
+      return err(400, 'هذا العضو محظور بالفعل.');
+    }
+    if (ban && status !== 'approved') {
+      return err(400, 'هذا العضو ليس عضواً حالياً.');
+    }
+    if (!ban && status !== 'banned') {
+      return err(400, 'هذا العضو غير محظور.');
+    }
+    const memberUid = typeof member.data.userId === 'string' ? member.data.userId : null;
+    const memberName = typeof member.data.name === 'string' ? member.data.name : '';
+    const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
+    const proofId = generateMessageId();
+    const historyId = generateMessageId();
+    const ts = new Date(nowMs);
+    const creatorToken =
+      typeof room.data.creatorToken === 'string' ? room.data.creatorToken : '';
+    const bundle = ban ? store.banMemberBundle : store.unbanMemberBundle;
+    const ok = await bundle.call(
+      store,
+      roomId,
+      memberId,
+      memberUid,
+      historyId,
+      {
+        memberId,
+        memberName,
+        eventType: ban ? 'banned' : 'unbanned',
+        roomCode,
+        proofId,
+        ts,
+      },
+      proofId,
+      { creatorToken, action: ban ? 'ban' : 'unban', targetId: memberId, ts }
+    );
+    if (!ok) {
+      return err(503, ban ? 'تعذر حظر العضو حالياً.' : 'تعذر إلغاء الحظر حالياً.');
+    }
+    return {
+      status: 200,
+      payload: ban ? { ok: true, banned: true } : { ok: true, unbanned: true },
+    };
+  } catch (e) {
+    if (isStoreError(e)) {
+      return err(500, ban ? 'تعذر حظر العضو حالياً.' : 'تعذر إلغاء الحظر حالياً.');
+    }
+    throw e;
+  }
+}
+
+export async function banRoomMember(
+  env: any,
+  roomIdRaw: string,
+  memberIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  return changeMemberBan(env, roomIdRaw, memberIdRaw, authHeader, deps, true);
+}
+
+export async function unbanRoomMember(
+  env: any,
+  roomIdRaw: string,
+  memberIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  return changeMemberBan(env, roomIdRaw, memberIdRaw, authHeader, deps, false);
+}
+
+// --- POST /api/rooms/{id}/reports + GET /api/rooms/{id}/reports ----------------
+// SPEC-LAUNCH-ITEM2 §4 شريحة 1 — any approved member reports a message;
+// only the creator lists reports. The reporter uid is stored (dedupe)
+// but NEVER leaves the server: the list rows carry the reporter NAME
+// only, and no other member ever sees a report at all.
+export const REPORT_REASONS = ['spam', 'abuse', 'inappropriate', 'other'] as const;
+export type ReportReason = (typeof REPORT_REASONS)[number];
+
+function reportRow(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    id: doc.id,
+    messageId: typeof d.messageId === 'string' ? d.messageId : '',
+    reporterName: typeof d.reporterName === 'string' ? d.reporterName : '',
+    reason: typeof d.reason === 'string' ? d.reason : '',
+    ...(typeof d.details === 'string' && d.details
+      ? { details: d.details }
+      : {}),
+    createdAt: iso(d.createdAt),
+  };
+}
+
+export async function submitRoomReport(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const messageId =
+      typeof body?.messageId === 'string' ? body.messageId.trim() : '';
+    if (!ID_PATTERN.test(messageId)) {
+      return err(400, 'معرّف الرسالة غير صالح.');
+    }
+    const reason = typeof body?.reason === 'string' ? body.reason : '';
+    if (!(REPORT_REASONS as readonly string[]).includes(reason)) {
+      return err(400, 'سبب البلاغ غير صالح.');
+    }
+    const details =
+      typeof body?.details === 'string' ? body.details.trim() : '';
+    if (details.length > 200) {
+      return err(400, 'يجب ألا تتجاوز ملاحظة البلاغ 200 حرفاً.');
+    }
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (!(await isApprovedMemberOrCreator(store, roomId, uid, room))) {
+      return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
+    }
+    const message = await store.getMessage(roomId, messageId);
+    if (!message) return err(404, 'الرسالة غير موجودة.');
+    const sender = await resolveSenderMember(store, roomId, uid);
+    const isOwn =
+      (typeof message.data.senderUid === 'string' &&
+        message.data.senderUid === uid) ||
+      (sender !== null &&
+        typeof message.data.memberId === 'string' &&
+        message.data.memberId === sender.memberId);
+    if (isOwn) return err(400, 'لا يمكنك الإبلاغ عن رسالتك.');
+    let reporterName = sender?.memberName ?? '';
+    if (!reporterName) {
+      const profile = await store.getUser(uid);
+      reporterName = (
+        (typeof profile?.data.displayName === 'string'
+          ? profile.data.displayName
+          : '') ||
+        (typeof profile?.data.username === 'string'
+          ? profile.data.username
+          : '')
+      ).trim();
+    }
+    if (!reporterName) {
+      return err(403, 'أكمل عضويتك في التطبيق أولاً.');
+    }
+    const existing = await store.listReports(roomId);
+    const dup = existing.find(
+      (r) => r.data.messageId === messageId && r.data.reporterUid === uid
+    );
+    if (dup) {
+      return {
+        status: 200,
+        payload: { ok: true, alreadyReported: true, reportId: dup.id },
+      };
+    }
+    const reportId = generateMessageId();
+    const ok = await store.createReport(roomId, reportId, {
+      messageId,
+      reporterUid: uid,
+      reporterName,
+      reason,
+      ...(details ? { details } : {}),
+      createdAt: new Date(nowMs),
+    });
+    if (!ok) return err(503, 'تعذر إرسال البلاغ حالياً.');
+    return { status: 201, payload: { ok: true, reportId } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر إرسال البلاغ حالياً.');
+    throw e;
+  }
+}
+
+export async function listRoomReports(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const creator = await requireCreator(store, roomId, uid);
+    if (!creator.ok) return creator.result;
+    const reports = await store.listReports(roomId);
+    return {
+      status: 200,
+      payload: { ok: true, reports: reports.map(reportRow) },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل البلاغات حالياً.');
     throw e;
   }
 }

@@ -35,6 +35,26 @@ export function Footer() {
           <span>خلاصة الإصدارات (JSON)</span>
           <ExternalLink className="w-4 h-4" aria-hidden="true" />
         </a>
+
+        {/* SPEC-LAUNCH-ITEM3 §4: the legal pages, reachable from every
+            page through the footer. */}
+        <nav
+          aria-label="روابط قانونية"
+          className="flex flex-wrap items-center justify-center gap-2"
+        >
+          <a
+            href="#/privacy"
+            className="inline-flex items-center min-h-[44px] px-4 py-2 text-sky-300 hover:text-white border border-sky-400/25 hover:border-[#00b4ff] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>سياسة الخصوصية</span>
+          </a>
+          <a
+            href="#/terms"
+            className="inline-flex items-center min-h-[44px] px-4 py-2 text-sky-300 hover:text-white border border-sky-400/25 hover:border-[#00b4ff] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>شروط الاستخدام</span>
+          </a>
+        </nav>
       </div>
     </footer>
   );

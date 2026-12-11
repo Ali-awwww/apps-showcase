@@ -3,7 +3,7 @@ import { CyberBackground } from './components/CyberBackground';
 import { Footer } from './components/Footer';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { Navbar } from './components/Navbar';
-import { APPS_CATALOG, getAppRouteSlug, resolveSlugRedirect } from './data/apps';
+import { APPS_CATALOG, getAppRouteSlug, resolveSlugRedirect, RETIRED_SLUGS, type RetiredSlugEntry } from './data/apps';
 import { AccountPage } from './pages/AccountPage';
 import { AppDetailPage } from './pages/AppDetailPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -14,9 +14,12 @@ import {
 import { DeveloperPage } from './pages/DeveloperPage';
 import { HomePage } from './pages/HomePage';
 import { JoinRequestsPage } from './pages/JoinRequestsPage';
+import { PrivacyPage } from './pages/PrivacyPage';
 import { RoomPage } from './pages/RoomPage';
 import { RoomSettingsPage } from './pages/RoomSettingsPage';
 import { RoomsPage } from './pages/RoomsPage';
+import { TermsPage } from './pages/TermsPage';
+import { TutorialsPage } from './pages/TutorialsPage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
 import {
   isDeveloperSession,
@@ -55,13 +58,26 @@ import { AppDefinition, ReadmesMap, ReleasesMap } from './types/app';
 // Exported so the routing tests compose the REAL matcher with the
 // REAL parseHashRoute (the same composition the app performs),
 // instead of a simulation copy of this logic.
-export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
+// LAUNCH-ITEM10: the catalog-parameterised matcher — findAppBySlug
+// below is this over the live catalog. A catalog update (rename,
+// re-category) is proven not to break a link by running this over a
+// COPY of the catalog with the app's data changed: the slug still
+// resolves to the same app, because the slug comes from the repo,
+// never from the name or category.
+export function findAppInCatalog(
+  catalog: AppDefinition[],
+  decodedRepo: string
+): AppDefinition | undefined {
   const folded = decodedRepo.toLowerCase();
-  return APPS_CATALOG.find(
+  return catalog.find(
     (item) =>
       item.repo.toLowerCase() === folded ||
       getAppRouteSlug(item.repo).toLowerCase() === folded
   );
+}
+
+export function findAppBySlug(decodedRepo: string): AppDefinition | undefined {
+  return findAppInCatalog(APPS_CATALOG, decodedRepo);
 }
 
 // Cycle 19, O3: decode a path once (single decodeURIComponent).
@@ -104,7 +120,14 @@ function decodePath(path: string): string {
 // instead of landing home. A redundant separator is not a different
 // route; findAppBySlug still gates the match, so no retired/unknown
 // slug is promoted by the collapse.
-function normaliseAppPath(path: string): string | null {
+// LAUNCH-ITEM10: exported + takes an optional redirect map (default
+// the live RETIRED_SLUGS) so a rename redirect can be proven
+// end-to-end through this real router path with a custom map, instead
+// of only through resolveSlugRedirect in isolation.
+export function normaliseAppPath(
+  path: string,
+  map: Record<string, RetiredSlugEntry> = RETIRED_SLUGS
+): string | null {
   const decoded = decodePath(path).replace(/^\/+/, '/');
   if (decoded.slice(0, 5).toLowerCase() !== '/app/') {
     return null;
@@ -125,7 +148,7 @@ function normaliseAppPath(path: string): string | null {
   // falls through to the unmatched handling below (never a redirect
   // to nowhere). A retired slug has no redirect: it falls through too,
   // and renderPage shows the retired notice for it.
-  const redirect = resolveSlugRedirect(segments[0]);
+  const redirect = resolveSlugRedirect(segments[0], map);
   if (redirect && 'redirectTo' in redirect) {
     const target = findAppBySlug(redirect.redirectTo);
     if (target) {
@@ -159,6 +182,22 @@ function normaliseAppPath(path: string): string | null {
     rawSlug = encodeURIComponent(segments[0]);
   }
   return `/app/${rawSlug.toLowerCase()}`;
+}
+
+// Launch item 8: the '/tutorials' route, on the normaliseNewPath
+// pattern — one segment, case-insensitive, decoded once, leading
+// slashes collapsed. '#/tutorials', '#/tutorials/', '#/TUTORIALS' all
+// mean '/tutorials'; '/tutorials/extra' is not a tutorials route
+// (hash: verbatim → NotFoundPage; pathname: home).
+function normaliseTutorialsPath(path: string): string | null {
+  const segments = decodePath(path)
+    .replace(/^\/+/, '/')
+    .split('/')
+    .filter((s) => s.length > 0);
+  if (segments.length === 1 && segments[0].toLowerCase() === 'tutorials') {
+    return '/tutorials';
+  }
+  return null;
 }
 
 // Cycle 17, 497: '/new' and '/whats-new', each with an optional
@@ -301,6 +340,10 @@ export function parseHashRoute(): string {
     if (newRoute) {
       return newRoute;
     }
+    const tutorialsRoute = normaliseTutorialsPath(cleanPath);
+    if (tutorialsRoute) {
+      return tutorialsRoute;
+    }
     const appRoute = normaliseAppPath(cleanPath);
     if (appRoute) {
       return appRoute;
@@ -322,6 +365,15 @@ export function parseHashRoute(): string {
     const normalizedHashRoute = cleanPath.replace(/^\/+/, '/').replace(/\/+$/, '');
     if (normalizedHashRoute.toLowerCase() === '/account') {
       return '/account';
+    }
+    // SPEC-LAUNCH-ITEM3 §4: the legal pages, same normalisation as
+    // /account above (case-insensitive, trailing slash stripped,
+    // query/fragment already cut by cleanHashPath).
+    if (normalizedHashRoute.toLowerCase() === '/privacy') {
+      return '/privacy';
+    }
+    if (normalizedHashRoute.toLowerCase() === '/terms') {
+      return '/terms';
     }
     if (normalizedHashRoute.toLowerCase() === '/developer') {
       return '/developer';
@@ -354,8 +406,8 @@ export function parseHashRoute(): string {
         return `/room/${roomId}`;
       }
     }
-    // Unchanged: any other hash path ('/tutorials', …) is returned
-    // verbatim — renderPage() sends it home, as before.
+    // Unchanged: any other hash path is returned verbatim —
+    // renderPage() sends it to the 404 page, as before.
     return cleanPath;
   }
   // Cycle 16, 489: the hash is empty, so derive the route from the
@@ -371,6 +423,10 @@ export function parseHashRoute(): string {
   if (newRoute) {
     return newRoute;
   }
+  const tutorialsRoute = normaliseTutorialsPath(pathname);
+  if (tutorialsRoute) {
+    return tutorialsRoute;
+  }
   const appRoute = normaliseAppPath(pathname);
   if (appRoute) {
     return appRoute;
@@ -378,6 +434,14 @@ export function parseHashRoute(): string {
   const cleanPathname = pathname.replace(/^\/+/, '/').replace(/\/+$/, '');
   if (cleanPathname.toLowerCase() === '/account') {
     return '/account';
+  }
+  // SPEC-LAUNCH-ITEM3 §4: the legal pages (pathname branch — clean
+  // deep links /privacy and /terms land on their pages, like /account).
+  if (cleanPathname.toLowerCase() === '/privacy') {
+    return '/privacy';
+  }
+  if (cleanPathname.toLowerCase() === '/terms') {
+    return '/terms';
   }
   if (cleanPathname.toLowerCase() === '/developer') {
     return '/developer';
@@ -771,8 +835,18 @@ export default function App() {
               ? () => navigate('/developer')
               : undefined
           }
+          onAccountDeleted={() => navigate('/')}
         />
       );
+    }
+
+    // SPEC-LAUNCH-ITEM3 §4: the legal pages — static content, no data.
+    if (route === '/privacy') {
+      return <PrivacyPage onBackHome={() => navigate('/')} />;
+    }
+
+    if (route === '/terms') {
+      return <TermsPage onBackHome={() => navigate('/')} />;
     }
 
     if (route === '/rooms') {
@@ -903,20 +977,21 @@ export default function App() {
       );
     }
 
-    if (route === '/tutorials' || route.startsWith('/tutorials/')) {
-      // The tutorials page was removed (cycle 2): its only entry was an
-      // irrelevant third-party VPN tutorial, and there is no real tutorial
-      // content for the showcase apps. A stale #/tutorials link lands on
-      // the home page instead of a dead route.
+    if (route === '/tutorials') {
+      // Launch item 8: the tutorials page is back — one short
+      // tutorial per app, derived from each app's real README (see
+      // src/pages/TutorialsPage.tsx). The cycle-2 removal (an
+      // irrelevant third-party VPN tutorial) no longer applies: this
+      // page has real content for the showcase apps.
       return (
-        <HomePage
-          releases={releases}
+        <TutorialsPage
           readmes={readmes}
           isAnyLoading={statusSummary.isAnyLoading}
           hasAnyError={statusSummary.hasAnyError}
           errorBannerMessage={statusSummary.errorBannerMessage}
           onRetry={loadAllData}
           onOpenDetails={openDetails}
+          onBackHome={() => navigate('/')}
         />
       );
     }

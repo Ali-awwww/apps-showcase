@@ -46,9 +46,9 @@ export function matchesAppSearch(
 // the apps in search first by relevance? Maybe show the ones that
 // have the keyword in their name first»): a name match used to be
 // buried among description matches, because the home page showed
-// matches in sort order only. Rank: 0 = name/repo, 1 = release tag or
-// changelog body, 2 = category or README description/features; -1 =
-// no match at all. An empty query ranks 0 (no ranking). The full
+// matches in sort order only. Rank: 0 = name/repo, 1 = curated tag
+// (launch item 8) or release tag or changelog body, 2 = category or
+// README description/features; -1 = no match at all. An empty query ranks 0 (no ranking). The full
 // README body (rawMarkdown) is still never matched — it contains
 // words that would wrongly match unrelated apps (see HomePage).
 // HomePage sorts by rank first (stable), then by the chosen sort mode
@@ -72,6 +72,18 @@ export function rankAppSearch(
     normaliseArabicSearchText(app.repo).includes(q)
   ) {
     return 0;
+  }
+  // Launch item 8: a curated tag match ranks 1 — below the name/repo
+  // (0), above the README description/category (2). A tag is a
+  // deliberate keyword for what the app does, so it outranks a word
+  // that merely appears in the description, but never outranks the
+  // name. Tags are normalised exactly like the query (cycle 20).
+  if (
+    (app.tags ?? []).some((tag) =>
+      normaliseArabicSearchText(tag).includes(q)
+    )
+  ) {
+    return 1;
   }
   const releaseText = release
     ? normaliseArabicSearchText(

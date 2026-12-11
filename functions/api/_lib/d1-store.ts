@@ -146,6 +146,18 @@ function memberDoc(r: Record<string, unknown>): FirestoreDoc {
   return { id: r.member_id as string, data };
 }
 
+function reportDoc(r: Record<string, unknown>): FirestoreDoc {
+  const data: Record<string, unknown> = {
+    messageId: r.message_id,
+    reporterUid: r.reporter_uid,
+    reporterName: r.reporter_name,
+    reason: r.reason,
+    createdAt: msToDate(r.created_at as number),
+  };
+  putIfPresent(data, 'details', r.details);
+  return { id: r.report_id as string, data };
+}
+
 function messageDoc(r: Record<string, unknown>): FirestoreDoc {
   const data: Record<string, unknown> = {
     senderName: r.sender_name,
@@ -2007,6 +2019,141 @@ export class D1ChatStore implements ChatStore {
     } catch {
       return false;
     }
+  }
+  // SPEC-LAUNCH-ITEM2 — one status-change bundle for ban/unban (and
+  // the shape removeMemberBundle already has): member status + history
+  // event + creator proof + members_version bump + pointer role.
+  // Ban releases the icon claim (the member leaves); unban does not
+  // touch claims (the claim was already released by the ban).
+  private async memberStatusBundle(
+    status: string,
+    role: string,
+    defaultEvent: string,
+    releaseIcon: boolean,
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean> {
+    try {
+      const stmts = [
+        this.db
+          .prepare(
+            'UPDATE room_members SET status = ? WHERE room_id = ? AND member_id = ?'
+          )
+          .bind(status, roomId, memberId),
+        this.db
+          .prepare(
+            'INSERT INTO member_history (history_id, room_id, member_id, member_name, event_type, rank, previous_rank, room_code, proof_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .bind(
+            historyId,
+            roomId,
+            str(historyData.memberId) ?? '',
+            str(historyData.memberName) ?? '',
+            str(historyData.eventType) ?? defaultEvent,
+            str(historyData.rank),
+            str(historyData.previousRank),
+            str(historyData.roomCode) ?? '',
+            str(historyData.proofId) ?? '',
+            toMs(historyData.ts) ?? 0
+          ),
+        this.db
+          .prepare(
+            'INSERT INTO creator_proofs (proof_id, room_id, creator_token, action, target_id, ts) VALUES (?, ?, ?, ?, ?, ?)'
+          )
+          .bind(
+            proofId,
+            roomId,
+            str(proofData.creatorToken) ?? '',
+            str(proofData.action) ?? '',
+            str(proofData.targetId) ?? '',
+            toMs(proofData.ts) ?? 0
+          ),
+        this.db
+          .prepare('UPDATE rooms SET members_version = members_version + 1 WHERE room_id = ?')
+          .bind(roomId),
+      ];
+      if (releaseIcon) {
+        stmts.push(
+          this.db
+            .prepare('DELETE FROM icon_claims WHERE room_id = ? AND member_id = ?')
+            .bind(roomId, memberId)
+        );
+      }
+      if (uid) {
+        stmts.splice(
+          1,
+          0,
+          this.db
+            .prepare('UPDATE user_rooms SET role = ? WHERE uid = ? AND room_id = ?')
+            .bind(role, uid, roomId)
+        );
+      }
+      await this.db.batch(stmts);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async banMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean> {
+    return this.memberStatusBundle(
+      'banned', 'removed', 'banned', true,
+      roomId, memberId, uid, historyId, historyData, proofId, proofData
+    );
+  }
+  async unbanMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean> {
+    return this.memberStatusBundle(
+      'approved', 'member', 'unbanned', false,
+      roomId, memberId, uid, historyId, historyData, proofId, proofData
+    );
+  }
+  async createReport(
+    roomId: string,
+    reportId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean> {
+    try {
+      await insertOrReplace(this.db, 'room_reports', [
+        ['report_id', reportId],
+        ['room_id', roomId],
+        ['message_id', str(data.messageId) ?? ''],
+        ['reporter_uid', str(data.reporterUid) ?? ''],
+        ['reporter_name', str(data.reporterName) ?? ''],
+        ['reason', str(data.reason) ?? ''],
+        ['details', str(data.details)],
+        ['created_at', toMs(data.createdAt) ?? 0],
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async listReports(roomId: string): Promise<FirestoreDoc[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM room_reports WHERE room_id = ? ORDER BY created_at ASC')
+      .bind(roomId)
+      .all<Record<string, unknown>>();
+    return results.map(reportDoc);
   }
   async updateRoomSettingsBundle(
     roomId: string,

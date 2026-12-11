@@ -85,11 +85,15 @@ describe('SECFIX-1 FIX-5 — apkSha256 in the latest pipeline', () => {
         tag_name: 'v1.0.36',
         published_at: '2026-12-09T10:00:00Z',
         body: 'notes',
-        html_url: 'https://example.invalid/tag',
+        // LAUNCH-ITEM6: official GitHub release URLs — parseReleaseRaw
+        // drops any other host to null.
+        html_url:
+          'https://github.com/Ali-awwww/phone-agent/releases/tag/v1.0.36',
         assets: [
           {
             name: 'app-release.apk',
-            browser_download_url: 'https://example.invalid/app-release.apk',
+            browser_download_url:
+              'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release.apk',
             size: 1234,
             download_count: 1,
           },
@@ -191,14 +195,16 @@ describe('SECFIX-1 FIX-5 — apkSha256 in the latest pipeline', () => {
           damascus: '9 ديسمبر 2026، 1:00 م',
           damascusDate: '9 ديسمبر 2026',
           relative: 'منذ ساعة',
-          apkUrl: 'https://example.invalid/app-release.apk',
+          apkUrl:
+            'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release.apk',
           apkName: 'app-release.apk',
           apkSizeBytes: 1234,
           apkDownloadCount: 3,
           deltaUrl: null,
           deltaName: null,
           deltaSizeBytes: null,
-          htmlUrl: 'https://example.invalid/tag',
+          htmlUrl:
+            'https://github.com/Ali-awwww/phone-agent/releases/tag/v1.0.36',
           body: 'notes',
           isNew: true,
           apkSha256: 'a'.repeat(64),
@@ -217,8 +223,10 @@ describe('SECFIX-1 FIX-5 — the detail page shows the hash', () => {
       publishedAt: '2026-12-09T10:00:00Z',
       formattedDate: '9 ديسمبر 2026',
       body: '## ما الجديد\n- إصلاح',
-      htmlUrl: 'https://example.invalid/tag',
-      apkUrl: 'https://example.invalid/app-release.apk',
+      htmlUrl:
+        'https://github.com/Ali-awwww/phone-agent/releases/tag/v1.0.36',
+      apkUrl:
+        'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release.apk',
       apkName: 'app-release.apk',
       apkSizeBytes: 1234,
       apkDownloadCount: 3,

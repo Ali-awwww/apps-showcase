@@ -7,9 +7,13 @@ import { buildSitemap } from '../scripts/generate-sitemap';
 
 // The old file's URL set, pinned literally — the regeneration must keep
 // every URL and lastmod identical; only the comment block goes.
+// SPEC-LAUNCH-ITEM3 §4: the legal pages share the newest lastmod with
+// the root and #/new (buildSitemap's convention for static pages).
 const EXPECTED_URL_ENTRIES = [
   '<url><loc>https://apps-showcase.pages.dev/</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/new</loc><lastmod>2026-12-04</lastmod></url>',
+  '<url><loc>https://apps-showcase.pages.dev/#/privacy</loc><lastmod>2026-12-04</lastmod></url>',
+  '<url><loc>https://apps-showcase.pages.dev/#/terms</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/AW</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/phone-agent</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/Vibe-coding</loc><lastmod>2026-12-04</lastmod></url>',

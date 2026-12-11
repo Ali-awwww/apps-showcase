@@ -139,8 +139,11 @@ describe('message delete / edit / reply rules (SPEC-ROOMUX R3.2)', () => {
     // WRITEAPI B1(a) (parent decision 2026-12-10): +4 lines — 'viaApi' in
     // isValidMessage hasOnly + the bool guard (so a client SDK edit of an
     // API-sent message passes hasOnly on the merged doc).
-    // Update only with a SPEC change.
-    expect(lines).toBe(1005);
+    // LAUNCH-ITEM5: +1 net — isApprovedRoomMember helper (+18 incl.
+    // comment) replaces the inlined members-list anchor (−18); messages
+    // list / presence get+list tightened to the anchor (+1 with
+    // comments). Update only with a SPEC change.
+    expect(lines).toBe(1006);
   });
 
   test('owner edit allow; non-owner edit deny', () => {

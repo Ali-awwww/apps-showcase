@@ -1024,12 +1024,16 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
   test('17. daily cap: 100th send succeeds, 101st -> 429; edits/deletes do not consume it', async () => {
     const world = await seedWorld();
     const ids: string[] = [];
+    // SPEC-LAUNCH-ITEM2: 3 s apart — 100 sends span 300 s, so no
+    // minute bucket ever holds more than 20 sends (the per-minute
+    // burst limit). The old 2.1 s pacing would trip the burst limit
+    // before the daily cap; the test's subject is the daily cap.
     for (let i = 0; i < 100; i++) {
       const res = await send(
         world,
         { roomId: 'room1', text: `رسالة ${i}` },
         `Bearer ${TOK1}`,
-        NOW + i * 2100
+        NOW + i * 3000
       );
       expect(res.status).toBe(201);
       ids.push((res.payload as any).message.id);
@@ -1038,7 +1042,7 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
       world,
       { roomId: 'room1', text: 'الزائدة' },
       `Bearer ${TOK1}`,
-      NOW + 100 * 2100
+      NOW + 100 * 3000
     );
     expect(over.status).toBe(429);
     expect((over.payload as any).error).toBe(
@@ -1053,14 +1057,14 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
       TEST_ENV,
       { roomId: 'room1', messageId: ids[99], text: 'تصحيح' },
       `Bearer ${TOK1}`,
-      depsFor(world, NOW + 100 * 2100 + 3000)
+      depsFor(world, NOW + 100 * 3000 + 3000)
     );
     expect(edit.status).toBe(200);
     const del = await handleDeleteMessage(
       TEST_ENV,
       { roomId: 'room1', messageId: ids[98] },
       `Bearer ${TOK1}`,
-      depsFor(world, NOW + 100 * 2100 + 6000)
+      depsFor(world, NOW + 100 * 3000 + 6000)
     );
     expect(del.status).toBe(200);
     expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('100');

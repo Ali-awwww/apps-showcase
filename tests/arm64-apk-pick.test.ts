@@ -98,7 +98,7 @@ describe('arm64-v8a preference — server parseReleaseRaw (cycle 41)', () => {
     const single = {
       name: 'app-release.apk',
       browser_download_url:
-        'https://github.com/Ali-awwww/-Vibe-coding/releases/download/v1.0.13/app-release.apk',
+        'https://github.com/Ali-awwww/-Vibe-coding/releases/download/v1.0.0/app-release.apk',
       size: 24983406,
     };
     const item = parseReleaseRaw(
@@ -121,7 +121,9 @@ describe('arm64-v8a preference — server parseReleaseRaw (cycle 41)', () => {
   test('the match is case-insensitive on name and suffix', () => {
     const upper = {
       name: 'App-ARM64-V8A-release.APK',
-      browser_download_url: 'https://example.invalid/arm64.apk',
+      // LAUNCH-ITEM6: official GitHub release URL (al-rafeeq v1.0.0).
+      browser_download_url:
+        'https://github.com/Ali-awwww/al-rafeeq/releases/download/v1.0.0/App-ARM64-V8A-release.APK',
       size: 100,
     };
     const item = parseReleaseRaw(releaseWith([ARMEABI, upper]), META);
@@ -148,7 +150,9 @@ describe('arm64-v8a preference — client parseReleasePayload (cycle 41)', () =>
   test('single-APK release is unchanged: first .apk', () => {
     const single = {
       name: 'app-release.apk',
-      browser_download_url: 'https://example.invalid/app-release.apk',
+      // LAUNCH-ITEM6: official GitHub release URL (al-rafeeq v1.0.0).
+      browser_download_url:
+        'https://github.com/Ali-awwww/al-rafeeq/releases/download/v1.0.0/app-release.apk',
       size: 24983406,
     };
     const release = parseReleasePayload(releaseWith([single]) as never);
@@ -217,7 +221,9 @@ describe('app-release.apk tier — server parseReleaseRaw (this cycle)', () => {
   test('exact match is case-insensitive (App-Release.APK)', () => {
     const upper = {
       name: 'App-Release.APK',
-      browser_download_url: 'https://example.invalid/App-Release.APK',
+      // LAUNCH-ITEM6: official GitHub release URL (phone-agent v1.0.36).
+      browser_download_url:
+        'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/App-Release.APK',
       size: 49232979,
     };
     const item = parseReleaseRaw(
@@ -275,7 +281,9 @@ describe('app-release.apk tier — client parseReleasePayload (this cycle)', () 
   test('exact match is case-insensitive (App-Release.APK)', () => {
     const upper = {
       name: 'App-Release.APK',
-      browser_download_url: 'https://example.invalid/App-Release.APK',
+      // LAUNCH-ITEM6: official GitHub release URL (phone-agent v1.0.36).
+      browser_download_url:
+        'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/App-Release.APK',
       size: 49232979,
     };
     const release = parseReleasePayload(
