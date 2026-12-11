@@ -90,6 +90,7 @@ function cannedDashboard() {
 const dashboardCalls: unknown[][] = [];
 const deleteCalls: Array<{ targetUser: { uid: string } }> = [];
 let failNextDashboardLoad = false;
+let hangNextDashboardLoad = false;
 
 type DeleteImpl = (input: {
   targetUser: { uid: string };
@@ -120,6 +121,9 @@ mock.module('../src/services/developer', () => ({
   ...realDeveloper,
   fetchDeveloperDashboardData: async (...args: unknown[]) => {
     dashboardCalls.push(args);
+    if (hangNextDashboardLoad) {
+      return new Promise<never>(() => {});
+    }
     if (failNextDashboardLoad) {
       failNextDashboardLoad = false;
       throw new Error('network down');
@@ -134,6 +138,7 @@ mock.module('../src/services/developer', () => ({
 }));
 
 const { act, createElement } = await import('react');
+const { ApiError } = await import('../src/services/apiClient');
 const { createRoot } = await import('react-dom/client');
 const { DeveloperPage } = await import('../src/pages/DeveloperPage');
 
@@ -216,6 +221,7 @@ afterEach(async () => {
   deleteImpl = defaultDeleteImpl;
   statusImpl = async () => {};
   failNextDashboardLoad = false;
+  hangNextDashboardLoad = false;
   dom.window.localStorage.clear();
 });
 
@@ -397,5 +403,100 @@ describe('delete button render (SPEC-DELUSER §6.2)', () => {
     expect(document.body.textContent).toContain(
       'أعد تحميل الصفحة لرؤية القائمة المحدّثة.'
     );
+  });
+
+  // SPEC-DELUSER-FIX2 §6 tests 4–6 (RED on HEAD 8aa2159).
+  test('4. failure notice is inline inside the acted-on account card and scrolled into view', async () => {
+    // jsdom has no scrollIntoView: stub it so the test can observe
+    // which element the page scrolled to.
+    const elProto = (globalThis as any).Element.prototype;
+    elProto.scrollIntoView = function (this: any) {
+      this.__scrolledIntoView = true;
+    };
+    deleteImpl = async () => {
+      throw new Error('خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+    };
+    await mountDeveloperPage();
+    await openAccountsTab();
+    await click(buttonsWithText('حذف الحساب')[0]);
+    await click(buttonsWithText('تأكيد الحذف')[0]);
+    await act(async () => {
+      await sleep(20);
+    });
+    // The error text must live INSIDE bob's card subtree, not only in
+    // the page-level banner at the top.
+    const bobRow = Array.from(document.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes('@bob')
+    )!;
+    const inline = bobRow.querySelector('[data-user-notice="uid2"]');
+    expect(inline).not.toBeNull();
+    expect(inline!.textContent).toContain(
+      'خدمة حذف حسابات الدخول غير مهيأة حالياً.'
+    );
+    // The page scrolled the inline notice into view.
+    expect((inline as any).__scrolledIntoView).toBe(true);
+    // The page-level banner stays as a secondary copy.
+    expect(document.body.textContent).toContain(
+      'خدمة حذف حسابات الدخول غير مهيأة حالياً.'
+    );
+    delete elProto.scrollIntoView;
+  });
+
+  test('5. success notice does not wait for a hung dashboard refresh', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    // Hang only the post-delete refresh: the mount load above must
+    // complete so the accounts list renders.
+    hangNextDashboardLoad = true;
+    await click(buttonsWithText('حذف الحساب')[0]);
+    await click(buttonsWithText('تأكيد الحذف')[0]);
+    await act(async () => {
+      await sleep(50);
+    });
+    // The DELETE resolved: the success notice is already visible even
+    // though the refresh never returns.
+    expect(document.body.textContent).toContain('تم حذف حساب @bob نهائياً');
+    // The confirm closed and the button re-enabled (busyKey cleared).
+    expect(buttonsWithText('تأكيد الحذف')).toHaveLength(0);
+    const deleteButtons = buttonsWithText('حذف الحساب');
+    expect(deleteButtons).toHaveLength(2);
+    expect(deleteButtons.every((b) => !b.disabled)).toBe(true);
+  });
+
+  test('6. after a timeout error the confirm stays open, enabled, and a re-tap retries the delete', async () => {
+    let calls = 0;
+    deleteImpl = async (input) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new ApiError(
+          0,
+          'انتهت مهلة الاتصال. تحقق من الاتصال وأعد المحاولة.',
+          undefined,
+          'timeout'
+        );
+      }
+      return defaultDeleteImpl(input);
+    };
+    await mountDeveloperPage();
+    await openAccountsTab();
+    await click(buttonsWithText('حذف الحساب')[0]);
+    await click(buttonsWithText('تأكيد الحذف')[0]);
+    await act(async () => {
+      await sleep(20);
+    });
+    // The timeout notice says the delete may or may not have happened.
+    expect(document.body.textContent).toContain('انتهت مهلة الاتصال');
+    expect(document.body.textContent).toContain('قد يكون الحذف تم أو لم يتم');
+    expect(document.body.textContent).toContain('أعد المحاولة');
+    // The confirm is still open and its button is enabled for retry.
+    expect(buttonsWithText('تأكيد الحذف')).toHaveLength(1);
+    expect(buttonsWithText('تأكيد الحذف')[0].disabled).toBe(false);
+    // One-tap retry: the second tap fires a new DELETE and succeeds.
+    await click(buttonsWithText('تأكيد الحذف')[0]);
+    await act(async () => {
+      await sleep(20);
+    });
+    expect(deleteCalls).toHaveLength(2);
+    expect(document.body.textContent).toContain('تم حذف حساب @bob نهائياً');
   });
 });

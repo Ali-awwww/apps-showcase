@@ -7,7 +7,7 @@ import { verifyDeveloperUid } from './dev-bot-tokens.ts';
 import { clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort } from './room-messages.ts';
 import {
   deleteFirebaseAuthUser,
-  getServiceAccountAccessToken,
+  getServiceAccountAccessTokenDetailed,
   type JwtSigner,
 } from './service-account.ts';
 import {
@@ -29,8 +29,11 @@ export interface DevApiDeps extends GuardDeps {
   signJwt?: JwtSigner;
 }
 
-function err(status: number, error: string): DevApiResult {
-  return { status, payload: { ok: false, error } };
+function err(status: number, error: string, code?: string): DevApiResult {
+  return {
+    status,
+    payload: { ok: false, error, ...(code ? { code } : {}) },
+  };
 }
 
 function iso(value: unknown): string | null {
@@ -41,22 +44,34 @@ async function requireDeveloper(
   env: any,
   authHeader: string | null | undefined,
   deps: GuardDeps
-): Promise<{ ok: true; store: any; uid: string } | { ok: false; result: DevApiResult }> {
+): Promise<
+  | { ok: true; store: any; uid: string }
+  | { ok: false; result: DevApiResult; store?: any; uid?: string }
+> {
   const store = await resolveChatStore(env, deps);
-  if (!store) return { ok: false, result: err(503, 'الخدمة غير مهيأة حالياً.') };
+  if (!store) return { ok: false, result: err(503, 'الخدمة غير مهيأة حالياً.', 'internal') };
   const header = (authHeader ?? '').trim();
   if (!header.toLowerCase().startsWith('bearer ')) {
-    return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.') };
+    return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.', 'unauthenticated') };
   }
   const token = header.slice(7).trim();
   if (!token || token.startsWith('chat_')) {
-    return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.') };
+    return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.', 'unauthenticated') };
   }
   const uid = await verifyFirebaseIdToken(token, deps);
-  if (!uid) return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.') };
+  if (!uid) return { ok: false, result: err(401, 'يلزم تسجيل الدخول أولاً.', 'unauthenticated') };
   const dev = await verifyDeveloperUid(store, uid);
   if (!dev.ok) {
-    return { ok: false, result: err(403, 'هذه العملية للمطوّر فقط.') };
+    // SPEC-DELUSER-FIX2 §5 slice 3 — the store + uid ride along on
+    // the 403 so the caller can write a best-effort audit entry for
+    // the refused attempt. 401s carry neither: unauthenticated
+    // probes are never logged.
+    return {
+      ok: false,
+      result: err(403, 'هذه العملية للمطوّر فقط.', 'forbidden'),
+      store,
+      uid,
+    };
   }
   return { ok: true, store, uid };
 }
@@ -505,20 +520,46 @@ export async function deleteDevUser(
     // so a non-developer probing names always gets 403, never a
     // 400/404 that leaks existence.
     const dev = await requireDeveloper(env, authHeader, deps);
-    if (!dev.ok) return dev.result;
-    const { store, uid } = dev;
     const targetUid = (targetUidRaw ?? '').trim();
+    if (!dev.ok) {
+      // SPEC-DELUSER-FIX2 §5 slice 3 — a refused non-developer attempt
+      // leaves a trace (best-effort, never breaks the 403). 401s carry
+      // no store/uid and are never logged; no token material is ever
+      // written to the log.
+      if (dev.result.status === 403 && dev.store && dev.uid) {
+        try {
+          const caller = await dev.store.getUser(dev.uid);
+          const callerUsername =
+            caller && typeof caller.data.username === 'string'
+              ? caller.data.username
+              : '';
+          await writeUserDeleteAudit(dev.store, {
+            action: 'dev-user-delete-blocked',
+            developerUid: dev.uid,
+            developerUsername: callerUsername,
+            targetId: targetUid,
+            targetLabel: '',
+            details: JSON.stringify({ code: 'forbidden' }),
+            nowMs,
+          });
+        } catch {
+          // Audit is best-effort.
+        }
+      }
+      return dev.result;
+    }
+    const { store, uid } = dev;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid)) {
-      return err(400, 'معرّف الحساب غير صالح.');
+      return err(400, 'معرّف الحساب غير صالح.', 'invalid');
     }
     if (targetUid === uid) {
-      return err(403, 'لا يمكن حذف حسابك الخاص.');
+      return err(403, 'لا يمكن حذف حسابك الخاص.', 'forbidden');
     }
     // Belt and braces: the developer-config uid is never deletable by
     // this endpoint even if its user row somehow lost the flag.
     const devConfig = await store.getDeveloperConfig();
     if (devConfig && devConfig.data.uid === targetUid) {
-      return err(403, 'لا يمكن حذف حساب المطوّر.');
+      return err(403, 'لا يمكن حذف حساب المطوّر.', 'forbidden');
     }
     const target = await store.getUser(targetUid);
     const devUser = await store.getUser(uid);
@@ -539,15 +580,36 @@ export async function deleteDevUser(
           l.data.action === 'dev-user-delete-partial' &&
           l.data.targetId === targetUid
       );
-      if (!marker) return err(404, 'الحساب غير موجود.');
+      if (!marker) return err(404, 'الحساب غير موجود.', 'not-found');
       const username =
         typeof marker.data.targetLabel === 'string'
           ? marker.data.targetLabel
           : '';
-      const accessToken = await getServiceAccountAccessToken(env, deps);
-      if (!accessToken) {
-        return err(503, 'خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+      // SPEC-DELUSER-FIX2 §5 slice 3 — the service-account
+      // precondition fails closed WITH a reason code AND a blocked
+      // audit entry. A 503 must never again leave zero trace.
+      const sa = await getServiceAccountAccessTokenDetailed(env, deps);
+      if (!sa.token) {
+        const code = sa.reason ?? 'sa_exchange';
+        await writeUserDeleteAudit(store, {
+          action: 'dev-user-delete-blocked',
+          developerUid: uid,
+          developerUsername: devUsername,
+          targetId: targetUid,
+          targetLabel: username,
+          details: JSON.stringify({ code }),
+          nowMs,
+        });
+        return {
+          status: 503,
+          payload: {
+            ok: false,
+            error: 'خدمة حذف حسابات الدخول غير مهيأة حالياً.',
+            code,
+          },
+        };
       }
+      const accessToken = sa.token;
       const auth = await deleteFirebaseAuthUser(env, targetUid, {
         ...deps,
         accessToken,
@@ -621,7 +683,7 @@ export async function deleteDevUser(
       };
     }
     if (target.data.isDeveloper === true) {
-      return err(403, 'لا يمكن حذف حساب المطوّر.');
+      return err(403, 'لا يمكن حذف حساب المطوّر.', 'forbidden');
     }
     // Creator-block: refuse loudly, never orphan rooms.
     const createdRooms = await store.listRoomsByCreatorUid(targetUid);
@@ -641,6 +703,7 @@ export async function deleteDevUser(
         status: 409,
         payload: {
           ok: false,
+          code: 'creator-block',
           error: `لا يمكن حذف هذا الحساب لأنه منشئ الغرف التالية: ${names}${overflow}. احذف هذه الغرف أولاً ثم أعد المحاولة.`,
           rooms: shown.map((r: any) => ({
             id: r.id,
@@ -657,10 +720,30 @@ export async function deleteDevUser(
     // Service-account precondition BEFORE any D1 write: deleting the
     // rows while knowing Auth cannot be deleted would manufacture the
     // partial state on purpose. Fail closed, delete nothing.
-    const accessToken = await getServiceAccountAccessToken(env, deps);
-    if (!accessToken) {
-      return err(503, 'خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+    // SPEC-DELUSER-FIX2 §5 slice 3 — with a reason code AND a blocked
+    // audit entry, so a 503 never again leaves zero trace.
+    const sa = await getServiceAccountAccessTokenDetailed(env, deps);
+    if (!sa.token) {
+      const code = sa.reason ?? 'sa_exchange';
+      await writeUserDeleteAudit(store, {
+        action: 'dev-user-delete-blocked',
+        developerUid: uid,
+        developerUsername: devUsername,
+        targetId: targetUid,
+        targetLabel: username,
+        details: JSON.stringify({ code }),
+        nowMs,
+      });
+      return {
+        status: 503,
+        payload: {
+          ok: false,
+          error: 'خدمة حذف حسابات الدخول غير مهيأة حالياً.',
+          code,
+        },
+      };
     }
+    const accessToken = sa.token;
     // 2. D1 cascade (one batch — atomicity is the rollback).
     // Collect the target's (room, message) pairs FIRST: the cascade
     // deletes the rows, and the per-room maintenance below needs them
@@ -741,7 +824,7 @@ export async function deleteDevUser(
       },
     };
   } catch (e) {
-    if (isStoreError(e)) return err(500, 'تعذر حذف الحساب حالياً.');
+    if (isStoreError(e)) return err(500, 'تعذر حذف الحساب حالياً.', 'internal');
     throw e;
   }
 }

@@ -10,8 +10,23 @@ export interface ServiceAccount {
 }
 
 export function parseServiceAccount(env: any): ServiceAccount | null {
+  return parseServiceAccountDetailed(env).account;
+}
+
+// SPEC-DELUSER-FIX2 §5 slice 3 — the detailed parse: the caller must
+// be able to tell "no service account configured" (sa_missing) from
+// "configured but unusable" (sa_parse), so the next diagnosis does
+// not guess. No secret material ever leaves in the reason.
+export type ServiceAccountReason = 'sa_missing' | 'sa_parse' | 'sa_exchange';
+
+export function parseServiceAccountDetailed(env: any): {
+  account: ServiceAccount | null;
+  reason: 'sa_missing' | 'sa_parse' | null;
+} {
   const raw = env?.FCM_SERVICE_ACCOUNT_JSON;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { account: null, reason: 'sa_missing' };
+  }
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const projectId = parsed.project_id;
@@ -25,11 +40,14 @@ export function parseServiceAccount(env: any): ServiceAccount | null {
       typeof privateKey !== 'string' ||
       !privateKey.includes('BEGIN PRIVATE KEY')
     ) {
-      return null;
+      return { account: null, reason: 'sa_parse' };
     }
-    return { projectId, clientEmail, privateKey };
+    return {
+      account: { projectId, clientEmail, privateKey },
+      reason: null,
+    };
   } catch {
-    return null;
+    return { account: null, reason: 'sa_parse' };
   }
 }
 
@@ -116,6 +134,49 @@ export interface AccessTokenDeps {
   // and this token is used directly (deleteDevUser pre-flights the
   // exchange, then hands the token to deleteFirebaseAuthUser).
   accessToken?: string;
+  // SPEC-DELUSER-FIX2 §5 slice 3 — per-call deadline for the Google
+  // exchange (default 10_000 ms). Tests pass a short value; production
+  // callers leave the default.
+  timeoutMs?: number;
+}
+
+// SPEC-DELUSER-FIX2 §5 slice 3 — fetch with a hard deadline. The
+// signal (AbortSignal.timeout: MDN Baseline Widely Available — Chrome
+// 103+, Firefox 100, Safari 16, and Web Workers; the repo already
+// uses it in functions/api/_lib/latest.ts) cancels the in-flight
+// request; the race is what guarantees the caller settles even if the
+// fetch implementation ignores the signal. A timeout rejects with a
+// plain Error('fetch-timeout') — callers map it to their reason code.
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: Record<string, unknown>,
+  timeoutMs: number
+): Promise<any> {
+  const signal =
+    typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('fetch-timeout')), timeoutMs);
+  });
+  // The race below subscribes to the deadline, so this only silences
+  // the rejection if the fetch wins first.
+  deadline.catch(() => {});
+  try {
+    return await Promise.race([
+      fetchImpl(url, { ...init, ...(signal ? { signal } : {}) }),
+      deadline,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export interface ServiceAccountTokenResult {
+  token: string | null;
+  reason: ServiceAccountReason | null;
 }
 
 // Exchange the service-account JWT for a short-lived OAuth2 access token.
@@ -125,8 +186,21 @@ export async function getServiceAccountAccessToken(
   env: any,
   deps: AccessTokenDeps = {}
 ): Promise<string | null> {
-  const sa = parseServiceAccount(env);
-  if (!sa) return null;
+  return (await getServiceAccountAccessTokenDetailed(env, deps)).token;
+}
+
+// SPEC-DELUSER-FIX2 §5 slice 3 — the detailed exchange: the reason
+// distinguishes sa_missing / sa_parse / sa_exchange so the caller can
+// return a 503 WITH a code and write an audit entry. The old
+// bare-null function above stays as a thin wrapper (notify-guard's FCM
+// path still uses it).
+export async function getServiceAccountAccessTokenDetailed(
+  env: any,
+  deps: AccessTokenDeps = {}
+): Promise<ServiceAccountTokenResult> {
+  const { account: sa, reason } = parseServiceAccountDetailed(env);
+  if (!sa) return { token: null, reason };
+  const timeoutMs = deps.timeoutMs ?? 10_000;
   try {
     const fetchImpl = deps.fetchImpl ?? fetch;
     const jwt = await createServiceAccountJwt(
@@ -134,19 +208,26 @@ export async function getServiceAccountAccessToken(
       deps.nowMs ?? Date.now(),
       deps.signJwt
     );
-    const res = await fetchImpl('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: jwt,
-      }).toString(),
-    });
-    if (!res.ok) return null;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      'https://oauth2.googleapis.com/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: jwt,
+        }).toString(),
+      },
+      timeoutMs
+    );
+    if (!res.ok) return { token: null, reason: 'sa_exchange' };
     const data = (await res.json()) as { access_token?: unknown };
-    return typeof data.access_token === 'string' ? data.access_token : null;
+    return typeof data.access_token === 'string'
+      ? { token: data.access_token, reason: null }
+      : { token: null, reason: 'sa_exchange' };
   } catch {
-    return null;
+    return { token: null, reason: 'sa_exchange' };
   }
 }
 
@@ -173,11 +254,17 @@ export async function deleteFirebaseAuthUser(
 ): Promise<DeleteAuthUserResult> {
   const sa = parseServiceAccount(env);
   if (!sa) return 'unavailable';
-  const token = deps.accessToken ?? (await getServiceAccountAccessToken(env, deps));
+  const token =
+    deps.accessToken ??
+    (await getServiceAccountAccessTokenDetailed(env, deps)).token;
   if (!token) return 'unavailable';
   try {
     const fetchImpl = deps.fetchImpl ?? fetch;
-    const res = await fetchImpl(
+    // SPEC-DELUSER-FIX2 §5 slice 3 — the Identity Toolkit call gets
+    // the same 10 s deadline as the exchange; a timeout maps to
+    // 'unavailable' (the existing partial-recovery path handles it).
+    const res = await fetchWithTimeout(
+      fetchImpl,
       `https://identitytoolkit.googleapis.com/v1/projects/${sa.projectId}/accounts:delete`,
       {
         method: 'POST',
@@ -186,7 +273,8 @@ export async function deleteFirebaseAuthUser(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ localId: uid }),
-      }
+      },
+      deps.timeoutMs ?? 10_000
     );
     if (res.ok) return 'deleted';
     let body: unknown = null;

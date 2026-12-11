@@ -1,3 +1,15 @@
+# SPEC-DELUSER-FIX2 §5 slice 4 — cache is pinned, not assumed: a reload
+# after a deploy must always run the new code. The HTML shell is
+# revalidated on every load; hashed assets are immutable for a year;
+# the service worker script itself is never cached stale.
+/:
+  Cache-Control: no-cache
+/index.html:
+  Cache-Control: no-cache
+/sw.js:
+  Cache-Control: no-cache
+/assets/*:
+  Cache-Control: public, max-age=31536000, immutable
 /*
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff

@@ -23,12 +23,24 @@ export class ApiError extends Error {
   // §6.1: the 409 creator-block carries `rooms` here so the client can
   // render the blocking room names). Absent on unparseable bodies.
   readonly payload?: Record<string, unknown>;
+  // SPEC-DELUSER-FIX2 §5 slice 2 — machine-readable reason code:
+  // 'timeout' for a deadline abort, or the server's `code` field
+  // (e.g. 'sa_exchange') when the payload carries one.
+  readonly code?: string;
 
-  constructor(status: number, message: string, payload?: Record<string, unknown>) {
+  constructor(
+    status: number,
+    message: string,
+    payload?: Record<string, unknown>,
+    code?: string
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
+    this.code =
+      code ??
+      (payload && typeof payload.code === 'string' ? payload.code : undefined);
   }
 }
 
@@ -51,6 +63,12 @@ export interface ApiFetchOptions extends ApiFetchDeps {
   auth?: 'required' | 'none';
   // Message when the server answers without a JSON error body.
   defaultError?: string;
+  // SPEC-DELUSER-FIX2 §5 slice 2 — per-call deadline in ms (default
+  // 30_000). The deadline covers getIdToken() AND the fetch, so a hung
+  // request always surfaces within timeoutMs total. On expiry the
+  // call rejects with an ApiError carrying code 'timeout' (status 0:
+  // no HTTP response was ever received).
+  timeoutMs?: number;
 }
 
 // One JSON round trip. Throws ApiError (with the server's Arabic
@@ -61,34 +79,70 @@ export async function apiFetch(
   options: ApiFetchOptions = {}
 ): Promise<Record<string, unknown>> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 30_000;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (options.auth !== 'none') {
-    const token = options.getIdToken
-      ? await options.getIdToken()
-      : await getIdToken();
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const res = await fetchImpl(path, {
-    method: options.method ?? 'GET',
-    headers,
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+  // SPEC-DELUSER-FIX2 R1 — one shared deadline for the token fetch AND
+  // the request: a hung call must surface within timeoutMs total, and
+  // busyKey must always clear (the caller's finally only runs if this
+  // promise settles). The signal (AbortSignal.timeout: MDN Baseline
+  // Widely Available — Chrome 103+, Firefox 100, Safari 16, and Web
+  // Workers) cancels the in-flight request; the race is what
+  // guarantees the caller settles even if the fetch ignores the signal
+  // or the token refresh hangs before any byte is sent.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutError = () =>
+    new ApiError(
+      0,
+      'انتهت مهلة الاتصال. تحقق من الاتصال وأعد المحاولة.',
+      undefined,
+      'timeout'
+    );
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(timeoutError()), timeoutMs);
   });
-  let payload: Record<string, unknown> | null = null;
+  // The races below subscribe to the deadline, so this only silences
+  // the rejection if the work wins first.
+  deadline.catch(() => {});
   try {
-    payload = (await res.json()) as Record<string, unknown>;
-  } catch {
-    payload = null;
+    if (options.auth !== 'none') {
+      const token = await Promise.race([
+        options.getIdToken ? options.getIdToken() : getIdToken(),
+        deadline,
+      ]);
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const signal =
+      typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+    const res = (await Promise.race([
+      fetchImpl(path, {
+        method: options.method ?? 'GET',
+        headers,
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+        ...(signal ? { signal } : {}),
+      }),
+      deadline,
+    ])) as Response;
+    let payload: Record<string, unknown> | null = null;
+    try {
+      payload = (await res.json()) as Record<string, unknown>;
+    } catch {
+      payload = null;
+    }
+    if (!res.ok) {
+      const message =
+        payload && typeof payload.error === 'string'
+          ? payload.error
+          : (options.defaultError ?? 'تعذر إتمام العملية حالياً.');
+      throw new ApiError(res.status, message, payload ?? undefined);
+    }
+    return payload ?? {};
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  if (!res.ok) {
-    const message =
-      payload && typeof payload.error === 'string'
-        ? payload.error
-        : (options.defaultError ?? 'تعذر إتمام العملية حالياً.');
-    throw new ApiError(res.status, message, payload ?? undefined);
-  }
-  return payload ?? {};
 }
 
 export interface PollerOptions {

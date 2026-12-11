@@ -902,7 +902,7 @@ export async function developerDeleteUser(
     targetUser: DeveloperUserSummary;
     developer: UserProfileRecord;
   },
-  deps?: ApiFetchDeps
+  deps?: ApiFetchDeps & { timeoutMs?: number }
 ): Promise<DeveloperDeleteUserResult> {
   const { targetUser } = input;
   if (targetUser.uid === input.developer.uid || targetUser.isDeveloper) {
@@ -912,6 +912,10 @@ export async function developerDeleteUser(
   // the Firebase Auth login and writes the audit log. No body: the
   // target rides in the path, so a retry after a partial delete needs
   // nothing but the uid.
+  // SPEC-DELUSER-FIX2 §5 slice 2 — the DELETE gets a 30 s deadline
+  // (Ali's 2G round-trips run 5–10 s; 30 s leaves headroom for a
+  // healthy slow delete while a hung one still surfaces). Tests may
+  // pass a shorter timeoutMs through deps.
   let payload: Record<string, unknown>;
   try {
     payload = await apiFetch(
@@ -919,6 +923,7 @@ export async function developerDeleteUser(
       {
         method: 'DELETE',
         ...deps,
+        timeoutMs: deps?.timeoutMs ?? 30_000,
       }
     );
   } catch (err) {

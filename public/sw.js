@@ -2,7 +2,12 @@
    Only caches same-origin static assets (hashed Vite bundles, CSS, images).
    Navigations and /api/* calls always go to the network so release data
    and the app shell stay fresh. */
-const CACHE = 'apps-showcase-v1';
+// SPEC-DELUSER-FIX2 §5 slice 4 — the cache name is versioned per
+// build: __BUILD_VERSION__ is replaced with the git SHA + build time
+// by the Vite plugin in vite.config.ts (a build-time constant, not a
+// hand-edited string). Old caches are deleted on activate, so a new
+// deploy can never serve the previous bundle's assets.
+const CACHE = 'apps-showcase-__BUILD_VERSION__';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

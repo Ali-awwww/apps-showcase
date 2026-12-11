@@ -48,6 +48,7 @@ import {
   type DeveloperRoomSummary,
   type DeveloperUserSummary,
 } from '../services/developer';
+import { ApiError } from '../services/apiClient';
 import {
   generateRoomCode,
   MESSAGE_CONSTRAINTS,
@@ -63,6 +64,16 @@ interface DeveloperPageProps {
 }
 
 type DeveloperTab = 'rooms' | 'accounts' | 'logs' | 'bot-tokens';
+
+// SPEC-DELUSER-FIX2 R5 — build stamp, injected by Vite at build time
+// (vite.config.ts `define`). The typeof guard keeps bun test / plain
+// tsx working, where there is no Vite define: the stamp reads 'dev'.
+const BUILD_VERSION =
+  typeof __APP_BUILD_VERSION__ !== 'undefined'
+    ? __APP_BUILD_VERSION__
+    : 'dev';
+const BUILD_TIME =
+  typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '';
 
 function formatDateTime(date: Date | null): string {
   if (!date) return 'غير محدد';
@@ -136,6 +147,33 @@ export function DeveloperPage({
     text: string;
   } | null>(null);
 
+  // SPEC-DELUSER-FIX2 R3 — per-account result notices, rendered INLINE
+  // inside the acted-on account card (the page-level banner above is
+  // only a secondary copy). Keyed by uid; userNoticeTarget is the uid
+  // most recently set, which the scroll effect below brings into view.
+  const [userNotices, setUserNotices] = useState<
+    Record<string, { kind: 'success' | 'error'; text: string }>
+  >({});
+  const [userNoticeTarget, setUserNoticeTarget] = useState<string | null>(
+    null
+  );
+  const userNoticeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const setUserNotice = (
+    uid: string,
+    notice: { kind: 'success' | 'error'; text: string } | null
+  ) => {
+    setUserNotices((prev) => {
+      if (!notice) {
+        const next = { ...prev };
+        delete next[uid];
+        return next;
+      }
+      return { ...prev, [uid]: notice };
+    });
+    setUserNoticeTarget(notice ? uid : null);
+  };
+
   const [roomSearch, setRoomSearch] = useState('');
   const [accountSearch, setAccountSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -165,6 +203,17 @@ export function DeveloperPage({
       });
     }
   }, [confirmDeleteUserId]);
+
+  // SPEC-DELUSER-FIX2 R3 — the inline notice scrolls into view where
+  // the user tapped, so no outcome depends on being scrolled to the
+  // top of the page.
+  useEffect(() => {
+    if (!userNoticeTarget) return;
+    const el = userNoticeRefs.current[userNoticeTarget];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [userNoticeTarget, userNotices]);
 
   // Messages drawer/modal state for a selected room
   const [messagesRoom, setMessagesRoom] = useState<DeveloperRoomSummary | null>(
@@ -355,30 +404,52 @@ export function DeveloperPage({
     // below); this guard is belt and braces — it reports instead of
     // returning silently.
     if (busyKey) {
-      setActionNotice({
-        kind: 'error',
+      const notice = {
+        kind: 'error' as const,
         text: 'جارٍ تنفيذ إجراء آخر، انتظر لحظة ثم أعد المحاولة.',
-      });
+      };
+      setActionNotice(notice);
+      setUserNotice(account.uid, notice);
       return;
     }
     if (account.isDeveloper || account.uid === developerProfile.uid) {
-      setActionNotice({ kind: 'error', text: 'لا يمكن حذف هذا الحساب.' });
+      const notice = {
+        kind: 'error' as const,
+        text: 'لا يمكن حذف هذا الحساب.',
+      };
+      setActionNotice(notice);
+      setUserNotice(account.uid, notice);
       return;
     }
     setBusyKey(`user:${account.uid}`);
     setActionNotice(null);
+    setUserNotice(account.uid, null);
     try {
       await developerDeleteUser({
         targetUser: account,
         developer: developerProfile,
       });
       setConfirmDeleteUserId(null);
-      const refreshed = await loadDashboard();
-      setActionNotice({
-        kind: 'success',
-        text: refreshed
-          ? `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل.`
-          : `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل. أعد تحميل الصفحة لرؤية القائمة المحدّثة.`,
+      // SPEC-DELUSER-FIX2 R4 — report success FIRST; the refresh runs
+      // afterwards in the background and can only downgrade the notice
+      // to the "reload to see the updated list" text, never block it.
+      // A hung refresh used to leave the user on «جاري الحذف...»
+      // forever even though the delete had succeeded.
+      const notice = {
+        kind: 'success' as const,
+        text: `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل.`,
+      };
+      setActionNotice(notice);
+      setUserNotice(account.uid, notice);
+      void loadDashboard().then((refreshed) => {
+        if (!refreshed) {
+          const downgraded = {
+            kind: 'success' as const,
+            text: `${notice.text} أعد تحميل الصفحة لرؤية القائمة المحدّثة.`,
+          };
+          setActionNotice(downgraded);
+          setUserNotice(account.uid, downgraded);
+        }
       });
     } catch (err) {
       // SPEC-DELUSER-ROOMS §B4/C2: a 409 names the blocking rooms as
@@ -392,10 +463,27 @@ export function DeveloperPage({
         const names = err.rooms.map((r) => `«${r.name}»`).join('، ');
         text = `${text} الغرف: ${names}.`;
       }
-      setActionNotice({
-        kind: 'error',
-        text,
-      });
+      // SPEC-DELUSER-FIX2 R1 — a timeout is ambiguous: the DELETE may
+      // or may not have landed on the server. Say so explicitly and
+      // point at the list / retry (the server is idempotent on retry:
+      // a re-tap after a partial delete recovers via the
+      // dev-user-delete-partial marker).
+      if (err instanceof ApiError && err.code === 'timeout') {
+        text =
+          'انتهت مهلة الاتصال أثناء حذف الحساب — قد يكون الحذف تم أو لم يتم. تحقق من القائمة وأعد المحاولة.';
+      }
+      // SPEC-DELUSER-FIX2 §4 decision 4 — the client shows the Arabic
+      // message PLUS the server reason code (e.g. … (sa_exchange)) so
+      // the next diagnosis does not guess. The same code is in the
+      // audit entry.
+      if (err instanceof ApiError && err.code) {
+        text = `${text} (${err.code})`;
+      }
+      const notice = { kind: 'error' as const, text };
+      setActionNotice(notice);
+      setUserNotice(account.uid, notice);
+      // The confirm box stays open on failure: one-tap retry without
+      // re-tapping delete (BUILD decision on SPEC-DELUSER-FIX2 §9 Q3).
     } finally {
       setBusyKey(null);
     }
@@ -480,7 +568,10 @@ export function DeveloperPage({
   };
 
   return (
-    <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+    <main
+      data-build={BUILD_VERSION}
+      className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -1133,6 +1224,40 @@ export function DeveloperPage({
                             </div>
                           </div>
                         )}
+
+                        {/* SPEC-DELUSER-FIX2 R3 — the result notice
+                            renders INLINE inside this account card (the
+                            page-level banner stays as a secondary copy
+                            only), so it is visible where the user
+                            tapped, on a phone, without scrolling up. */}
+                        {userNotices[acc.uid] && (
+                          <div
+                            ref={(el) => {
+                              userNoticeRefs.current[acc.uid] = el;
+                            }}
+                            data-user-notice={acc.uid}
+                            role={
+                              userNotices[acc.uid].kind === 'error'
+                                ? 'alert'
+                                : 'status'
+                            }
+                            className={`rounded-xl p-3.5 border text-sm flex items-center justify-between gap-3 ${
+                              userNotices[acc.uid].kind === 'error'
+                                ? 'bg-rose-950/50 border-rose-400/40 text-rose-100'
+                                : 'bg-emerald-950/50 border-emerald-400/40 text-emerald-100'
+                            }`}
+                          >
+                            <span>{userNotices[acc.uid].text}</span>
+                            <button
+                              type="button"
+                              onClick={() => setUserNotice(acc.uid, null)}
+                              aria-label="إغلاق التنبيه"
+                              className="p-1 text-current opacity-80 hover:opacity-100 shrink-0"
+                            >
+                              <X className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -1480,6 +1605,15 @@ export function DeveloperPage({
           </div>
         </div>
       )}
+      {/* SPEC-DELUSER-FIX2 R5 — build stamp: a live check can prove
+          which bundle a phone is running. */}
+      <p
+        className="text-center text-[11px] text-slate-500 font-mono-tabular"
+        dir="ltr"
+      >
+        build {BUILD_VERSION}
+        {BUILD_TIME ? ` · ${BUILD_TIME}` : ''}
+      </p>
     </main>
   );
 }

@@ -32,7 +32,10 @@ export async function onRequestDelete(context: any): Promise<Response> {
       }
     );
   } catch {
-    return jsonResponse({ ok: false, error: 'تعذر حذف الحساب حالياً.' }, 500);
+    return jsonResponse(
+      { ok: false, error: 'تعذر حذف الحساب حالياً.', code: 'internal' },
+      500
+    );
   }
   return jsonResponse(result.payload, result.status);
 }
