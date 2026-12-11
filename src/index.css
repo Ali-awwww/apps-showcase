@@ -64,6 +64,18 @@
   background-size: 16px 16px;
 }
 
+/* SPEC-CHATSCREEN R6.2: the messages area panel — flat, slightly lighter
+   than the card (between --bg-surface #071024 and --bg-surface-elevated
+   #0b1733), with a VERY faint dot pattern (alpha 0.04, 20px spacing,
+   ~1px dots). No photo, no gradient wash — plain and calm. */
+.chat-panel-dots {
+  background-color: #0a1428;
+  background-image: radial-gradient(rgba(148, 197, 255, 0.04) 1px, transparent 1.5px);
+  background-size: 20px 20px;
+  border: 1px solid rgba(56, 189, 248, 0.15);
+  border-radius: 1rem;
+}
+
 .cyber-card {
   background: linear-gradient(160deg, rgba(11, 23, 51, 0.92) 0%, rgba(6, 13, 30, 0.96) 100%);
   border: 1px solid rgba(56, 189, 248, 0.18);

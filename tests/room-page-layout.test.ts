@@ -711,8 +711,15 @@ describe('auto-last-message on entry (SPEC-ROOMUX R2)', () => {
       })
     );
     await mountRoomPage();
-    expect(scrollToCalls).toHaveLength(1);
-    expect((scrollToCalls[0][0] as { top: number }).top).toBe(420);
+    // SPEC-CHATSCREEN §11 Q2: the resume position now restores into the
+    // messages scroll container's scrollTop instead of window.scrollY.
+    // Same assertion (position 420 wins, no last-message scroll), observed
+    // on the container instead of the window scrollTo spy.
+    const list = document.querySelector(
+      'section[aria-label="المحادثة"] [aria-live="polite"]'
+    ) as HTMLElement;
+    expect(list.scrollTop).toBe(420);
+    expect(scrollToCalls).toHaveLength(0);
     expect(
       scrollIntoViewCalls.filter((c) => c.el === messagesEndDiv())
     ).toHaveLength(0);

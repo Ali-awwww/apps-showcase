@@ -13,7 +13,6 @@ import {
   Send,
   Settings,
   Share2,
-  ShieldCheck,
   UserCheck,
   UserMinus,
   Users,
@@ -347,6 +346,12 @@ export function RoomPage({
   const lastSyncedProfileSigRef = useRef<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  // SPEC-CHATSCREEN R2.2 (Q2): the messages area owns the scroll now —
+  // the container ref restores the resume position into its scrollTop, and
+  // the scrollTop ref remembers the reading position for the resume save
+  // (a plain ref survives unmount, when the container ref is already null).
+  const messagesListRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollTopRef = useRef<number>(0);
   const prevMessageCountRef = useRef<number>(0);
   // SPEC-CHATAPI-1.0.0 §9 F3: jump to the first unread mention once per
   // room visit (not on every new message).
@@ -1169,7 +1174,13 @@ export function RoomPage({
     const uid = authSession.user?.uid;
     const resume = uid ? readResumeState(uid) : null;
     if (resume && resume.roomId === roomId && resume.scrollY > 0) {
-      window.scrollTo({ top: resume.scrollY, behavior: 'auto' });
+      // SPEC-CHATSCREEN Q2: the messages container owns the scroll now —
+      // the stored position restores into its scrollTop, not window.scrollY.
+      // The stored field name stays `scrollY` (resume schema unchanged).
+      if (messagesListRef.current) {
+        messagesListRef.current.scrollTop = resume.scrollY;
+        messagesScrollTopRef.current = resume.scrollY;
+      }
       return;
     }
     messagesEndRef.current?.scrollIntoView({
@@ -1197,7 +1208,9 @@ export function RoomPage({
       saveResumeState(liveUid, {
         roomId,
         roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
-        scrollY: window.scrollY,
+        // SPEC-CHATSCREEN Q2: the reading position is the messages
+        // container's scrollTop now, not window.scrollY.
+        scrollY: messagesScrollTopRef.current,
         draft: messageTextRef.current,
         updatedAt: Date.now(),
       });
@@ -2124,7 +2137,17 @@ export function RoomPage({
         </div>
       )}
 
-      <div className="space-y-3" aria-live="polite">
+      {/* SPEC-CHATSCREEN R2.2 + R6: the messages area is its own scroll
+          container inside the dotted panel. pb-32 leaves clearance so the
+          last message can scroll above the fixed composer bar. */}
+      <div
+        ref={messagesListRef}
+        onScroll={(e) => {
+          messagesScrollTopRef.current = e.currentTarget.scrollTop;
+        }}
+        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-32 min-h-[260px] max-h-[calc(100dvh-380px)]"
+        aria-live="polite"
+      >
         {messagesLoading && messages.length === 0 ? (
           <div className="rounded-xl bg-[#050d20]/70 border border-sky-400/15 p-8 text-center text-sm text-slate-300">
             جاري تحميل الرسائل...
@@ -2134,7 +2157,7 @@ export function RoomPage({
             لا رسائل بعد — ابدأ النقاش
           </div>
         ) : (
-          <ol className="space-y-3">
+          <ol className="space-y-4">
             {messages.map((msg) => {
               const liveMember = msg.memberId
                 ? membersById.get(msg.memberId)
@@ -2175,46 +2198,62 @@ export function RoomPage({
               const isMentioned =
                 authSession.user !== null &&
                 (msg.mentions ?? []).includes(authSession.user.uid);
+              // SPEC-CHATSCREEN R1: bubble tones. The highlight/mention
+              // border stays on the <li> too (the existing reply-jump test
+              // reads it there); the ring + tint live on the bubble div.
+              const bubbleToneBorder = isHighlighted
+                ? 'border-amber-300/70'
+                : isMentioned
+                  ? 'border-amber-300/60'
+                  : 'border-sky-400/20';
+              const bubbleToneRing = isHighlighted
+                ? 'ring-2 ring-amber-300/40'
+                : isMentioned
+                  ? 'ring-1 ring-amber-300/30'
+                  : '';
+              const bubbleBg = isMentioned
+                ? 'bg-amber-950/25'
+                : isOwn
+                  ? 'bg-sky-500/25'
+                  : 'bg-slate-700/40';
 
               return (
                 <li
                   key={msg.id}
                   id={`room-message-${msg.id}`}
-                  className={`rounded-xl bg-[#050d20]/85 border p-4 space-y-1.5 transition-colors ${
-                    isHighlighted
-                      ? 'border-amber-300/70 ring-2 ring-amber-300/40'
-                      : isMentioned
-                        ? 'border-amber-300/60 ring-1 ring-amber-300/30 bg-amber-950/25'
-                        : 'border-sky-400/20'
-                  }`}
+                  className={`flex flex-col gap-1 w-fit max-w-[75%] ${isOwn ? 'ml-auto' : 'mr-auto'} ${bubbleToneBorder}`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <MemberAvatar
-                        name={msg.senderName}
-                        avatarType={senderAvatarType}
-                        avatarIcon={senderAvatarIcon}
-                        avatarUrl={senderAvatarUrl}
-                        size="sm"
-                      />
-                      <span className="font-display font-bold text-sm text-sky-300">
-                        {msg.senderName}
+                  {/* SPEC-CHATSCREEN R1.4: sender name + time SMALL ABOVE the
+                      bubble (avatar next to the name, Q3), not a row inside
+                      the card. Own messages hug the right, others the left. */}
+                  <div
+                    className={`flex flex-wrap items-center gap-2 text-xs ${isOwn ? 'self-start' : 'self-end'}`}
+                  >
+                    <MemberAvatar
+                      name={msg.senderName}
+                      avatarType={senderAvatarType}
+                      avatarIcon={senderAvatarIcon}
+                      avatarUrl={senderAvatarUrl}
+                      size="sm"
+                    />
+                    <span className="font-display font-semibold text-xs text-sky-300">
+                      {msg.senderName}
+                    </span>
+                    <time className="text-[11px] text-slate-400 font-mono-tabular">
+                      {formatMessageTime(msg.ts)}
+                    </time>
+                    {msg.edited && (
+                      <span className="text-slate-500">معدّلة</span>
+                    )}
+                    {isMentioned && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold">
+                        ذُكرت
                       </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <time className="text-slate-400 font-mono-tabular">
-                        {formatMessageTime(msg.ts)}
-                      </time>
-                      {msg.edited && (
-                        <span className="text-slate-500">معدّلة</span>
-                      )}
-                      {isMentioned && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold">
-                          ذُكرت
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
+                  <div
+                    className={`rounded-xl border p-4 space-y-1.5 transition-colors ${bubbleToneBorder} ${bubbleToneRing} ${bubbleBg}`}
+                  >
                   {replyTargetMsg && (
                     <button
                       type="button"
@@ -2273,7 +2312,7 @@ export function RoomPage({
                   ) : (
                     <>
                       {msg.text && (
-                        <p className="text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                        <p className="text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
                           {msg.text}
                         </p>
                       )}
@@ -2338,6 +2377,7 @@ export function RoomPage({
                         {messageActionError.text}
                       </div>
                     )}
+                  </div>
                 </li>
               );
             })}
@@ -2346,11 +2386,18 @@ export function RoomPage({
         <div ref={messagesEndRef} />
       </div>
 
+      {/* SPEC-CHATSCREEN R2.1: the composer is FIXED at the bottom of the
+          screen (viewport), centred on the page max-w-4xl container, above
+          the page content (z-30 sits below the sticky navbar's z-40, so it
+          can never cover the navbar). The bar background matches the dark
+          page base (R6.4) so it reads as a bar, not as part of the panel. */}
       <form
         onSubmit={handleSendSubmit}
-        className="pt-4 border-t border-sky-400/15 space-y-3"
+        className="fixed inset-x-0 bottom-0 z-30"
         noValidate
       >
+        <div className="mx-auto w-full max-w-4xl px-4 sm:px-6 lg:px-8">
+          <div className="bg-[#030712]/95 backdrop-blur-md border-t border-sky-400/20 pt-3 pb-4 space-y-3">
         {activeMember && (
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
             <span>المرسل:</span>
@@ -2497,7 +2544,7 @@ export function RoomPage({
           >
             {pendingMedia ? 'التعليق (اختياري)' : 'الرسالة'}
           </label>
-          <div className="flex flex-col sm:flex-row gap-2.5 items-stretch">
+          <div className="flex gap-2.5 items-end">
             <input
               ref={mediaInputRef}
               id="chat-media-input"
@@ -2506,25 +2553,28 @@ export function RoomPage({
               onChange={handleAttachmentChange}
               className="sr-only"
             />
-            <textarea
-              id="chat-message-text"
-              value={messageText}
-              onChange={(e) => {
-                setMessageText(e.target.value);
-                if (sendError) setSendError(null);
-              }}
-              onKeyDown={handleMessageKeyDown}
-              maxLength={MESSAGE_CONSTRAINTS.textMaxLength}
-              rows={2}
-              placeholder={
-                pendingMedia
-                  ? 'أضف تعليقاً اختيارياً على المرفق...'
-                  : 'اكتب رسالتك هنا...'
-              }
-              required={!pendingMedia}
-              className="flex-1 min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
-            />
-            <div className="flex items-stretch gap-2 shrink-0">
+            <div className="relative flex-1 min-w-0">
+              <textarea
+                id="chat-message-text"
+                value={messageText}
+                onChange={(e) => {
+                  setMessageText(e.target.value);
+                  if (sendError) setSendError(null);
+                }}
+                onKeyDown={handleMessageKeyDown}
+                maxLength={MESSAGE_CONSTRAINTS.textMaxLength}
+                rows={2}
+                placeholder={
+                  pendingMedia
+                    ? 'أضف تعليقاً اختيارياً على المرفق...'
+                    : 'اكتب رسالتك هنا...'
+                }
+                required={!pendingMedia}
+                className="w-full min-h-[46px] pe-12 ps-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
+              />
+              {/* SPEC-CHATSCREEN R2.3: attach is an icon INSIDE the input
+                  box (inline-end), not a separate text button. Same
+                  onClick, same disabled-when-sending rule. */}
               {activeMember &&
                 activeMember.status === 'approved' &&
                 !isSuspendedSession(authSession) && (
@@ -2532,21 +2582,22 @@ export function RoomPage({
                     type="button"
                     onClick={() => mediaInputRef.current?.click()}
                     disabled={isSending}
-                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors disabled:opacity-60"
+                    aria-label="إرفاق"
+                    title="إرفاق"
+                    className="absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-60"
                   >
-                    <Paperclip className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                    <span>إرفاق</span>
+                    <Paperclip className="w-5 h-5" aria-hidden="true" />
                   </button>
                 )}
-              <button
-                type="submit"
-                disabled={isSending}
-                className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <Send className="w-4 h-4" aria-hidden="true" />
-                <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>
-              </button>
             </div>
+            <button
+              type="submit"
+              disabled={isSending}
+              className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <Send className="w-4 h-4" aria-hidden="true" />
+              <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>
+            </button>
           </div>
         </div>
 
@@ -2558,6 +2609,8 @@ export function RoomPage({
             {sendError}
           </div>
         )}
+          </div>
+        </div>
       </form>
     </section>
   );
@@ -2729,8 +2782,14 @@ export function RoomPage({
     </section>
   );
 
+  // SPEC-CHATSCREEN R4: ONE shared style for the three action buttons
+  // (الإعدادات / طلبات الدخول / إنشاء غرفة أخرى). The back button keeps
+  // its own different style.
+  const roomActionButtonClassName =
+    'inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors';
+
   return (
-    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-40 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
@@ -2747,7 +2806,7 @@ export function RoomPage({
               <button
                 type="button"
                 onClick={() => onOpenSettings(roomId)}
-                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors"
+                className={roomActionButtonClassName}
               >
                 <Settings className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
                 <span>الإعدادات</span>
@@ -2756,7 +2815,7 @@ export function RoomPage({
               <button
                 type="button"
                 onClick={() => onOpenJoinRequests(roomId)}
-                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors"
+                className={roomActionButtonClassName}
               >
                 <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
                 <span>
@@ -2769,38 +2828,35 @@ export function RoomPage({
           <button
             type="button"
             onClick={onCreateAnother}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+            className={roomActionButtonClassName}
           >
             <span>إنشاء غرفة أخرى</span>
           </button>
         </div>
       </div>
 
-      <section className="cyber-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+      <section className="cyber-card rounded-2xl px-4 sm:px-6 py-3 sm:py-4 relative overflow-hidden">
         <div
           className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
           aria-hidden="true"
         />
 
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-300">
-              {gateStep === 'unlocked' ? (
-                <>
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                  <span>تم فتح الغرفة</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                  <span>غرفة برمز دخول</span>
-                </>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
-                {roomInfo?.name}
-              </h1>
+        {/* SPEC-CHATSCREEN R3.1: the «تم فتح الغرفة» badge is gone. The
+            locked-state badge stays — it is a state indicator for a locked
+            room, not the removed badge. */}
+        {gateStep !== 'unlocked' && (
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-300 pb-1">
+            <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
+            <span>غرفة برمز دخول</span>
+          </div>
+        )}
+
+        {/* SPEC-CHATSCREEN R3.2: ONE line — room name (truncates instead of
+            pushing the buttons off-screen) + members + share buttons. */}
+        <div className="flex items-center gap-3">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white min-w-0 flex-1 truncate">
+            {roomInfo?.name}
+          </h1>
               {gateStep === 'unlocked' &&
                 !needsOnboarding &&
                 isAuthenticatedSession(authSession) &&
@@ -2838,14 +2894,12 @@ export function RoomPage({
                   </button>
                   </>
                 )}
-            </div>
-            {roomInfo?.description && (
-              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                {roomInfo.description}
-              </p>
-            )}
-          </div>
         </div>
+        {roomInfo?.description && (
+          <p className="text-sm sm:text-base text-slate-300 leading-relaxed pt-2">
+            {roomInfo.description}
+          </p>
+        )}
 
         {membersPanelOpen &&
           gateStep === 'unlocked' &&
