@@ -457,9 +457,13 @@ describe('d1 contract: room write endpoints', () => {
   });
 
   test('join request + approve + decision are byte-identical', async () => {
+    // SPEC-JOINCODE-1.0.0 §7.3: the join request here is CODE-LESS —
+    // a body with a valid code now joins directly (kind:'joined',
+    // covered in tests/joincode-direct-join.test.ts), so the
+    // request/approve/decision flow is driven without a code.
     const w = await makeWorlds();
-    const fsJoin = await submitJoinRequest(w.fsEnv, ROOM, { name: 'Charlie', roomCode: '12345678' }, 'Bearer id-uid3', w.fsDeps);
-    const d1Join = await submitJoinRequest(w.d1Env, ROOM, { name: 'Charlie', roomCode: '12345678' }, 'Bearer id-uid3', w.d1Deps);
+    const fsJoin = await submitJoinRequest(w.fsEnv, ROOM, { name: 'Charlie' }, 'Bearer id-uid3', w.fsDeps);
+    const d1Join = await submitJoinRequest(w.d1Env, ROOM, { name: 'Charlie' }, 'Bearer id-uid3', w.d1Deps);
     expect(fsJoin.status).toBe(201);
     expect(mask(fsJoin, ['requestId'])).toEqual(mask(d1Join, ['requestId']));
     const fsReq = (fsJoin.payload as any).requestId;
@@ -488,8 +492,11 @@ describe('d1 contract: room write endpoints', () => {
       await submitJoinRequest(w.fsEnv, ROOM, { name: 'Dave', roomCode: '00000000' }, 'Bearer id-uid4', w.fsDeps),
       await submitJoinRequest(w.d1Env, ROOM, { name: 'Dave', roomCode: '00000000' }, 'Bearer id-uid4', w.d1Deps)
     );
-    const fsJoin = await submitJoinRequest(w.fsEnv, ROOM, { name: 'Dave', roomCode: '12345678' }, 'Bearer id-uid4', w.fsDeps);
-    const d1Join = await submitJoinRequest(w.d1Env, ROOM, { name: 'Dave', roomCode: '12345678' }, 'Bearer id-uid4', w.d1Deps);
+    // SPEC-JOINCODE-1.0.0 §7.3: the second half is a CODE-LESS request
+    // (a body with the valid code would join directly now, leaving no
+    // request to reject).
+    const fsJoin = await submitJoinRequest(w.fsEnv, ROOM, { name: 'Dave' }, 'Bearer id-uid4', w.fsDeps);
+    const d1Join = await submitJoinRequest(w.d1Env, ROOM, { name: 'Dave' }, 'Bearer id-uid4', w.d1Deps);
     const fsRej = await rejectJoinRequest(w.fsEnv, ROOM, (fsJoin.payload as any).requestId, 'Bearer id-uid1', w.fsDeps);
     const d1Rej = await rejectJoinRequest(w.d1Env, ROOM, (d1Join.payload as any).requestId, 'Bearer id-uid1', w.d1Deps);
     expectIdentical(fsRej, d1Rej);

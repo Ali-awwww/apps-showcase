@@ -39,8 +39,10 @@ import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
   hasCompletedRoomProfile,
+  isPresetAvatarIconId,
   normalizeAvatarIdentity,
   PRESET_AVATAR_ICONS,
+  type AvatarType,
 } from '../lib/avatars';
 import {
   assertCanUploadRoomMedia,
@@ -98,6 +100,7 @@ import {
   getRoomMemberById,
   getVisitorSessionForRoom,
   healCreatorDuplicateMembers,
+  joinRoomByCode,
   listRoomMembers,
   markRoomAsRead,
   markRoomPresenceOffline,
@@ -344,6 +347,10 @@ export function RoomPage({
   const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
   const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
   const lastSyncedProfileSigRef = useRef<string | null>(null);
+  // SPEC-JOINCODE-1.0.0 D9: a verified code whose owner still needs
+  // onboarding waits here — the direct join runs automatically once the
+  // profile is saved, with no extra tap.
+  const pendingDirectJoinRef = useRef<{ code: string } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   // SPEC-CHATSCREEN R2.2 (Q2): the messages area owns the scroll now —
@@ -1261,6 +1268,90 @@ export function RoomPage({
     );
   }, [members, activeMember, presences, presenceNowMs]);
 
+  // SPEC-JOINCODE-1.0.0 (D9): direct join by a valid code — name and
+  // icon come from the completed profile; the server re-verifies the
+  // code and resolves the icon. On success the room unlocks at once;
+  // a removed member lands on the 'removed' screen, any other failure
+  // shows its message on the code screen. Returns 'joined' | 'removed'
+  // | 'failed' so callers can decide where the user ends up.
+  const attemptDirectJoin = async (
+    code: string,
+    nameOverride?: string,
+    avatarOverride?: {
+      avatarType?: AvatarType;
+      avatarIcon?: string;
+      avatarUrl?: string;
+    }
+  ): Promise<'joined' | 'removed' | 'failed'> => {
+    const uid = authSession.user?.uid;
+    if (!uid) return 'failed';
+    const joinName = (
+      nameOverride ??
+      authSession.profile?.displayName ??
+      visitorName
+    ).trim();
+    if (!joinName) {
+      setVerifyError('يرجى إدخال اسمك.');
+      return 'failed';
+    }
+    const avatarArg =
+      avatarOverride ??
+      (effectiveJoinIconId
+        ? { avatarType: 'icon' as const, avatarIcon: effectiveJoinIconId }
+        : authSession.profile
+          ? {
+              avatarType: authSession.profile.avatarType,
+              avatarIcon: authSession.profile.avatarIcon,
+              avatarUrl: authSession.profile.avatarUrl,
+            }
+          : undefined);
+    try {
+      const result = await joinRoomByCode(roomId, code, joinName, avatarArg);
+      // Transient stand-in until the members subscription delivers the
+      // server member doc (which carries the server-resolved icon).
+      const member: RoomMemberRecord = {
+        id: result.memberId,
+        name: joinName,
+        status: 'approved',
+        roomCode: code,
+        isCreator: false,
+        userId: uid,
+        ...(avatarArg?.avatarType
+          ? { avatarType: avatarArg.avatarType }
+          : {}),
+        ...(avatarArg?.avatarIcon &&
+        isPresetAvatarIconId(avatarArg.avatarIcon)
+          ? { avatarIcon: avatarArg.avatarIcon }
+          : {}),
+        ...(avatarArg?.avatarUrl ? { avatarUrl: avatarArg.avatarUrl } : {}),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      setActiveMember(member);
+      setGateStep('unlocked');
+      void upsertUserRoomEntry(uid, {
+        roomId,
+        roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+        role: 'member',
+        roomCode: code,
+        memberId: result.memberId,
+        memberName: joinName,
+      });
+      return 'joined';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'تم إخراجك من هذه الغرفة.') {
+        setGateStep('removed');
+        return 'removed';
+      } else if (msg) {
+        setVerifyError(msg);
+      } else {
+        setVerifyError('تعذّر الدخول حالياً. يرجى المحاولة مرة أخرى.');
+      }
+      return 'failed';
+    }
+  };
+
   const handleVerifyCode = async (e: FormEvent) => {
     e.preventDefault();
     if (isVerifying) return;
@@ -1356,10 +1447,10 @@ export function RoomPage({
         normalizeRoomCode(syncedUserRoom.roomCode) === candidate &&
         syncedUserRoom.role !== 'creator'
       ) {
-        if (syncedUserRoom.role === 'rejected') {
-          setGateStep('rejected');
-          return;
-        }
+        // SPEC-JOINCODE-1.0.0 D7: a stored 'rejected' role does NOT stop
+        // the code path — a valid code joins directly, so this branch no
+        // longer returns the rejected screen; the fall-through below
+        // attempts the direct join and the server decides.
         if (syncedUserRoom.memberId) {
           const found = roomMembers.find((m) => m.id === syncedUserRoom.memberId);
           if (found && found.status === 'approved') {
@@ -1381,10 +1472,8 @@ export function RoomPage({
 
       const savedVisitor = getVisitorSessionForRoom(roomId);
       if (savedVisitor && normalizeRoomCode(savedVisitor.code) === candidate) {
-        if (savedVisitor.status === 'rejected') {
-          setGateStep('rejected');
-          return;
-        }
+        // SPEC-JOINCODE-1.0.0 D7: same as the synced entry above — a
+        // stored 'rejected' visitor session does not stop the code path.
         if (savedVisitor.memberId) {
           const found = roomMembers.find((m) => m.id === savedVisitor.memberId);
           if (found && found.status === 'approved') {
@@ -1435,7 +1524,21 @@ export function RoomPage({
         }
       }
 
-      setGateStep('join_request');
+      // SPEC-JOINCODE-1.0.0 §1: a valid code IS the invitation — a new
+      // visitor with a correct code joins directly, never a join
+      // request. Name and icon come from the completed profile (D9);
+      // when the profile is still incomplete, onboarding runs first
+      // and the join happens automatically right after it is saved.
+      if (authSession.user) {
+        if (!hasCompletedRoomProfile(authSession.profile)) {
+          pendingDirectJoinRef.current = { code: candidate };
+          setGateStep('join_request');
+          return;
+        }
+        await attemptDirectJoin(candidate);
+      } else {
+        setVerifyError('يلزم تسجيل الدخول أولاً.');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (
@@ -1461,7 +1564,7 @@ export function RoomPage({
 
   const handleSubmitJoinRequest = async (e: FormEvent) => {
     e.preventDefault();
-    if (!verifiedCode || isSubmittingRequest) return;
+    if (isSubmittingRequest) return;
 
     const trimmedName = visitorName.trim();
 
@@ -1480,9 +1583,11 @@ export function RoomPage({
     setRequestError(null);
 
     try {
+      // SPEC-JOINCODE-1.0.0 §5: the request form works WITHOUT a code —
+      // no verifiedCode is required here; the code-less body is what
+      // makes it a request (the creator approves against the live code).
       const result = await submitJoinRequest(
         roomId,
-        verifiedCode,
         trimmedName,
         roomInfo?.name,
         // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): submit the resolved join
@@ -1501,18 +1606,21 @@ export function RoomPage({
               }
             : undefined
       );
-        saveVisitorSessionForRoom({
-          roomId,
-          code: verifiedCode,
-          requestId: result.requestId,
-          memberName: trimmedName,
-          status: 'pending',
-        });
-        setPendingRequestId(result.requestId);
-        setGateStep('pending_approval');
-
+      const requestId = result.requestId;
+      if (!requestId) {
+        throw new Error('تعذر إرسال طلب الدخول حالياً.');
+      }
+      saveVisitorSessionForRoom({
+        roomId,
+        code: verifiedCode ?? '',
+        requestId,
+        memberName: trimmedName,
+        status: 'pending',
+      });
+      setPendingRequestId(requestId);
+      setGateStep('pending_approval');
     } catch {
-      setRequestError('تعذر إرسال طلب الدخول حالياً. يرجى المحاولة مرة أخرى.');
+      setRequestError('تعذّر إرسال طلب الانضمام حالياً. يرجى المحاولة مرة أخرى.');
     } finally {
       setIsSubmittingRequest(false);
     }
@@ -1545,6 +1653,31 @@ export function RoomPage({
         });
       } catch {
         // Non-fatal fallback; local member state already updated.
+      }
+    }
+
+    // SPEC-JOINCODE-1.0.0 D9: a code verified before onboarding now
+    // joins automatically — no extra tap. The icon is resolved against
+    // the members fetched at verify time; the server re-resolves it
+    // against the full list at join time.
+    const pendingJoin = pendingDirectJoinRef.current;
+    if (pendingJoin) {
+      pendingDirectJoinRef.current = null;
+      const savedIcon =
+        saved.avatarType === 'icon' && saved.avatarIcon
+          ? (chooseIconForJoin(joinMembers, saved.avatarIcon) ??
+            saved.avatarIcon)
+          : saved.avatarIcon;
+      const outcome = await attemptDirectJoin(pendingJoin.code, saved.displayName, {
+        avatarType: saved.avatarType,
+        avatarIcon: savedIcon,
+        avatarUrl: saved.avatarUrl,
+      });
+      // A failed deferred join returns to the code screen, where the
+      // error set by attemptDirectJoin is visible ('removed' already
+      // moved to its own screen).
+      if (outcome === 'failed') {
+        setGateStep('code');
       }
     }
   };
@@ -2971,7 +3104,7 @@ export function RoomPage({
               أدخل رمز الغرفة للدخول
             </h2>
             <p className="text-sm text-slate-300">
-              يتطلب الدخول إلى هذه الغرفة إدخال رمزها الصحيح أولاً.
+              لديك الرمز؟ أدخله وستدخل الغرفة مباشرة — الرمز هو دعوتك.
             </p>
           </div>
 
@@ -3011,9 +3144,28 @@ export function RoomPage({
               className="cyber-btn-primary min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
               <Lock className="w-4 h-4" aria-hidden="true" />
-              <span>{isVerifying ? 'جاري التحقق...' : 'تحقق من الرمز'}</span>
+              <span>{isVerifying ? 'جاري الدخول...' : 'دخول'}</span>
             </button>
           </form>
+
+          {/* SPEC-JOINCODE-1.0.0 §6: the code-less path, kept visually
+              secondary — a request is only for those without a code. */}
+          <div className="max-w-md border-t border-sky-400/15 pt-4 space-y-2">
+            <p className="text-sm text-slate-300">لا رمز لديك؟</p>
+            <button
+              type="button"
+              onClick={() => {
+                setVerifiedCode(null);
+                setJoinMembers([]);
+                setJoinIconOverride(undefined);
+                setVerifyError(null);
+                setGateStep('join_request');
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/30 bg-[#081530] text-sky-200 hover:text-white text-sm font-medium"
+            >
+              أرسل طلب انضمام
+            </button>
+          </div>
         </section>
       )}
 
@@ -3051,11 +3203,10 @@ export function RoomPage({
         <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
             <h2 className="font-display text-xl font-bold text-white">
-              تقديم طلب دخول إلى الغرفة
+              طلب انضمام إلى الغرفة
             </h2>
             <p className="text-sm text-slate-300">
-              أدخل اسمك لإرسال طلب الانضمام إلى منشئ الغرفة، وستُفتح
-              الغرفة لك تلقائياً فور موافقته على طلبك.
+              ليس لديك رمز الغرفة؟ أدخل اسمك وسيوافق منشئ الغرفة على طلبك أو يرفضه.
             </p>
           </div>
 
@@ -3173,7 +3324,7 @@ export function RoomPage({
               >
                 <UserCheck className="w-4 h-4" aria-hidden="true" />
                 <span>
-                  {isSubmittingRequest ? 'جاري الإرسال...' : 'تقديم طلب الدخول'}
+                  {isSubmittingRequest ? 'جاري الإرسال...' : 'إرسال طلب الانضمام'}
                 </span>
               </button>
             </div>

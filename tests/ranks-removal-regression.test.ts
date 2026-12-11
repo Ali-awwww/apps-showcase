@@ -130,8 +130,8 @@ const {
   approveJoinRequest,
   createRoom,
   getRoomPublicInfo,
+  joinRoomByCode,
   subscribeRoomPublicInfo,
-  submitJoinRequest,
   updateRoomSettings,
   verifyRoomCodeAndFetchMembers,
   sendRoomMessage,
@@ -297,21 +297,22 @@ describe('RANKS-REMOVAL §7.3 regression', () => {
     expect('rank' in (members[0] ?? {})).toBe(false);
   });
 
-  test('5. join by code end to end: code -> join request (no requestedRank) -> approval -> member doc (no rank) -> message (no senderRank) -> owner edit / creator delete work', async () => {
-    // Join request.
-    let requestPayload: Record<string, unknown> | null = null;
-    const join = await submitJoinRequest('room_1', '99', 'خالد', 'غرفة الاختبار', undefined, {
+  test('5. join by code end to end: code -> direct join (no requestedRank) -> approval of a pending request -> member doc (no rank) -> message (no senderRank) -> owner edit / creator delete work', async () => {
+    // Direct join (SPEC-JOINCODE): a valid code joins at once — no
+    // join request, no requestedRank on the member.
+    let memberPayload: Record<string, unknown> | null = null;
+    const join = await joinRoomByCode('room_1', '99', 'خالد', undefined, {
       getUid: () => 'uid_visitor',
       fetchMembers: async () => [],
-      createJoinRequestDoc: async (_roomId, payload) => {
-        requestPayload = payload as Record<string, unknown>;
-        return 'req_1';
+      createMemberDoc: async (_roomId: string, payload: Record<string, unknown>) => {
+        memberPayload = payload;
+        return 'mem_1';
       },
       syncUserRoom: async () => {},
     });
-    expect(join.kind).toBe('pending');
-    expect(join.requestId).toBe('req_1');
-    expect('requestedRank' in (requestPayload ?? {})).toBe(false);
+    expect(join.kind).toBe('joined');
+    expect(join.memberId).toBe('mem_1');
+    expect('requestedRank' in (memberPayload ?? {})).toBe(false);
 
     // Approval (no legacy doc to reclaim).
     const ops: RoomSettingsBatchOp[] = [];
@@ -1027,8 +1028,10 @@ describe('RANKS-REMOVAL §7.3.9 UI pages render no rank', () => {
       path.resolve(import.meta.dirname, '../src/pages/RoomPage.tsx'),
       'utf-8'
     );
-    expect(src).toContain('أدخل اسمك لإرسال طلب الانضمام إلى منشئ الغرفة');
-    expect(src).toContain('فور موافقته على طلبك');
+    // SPEC-JOINCODE-1.0.0 §6: the code-less request form says plainly
+    // that the creator approves or rejects — the old "opens for you as
+    // soon as he approves" wording is gone with the code-gated flow.
+    expect(src).toContain('ليس لديك رمز الغرفة؟ أدخل اسمك وسيوافق منشئ الغرفة على طلبك أو يرفضه.');
     expect(src).not.toContain('اختر رتبتك');
     expect(src).not.toContain('المسموح لهم');
     expect(src).not.toContain('رتب');

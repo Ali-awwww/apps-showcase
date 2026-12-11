@@ -12,8 +12,8 @@ import {
   filterRoomsByName,
   generateRoomCode,
   mergeCreatorSessions,
+  joinRoomByCode,
   sortMessagesChronologically,
-  submitJoinRequest,
   type RoomMemberRecord,
   type RoomMessageRecord,
   type RoomSearchResult,
@@ -197,7 +197,7 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
     );
     expect(roomSource).toContain('أدخل رمز الغرفة للدخول');
     expect(roomSource).toContain('الرمز غير صحيح');
-    expect(roomSource).toContain('تقديم طلب دخول');
+    expect(roomSource).toContain('إرسال طلب الانضمام');
     expect(roomSource).toContain('رُفض طلبك');
     expect(roomSource).not.toContain('displayRank');
     expect(roomSource).toContain('verifyRoomCodeAndFetchMembers(');
@@ -316,18 +316,18 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
     expect(merged[0].code).toBe('XYZ123');
   });
 
-  test('RANKS-REMOVAL: a visitor whose name matches a legacy unclaimed member doc still goes through a join request (no instant entry)', async () => {
-    let joinRequestCreated = false;
+  test('RANKS-REMOVAL: a visitor whose name matches a legacy unclaimed member doc joins directly by code as a NEW member (never claims the legacy doc)', async () => {
+    let memberCreated = false;
     let syncedUserRoom: Record<string, unknown> | null = null;
 
-    const joinRes = await submitJoinRequest(
+    const joinRes = await joinRoomByCode(
       'room_99',
       'LIVE99',
       ' خالد ',
-      'غرفة الاختبار',
       undefined,
       {
         getUid: () => 'uid_khalid',
+        roomName: 'غرفة الاختبار',
         fetchMembers: async () => [
           {
             id: 'mem_pre_1',
@@ -339,9 +339,9 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
             updatedAt: null,
           },
         ],
-        createJoinRequestDoc: async () => {
-          joinRequestCreated = true;
-          return 'req_1';
+        createMemberDoc: async () => {
+          memberCreated = true;
+          return 'mem_new';
         },
         syncUserRoom: async (_uid, entry) => {
           syncedUserRoom = entry as unknown as Record<string, unknown>;
@@ -349,17 +349,15 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
       }
     );
 
-    expect(joinRequestCreated).toBe(true);
-    expect(joinRes.kind).toBe('pending');
-    if (joinRes.kind === 'pending') {
-      expect(joinRes.requestId).toBe('req_1');
-    }
+    expect(memberCreated).toBe(true);
+    expect(joinRes.kind).toBe('joined');
+    expect(joinRes.memberId).toBe('mem_new');
     expect(syncedUserRoom).toEqual({
       roomId: 'room_99',
       roomName: 'غرفة الاختبار',
-      role: 'pending',
+      role: 'member',
       roomCode: 'LIVE99',
-      requestId: 'req_1',
+      memberId: 'mem_new',
       memberName: 'خالد',
     });
 
@@ -371,13 +369,12 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
     expect(roomSource).not.toContain('findPreAllowedApprovedMember(');
   });
 
-  test('Prompt 16: submitJoinRequest resolves a taken profile icon to a free icon in the request (REV-B3)', async () => {
+  test('Prompt 16: joinRoomByCode resolves a taken profile icon to a free icon in the member (REV-B3)', async () => {
     let capturedPayload: Record<string, unknown> | null = null;
-    const joinRes = await submitJoinRequest(
+    const joinRes = await joinRoomByCode(
       'room_99',
       'LIVE99',
       'جديد',
-      'غرفة الاختبار',
       { avatarType: 'icon', avatarIcon: 'shield' },
       {
         getUid: () => 'uid_new',
@@ -407,15 +404,15 @@ describe('Room creation, routing, search, members, join requests, chat, and shar
             updatedAt: null,
           },
         ],
-        createJoinRequestDoc: async (_roomId, payload) => {
+        createMemberDoc: async (_roomId, payload) => {
           capturedPayload = payload;
-          return 'req_new';
+          return 'mem_new';
         },
         syncUserRoom: async () => {},
       }
     );
-    expect(joinRes.kind).toBe('pending');
-    // The profile icon (shield) is taken — the request carries the
+    expect(joinRes.kind).toBe('joined');
+    // The profile icon (shield) is taken — the member carries the
     // first free icon instead, never the duplicate.
     expect(capturedPayload).not.toBeNull();
     expect(

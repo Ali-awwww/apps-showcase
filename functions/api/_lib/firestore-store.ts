@@ -595,6 +595,30 @@ export class FirestoreChatStore implements ChatStore {
     await this.putUserRoomEntry(uid, roomId, userRoomData);
     return true;
   }
+  // SPEC-JOINCODE-1.0.0 §5 (D3): same writes as the D1 batch,
+  // sequentially (the Firestore reference store has no batch — same
+  // discipline as approveJoinBundle). No members_version bump: Firestore
+  // rooms carry no version counter (see bumpMembersVersion no-op above).
+  async joinDirectlyBundle(
+    roomId: string,
+    memberId: string,
+    memberData: Record<string, unknown>,
+    uid: string,
+    userRoomData: Record<string, unknown>,
+    historyId: string,
+    historyData: Record<string, unknown>
+  ): Promise<boolean> {
+    await this.putRoomMember(roomId, memberId, memberData);
+    await this.putUserRoomEntry(uid, roomId, userRoomData);
+    await this.createMemberHistory(roomId, historyId, historyData);
+    const pending = await this.listJoinRequests(roomId);
+    for (const req of pending) {
+      if (req.data.uid === uid) {
+        await this.deleteJoinRequest(roomId, req.id);
+      }
+    }
+    return true;
+  }
   async approveJoinBundle(
     roomId: string,
     requestId: string,

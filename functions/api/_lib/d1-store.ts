@@ -1507,6 +1507,88 @@ export class D1ChatStore implements ChatStore {
       return false;
     }
   }
+  // SPEC-JOINCODE-1.0.0 §5 (D3): one db.batch() — insert the approved
+  // member + upsert user_rooms to 'member' (clearing request_id) +
+  // joined history row + delete any pending request for the same uid +
+  // bump members_version. No decision row, no creator proof (D4).
+  async joinDirectlyBundle(
+    roomId: string,
+    memberId: string,
+    memberData: Record<string, unknown>,
+    uid: string,
+    userRoomData: Record<string, unknown>,
+    historyId: string,
+    historyData: Record<string, unknown>
+  ): Promise<boolean> {
+    try {
+      await this.db.batch([
+        this.db
+          .prepare(
+            'INSERT INTO room_members (member_id, room_id, name, rank, status, room_code, pre_allowed, is_creator, user_id, avatar_type, avatar_icon, avatar_url, proof_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .bind(
+            memberId,
+            roomId,
+            str(memberData.name) ?? '',
+            str(memberData.rank),
+            str(memberData.status) ?? 'approved',
+            str(memberData.roomCode) ?? '',
+            memberData.preAllowed === undefined ? null : bool01(memberData.preAllowed),
+            bool01(memberData.isCreator),
+            str(memberData.userId),
+            str(memberData.avatarType),
+            str(memberData.avatarIcon),
+            str(memberData.avatarUrl),
+            str(memberData.proofId) ?? '',
+            toMs(memberData.createdAt) ?? 0,
+            toMs(memberData.updatedAt) ?? toMs(memberData.createdAt) ?? 0
+          ),
+        this.db
+          .prepare(
+            'INSERT INTO user_rooms (uid, room_id, room_name, role, room_code, creator_token, member_id, request_id, member_name, rank, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid, room_id) DO UPDATE SET role = excluded.role, member_id = excluded.member_id, request_id = excluded.request_id, member_name = excluded.member_name, updated_at = excluded.updated_at'
+          )
+          .bind(
+            uid,
+            roomId,
+            str(userRoomData.roomName) ?? '',
+            str(userRoomData.role) ?? 'member',
+            str(userRoomData.roomCode) ?? '',
+            str(userRoomData.creatorToken),
+            str(userRoomData.memberId),
+            str(userRoomData.requestId),
+            str(userRoomData.memberName) ?? '',
+            str(userRoomData.rank),
+            toMs(userRoomData.lastReadAt),
+            toMs(userRoomData.updatedAt) ?? 0
+          ),
+        this.db
+          .prepare(
+            'INSERT INTO member_history (history_id, room_id, member_id, member_name, event_type, rank, previous_rank, room_code, proof_id, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .bind(
+            historyId,
+            roomId,
+            str(historyData.memberId) ?? '',
+            str(historyData.memberName) ?? '',
+            str(historyData.eventType) ?? 'joined',
+            str(historyData.rank),
+            str(historyData.previousRank),
+            str(historyData.roomCode) ?? '',
+            str(historyData.proofId) ?? '',
+            toMs(historyData.ts) ?? 0
+          ),
+        this.db
+          .prepare('DELETE FROM join_requests WHERE room_id = ? AND uid = ?')
+          .bind(roomId, uid),
+        this.db
+          .prepare('UPDATE rooms SET members_version = members_version + 1 WHERE room_id = ?')
+          .bind(roomId),
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   async approveJoinBundle(
     roomId: string,
     requestId: string,

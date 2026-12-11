@@ -5,8 +5,8 @@ import {
   creatorMemberFromUserRoom,
   findCreatorMember,
   healCreatorDuplicateMembers,
+  joinRoomByCode,
   resolveCreatorDirectEntry,
-  submitJoinRequest,
   type RoomMemberRecord,
   type RoomSettingsBatchOp,
 } from '../src/services/rooms';
@@ -236,29 +236,29 @@ describe('creator direct entry resolution (SPEC-SCR §2.2)', () => {
   });
 });
 
-describe('submitJoinRequest creator guard (SPEC-SCR §2.2)', () => {
-  test('RED (defect): a creator cannot create a join request for his own room', async () => {
+describe('joinRoomByCode creator guard (SPEC-SCR §2.2, SPEC-JOINCODE §5)', () => {
+  test('RED (defect): a creator cannot join his own room by code', async () => {
     const creator = makeMember({
       id: 'm_creator',
       name: 'علي',
       isCreator: true,
       userId: CREATOR_UID,
     });
-    let requestCreated = false;
+    let memberCreated = false;
     await expect(
-      submitJoinRequest('room_1', '99', 'علي', 'غرفة الاختبار', undefined, {
+      joinRoomByCode('room_1', '99', 'علي', undefined, {
         getUid: () => CREATOR_UID,
         fetchMembers: async () => [creator],
-        createJoinRequestDoc: async () => {
-          requestCreated = true;
-          return 'req_1';
+        createMemberDoc: async () => {
+          memberCreated = true;
+          return 'mem_1';
         },
       })
     ).rejects.toThrow('أنت منشئ هذه الغرفة');
-    expect(requestCreated).toBe(false);
+    expect(memberCreated).toBe(false);
   });
 
-  test('a real visitor with the same display name still gets a pending request', async () => {
+  test('a real visitor with the same display name still joins directly by code', async () => {
     const creator = makeMember({
       id: 'm_creator',
       name: 'علي',
@@ -266,23 +266,23 @@ describe('submitJoinRequest creator guard (SPEC-SCR §2.2)', () => {
       userId: CREATOR_UID,
     });
     let createdPayload: Record<string, unknown> | null = null;
-    const result = await submitJoinRequest(
+    const result = await joinRoomByCode(
       'room_1',
       '99',
       'علي',
-      'غرفة الاختبار',
       undefined,
       {
         getUid: () => OTHER_UID,
         fetchMembers: async () => [creator],
-        createJoinRequestDoc: async (_roomId, payload) => {
+        createMemberDoc: async (_roomId: string, payload: Record<string, unknown>) => {
           createdPayload = payload;
-          return 'req_2';
+          return 'mem_2';
         },
         syncUserRoom: async () => {},
       }
     );
-    expect(result.kind).toBe('pending');
+    expect(result.kind).toBe('joined');
+    expect(result.memberId).toBe('mem_2');
     expect(createdPayload).not.toBeNull();
   });
 });

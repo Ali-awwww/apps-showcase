@@ -207,6 +207,64 @@ function normalizeAvatar(input: any): {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+// SPEC-JOINCODE-1.0.0 §4.1 step 7 — server-side icon resolution for the
+// direct-join path: the profile icon when free among approved members,
+// else the first free preset icon, else the profile icon itself (the
+// member is prompted to change it in-room). Same rule as the client's
+// chooseIconForJoin (src/services/iconClaims.ts). The preset id list
+// mirrors src/lib/avatars.ts PRESET_AVATAR_ICONS in order; functions/
+// never imports from src/.
+// Recorded deviation from the spec text: approveJoinRequest does NOT
+// re-resolve server-side today — it copies the request avatar verbatim
+// (the resolution happens client-side before submit). Path A implements
+// the re-resolution here as specified; approve is left untouched.
+const PRESET_AVATAR_ICON_IDS = [
+  'shield',
+  'sparkles',
+  'rocket',
+  'cpu',
+  'crown',
+  'flame',
+  'compass',
+  'code',
+  'anchor',
+  'bell',
+  'book',
+  'gem',
+  'globe',
+  'heart',
+  'leaf',
+  'moon',
+  'music',
+  'star',
+  'sun',
+  'zap',
+];
+
+function resolveJoinAvatar(
+  members: FirestoreDoc[],
+  avatar: { avatarType?: string; avatarIcon?: string; avatarUrl?: string } | null
+): { avatarType?: string; avatarIcon?: string; avatarUrl?: string } | null {
+  if (!avatar || avatar.avatarType !== 'icon' || !avatar.avatarIcon) {
+    return avatar;
+  }
+  if (!PRESET_AVATAR_ICON_IDS.includes(avatar.avatarIcon)) return avatar;
+  const used = new Set<string>();
+  for (const m of members) {
+    if (m.data.status !== 'approved') continue;
+    if (m.data.avatarType !== undefined && m.data.avatarType !== 'icon') continue;
+    if (
+      typeof m.data.avatarIcon === 'string' &&
+      PRESET_AVATAR_ICON_IDS.includes(m.data.avatarIcon)
+    ) {
+      used.add(m.data.avatarIcon);
+    }
+  }
+  if (!used.has(avatar.avatarIcon)) return avatar;
+  const free = PRESET_AVATAR_ICON_IDS.find((id) => !used.has(id));
+  return free ? { ...avatar, avatarIcon: free } : avatar;
+}
+
 // Truncate a search string to 50 bytes (D5 — D1 LIKE pattern cap).
 function truncateToBytes(text: string, maxBytes: number): string {
   const enc = new TextEncoder();
@@ -679,6 +737,11 @@ export async function createRoom(
 }
 
 // --- POST /api/rooms/{id}/join-requests ------------------------------------------------------
+// SPEC-JOINCODE-1.0.0 §4.1 — the unified join endpoint, two paths:
+//   A. body carries a non-empty roomCode → direct join (kind:'joined').
+//   B. body carries no roomCode → join request (kind:'pending').
+// The server re-verifies the code inside the join call itself (D2) and
+// never trusts the client's earlier verify-code call.
 export async function submitJoinRequest(
   env: any,
   roomIdRaw: string,
@@ -698,32 +761,139 @@ export async function submitJoinRequest(
       typeof body?.roomCode === 'string' ? body.roomCode : ''
     );
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    if (!code) return err(400, 'الرمز غير صحيح');
     if (!name || name.length > 60) {
       return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
     }
+    const avatar = normalizeAvatar(body?.avatar);
+    const requestedRank =
+      typeof body?.requestedRank === 'string' ? body.requestedRank : undefined;
+    const createdAt = new Date(nowMs);
+
+    // --- Path A: direct join by a valid code (D1–D9, D12) --------------
+    if (code) {
+      const kv = deps.kv ?? env?.VISITS_KV;
+      if (kv) {
+        const rate = await checkCoarseRateLimit(
+          kv,
+          `join:${uid}:${roomId}`,
+          nowMs
+        );
+        if (!rate.allowed) {
+          return {
+            status: 429,
+            payload: {
+              ok: false,
+              error: 'فحص سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
+            },
+          };
+        }
+      }
+      const room = await store.getRoom(roomId);
+      const liveCode =
+        room && typeof room.data.code === 'string'
+          ? normalizeRoomCode(room.data.code)
+          : '';
+      if (!room || !liveCode || liveCode !== code) {
+        return err(400, 'الرمز غير صحيح');
+      }
+      if (room.data.creatorUid === uid) {
+        return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
+      }
+      const members = await store.listRoomMembers(roomId);
+      const own = members.find((m) => m.data.userId === uid);
+      if (own) {
+        if (own.data.status === 'removed') {
+          return err(400, 'تم إخراجك من هذه الغرفة.');
+        }
+        if (own.data.status === 'approved') {
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              kind: 'joined',
+              memberId: own.id,
+              room: {
+                id: roomId,
+                name: typeof room.data.name === 'string' ? room.data.name : roomId,
+              },
+            },
+          };
+        }
+      }
+      const resolvedAvatar = resolveJoinAvatar(members, avatar);
+      const memberId = generateMessageId();
+      const proofId = generateMessageId();
+      const historyId = generateMessageId();
+      const ok = await store.joinDirectlyBundle(
+        roomId,
+        memberId,
+        {
+          name,
+          status: 'approved',
+          roomCode: liveCode,
+          isCreator: false,
+          userId: uid,
+          ...(resolvedAvatar ? { ...resolvedAvatar } : {}),
+          proofId,
+          createdAt,
+          updatedAt: createdAt,
+        },
+        uid,
+        {
+          roomId,
+          roomName: typeof room.data.name === 'string' ? room.data.name : roomId,
+          role: 'member',
+          roomCode: liveCode,
+          memberId,
+          memberName: name,
+          updatedAt: createdAt,
+        },
+        historyId,
+        {
+          memberId,
+          memberName: name,
+          eventType: 'joined',
+          roomCode: liveCode,
+          proofId,
+          ts: createdAt,
+        }
+      );
+      if (!ok) return err(503, 'تعذّر الدخول حالياً.');
+      return {
+        status: 201,
+        payload: {
+          ok: true,
+          kind: 'joined',
+          memberId,
+          room: {
+            id: roomId,
+            name: typeof room.data.name === 'string' ? room.data.name : roomId,
+          },
+        },
+      };
+    }
+
+    // --- Path B: code-less join request (D10, D11) ----------------------
     const room = await store.getRoom(roomId);
     if (!room) return err(404, 'الغرفة غير موجودة.');
-    if (
-      typeof room.data.code !== 'string' ||
-      normalizeRoomCode(room.data.code) !== code
-    ) {
-      return err(400, 'الرمز غير صحيح');
-    }
     if (room.data.creatorUid === uid) {
       return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
     }
-    const requestedRank =
-      typeof body?.requestedRank === 'string' ? body.requestedRank : undefined;
-    const avatar = normalizeAvatar(body?.avatar);
+    const pending = await store.listJoinRequests(roomId);
+    const existing = pending.find((r) => r.data.uid === uid);
+    if (existing) {
+      return {
+        status: 200,
+        payload: { ok: true, kind: 'pending', requestId: existing.id },
+      };
+    }
     const requestId = generateMessageId();
-    const createdAt = new Date(nowMs);
     const ok = await store.createJoinRequestBundle(
       roomId,
       requestId,
       {
         name,
-        roomCode: code,
+        roomCode: '',
         uid,
         ...(requestedRank ? { requestedRank } : {}),
         ...(avatar ? { ...avatar } : {}),
@@ -734,7 +904,7 @@ export async function submitJoinRequest(
         roomId,
         roomName: typeof room.data.name === 'string' ? room.data.name : roomId,
         role: 'pending',
-        roomCode: code,
+        roomCode: '',
         requestId,
         memberName: name,
         updatedAt: createdAt,

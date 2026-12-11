@@ -954,20 +954,44 @@ export function resolveCreatorDirectEntry(args: {
   return { canEnter: false, member: null, needsMemberLookup: false };
 }
 
-// --- Join requests ---------------------------------------------------------------
+// --- Join by code / join requests (SPEC-JOINCODE-1.0.0) ------------------
+// The room code IS the invitation: a valid code joins directly
+// (joinRoomByCode → kind:'joined'), a body without a code is only a
+// join request (submitJoinRequest → kind:'pending'). Both hit the same
+// unified endpoint POST /api/rooms/{id}/join-requests; the server
+// re-verifies the code and resolves the icon (D2, §4.1 step 7).
 
-export async function submitJoinRequest(
+export interface JoinRoomByCodeDeps extends ApiFetchDeps {
+  getUid?: () => string;
+  fetchMembers?: (roomId: string, code: string) => Promise<RoomMemberRecord[]>;
+  createMemberDoc?: (
+    roomId: string,
+    payload: Record<string, unknown>
+  ) => Promise<string>;
+  syncUserRoom?: (
+    uid: string,
+    entry: Parameters<typeof upsertUserRoomEntry>[1]
+  ) => Promise<void>;
+  roomName?: string;
+}
+
+export type JoinRoomByCodeResult = {
+  kind: 'joined';
+  memberId: string;
+  room: { id: string; name: string };
+};
+
+export async function joinRoomByCode(
   roomId: string,
   roomCode: string,
   visitorName: string,
-  roomName?: string,
   avatar?: {
     avatarType?: AvatarType;
     avatarIcon?: string;
     avatarUrl?: string;
   },
-  deps?: SubmitJoinRequestDeps
-): Promise<SubmitJoinResult> {
+  deps?: JoinRoomByCodeDeps
+): Promise<JoinRoomByCodeResult> {
   const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -990,42 +1014,30 @@ export async function submitJoinRequest(
     ? normalizeAvatarIdentity(avatar)
     : null;
 
-  // Seam path (tests): the creator guard and the icon choice run
-  // client-side, the request goes through the injected seams.
-  if (
-    deps?.fetchMembers ||
-    deps?.createJoinRequestDoc ||
-    deps?.syncUserRoom ||
-    deps?.updateMemberAvatar
-  ) {
-    let existingMembers: RoomMemberRecord[] = [];
-    try {
-      existingMembers = deps?.fetchMembers
-        ? await deps.fetchMembers(validRoomId, code)
-        : await verifyRoomCodeAndFetchMembers(validRoomId, code);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
-        throw err;
-      }
-    }
+  // Seam path (tests): the creator/removed guards and the icon choice
+  // run client-side, the member is created through the injected seams.
+  if (deps?.fetchMembers || deps?.createMemberDoc || deps?.syncUserRoom) {
+    const existingMembers = deps?.fetchMembers
+      ? await deps.fetchMembers(validRoomId, code)
+      : await verifyRoomCodeAndFetchMembers(validRoomId, code);
 
-    // SPEC-SCR §2.2: the creator already owns his creator doc — he can never
-    // need a join request for his own room. Refuse before anything is created.
+    // SPEC-SCR §2.2: the creator already owns his creator doc — he can
+    // never join his own room. Refuse before anything is created.
     const creatorDoc = existingMembers.find(
       (m) => m.isCreator && m.userId === uid
     );
     if (creatorDoc) {
       throw new Error('أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
     }
+    const ownRemoved = existingMembers.find(
+      (m) => !m.isCreator && m.userId === uid && m.status === 'removed'
+    );
+    if (ownRemoved) {
+      throw new Error('تم إخراجك من هذه الغرفة.');
+    }
 
-    const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
-    // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join flow picks a free icon
-    // (chooseIconForJoin) — a taken profile icon never travels into the
-    // request as-is. The requester only sees the members visible to them,
-    // so approval re-resolves against the full list (see
-    // approveJoinRequest); when the set is exhausted the profile icon is
-    // kept and the member is prompted in-room.
+    // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): a taken profile icon never
+    // travels into the member as-is — pick a free icon instead.
     const joinAvatar =
       normalizedAvatar &&
       normalizedAvatar.avatarType === 'icon' &&
@@ -1038,9 +1050,11 @@ export async function submitJoinRequest(
           }
         : normalizedAvatar;
 
-    const requestPayload: Record<string, unknown> = {
+    const memberPayload: Record<string, unknown> = {
       name,
+      status: 'approved',
       roomCode: code,
+      isCreator: false,
       uid,
       ...(joinAvatar
         ? {
@@ -1054,30 +1068,34 @@ export async function submitJoinRequest(
       createdAt: new Date(),
     };
 
-    const requestId = deps?.createJoinRequestDoc
-      ? await deps.createJoinRequestDoc(validRoomId, requestPayload)
-      : `req_${Math.random().toString(36).slice(2)}`;
+    const memberId = deps?.createMemberDoc
+      ? await deps.createMemberDoc(validRoomId, memberPayload)
+      : `mem_${Math.random().toString(36).slice(2)}`;
+    const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
     await syncEntry(uid, {
       roomId: validRoomId,
-      roomName: roomName?.trim() || validRoomId,
-      role: 'pending',
+      roomName: deps?.roomName?.trim() || validRoomId,
+      role: 'member',
       roomCode: code,
-      requestId,
+      memberId,
       memberName: name,
     });
     saveVisitorSessionForRoom({
       roomId: validRoomId,
       code,
-      requestId,
-      memberId: '',
+      memberId,
       memberName: name,
-      status: 'pending',
+      status: 'approved',
     });
-    return { kind: 'pending', requestId };
+    return {
+      kind: 'joined',
+      memberId,
+      room: { id: validRoomId, name: deps?.roomName?.trim() || validRoomId },
+    };
   }
 
-  // API path: the server checks the code, the creator guard and the
-  // icon, and writes the pending user_rooms row in the same bundle.
+  // API path: the server checks the code, the creator/removed guards
+  // and the icon, and writes the member in one atomic bundle.
   const payload = await apiFetch(`/api/rooms/${validRoomId}/join-requests`, {
     method: 'POST',
     body: {
@@ -1095,47 +1113,115 @@ export async function submitJoinRequest(
           }
         : {}),
     },
+    defaultError: 'تعذّر الدخول حالياً. يرجى المحاولة مرة أخرى.',
+    ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps?.getIdToken ? { getIdToken: deps.getIdToken } : {}),
   });
-  const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-  if (!requestId) {
-    throw new Error('تعذر إرسال طلب الانضمام حالياً.');
+  const memberId = typeof payload.memberId === 'string' ? payload.memberId : '';
+  const room =
+    payload.room && typeof payload.room === 'object'
+      ? (payload.room as Record<string, unknown>)
+      : null;
+  if (payload.kind !== 'joined' || !memberId || !room) {
+    throw new Error('تعذّر الدخول حالياً. يرجى المحاولة مرة أخرى.');
   }
   saveVisitorSessionForRoom({
     roomId: validRoomId,
     code,
+    memberId,
+    memberName: name,
+    status: 'approved',
+  });
+  return {
+    kind: 'joined',
+    memberId,
+    room: {
+      id: typeof room.id === 'string' ? room.id : validRoomId,
+      name: typeof room.name === 'string' ? room.name : validRoomId,
+    },
+  };
+}
+
+export interface SubmitJoinRequestDeps extends ApiFetchDeps {
+  getUid?: () => string;
+}
+
+export async function submitJoinRequest(
+  roomId: string,
+  visitorName: string,
+  roomName?: string,
+  avatar?: {
+    avatarType?: AvatarType;
+    avatarIcon?: string;
+    avatarUrl?: string;
+  },
+  deps?: SubmitJoinRequestDeps
+): Promise<SubmitJoinResult> {
+  if (!deps?.getIdToken && !deps?.getUid) {
+    requireAuthenticatedUid();
+  }
+  const validRoomId = assertValidRoomId(roomId);
+  const name = visitorName.trim();
+  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
+    throw new Error(
+      `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
+    );
+  }
+  const hasAvatar = Boolean(
+    avatar &&
+      (avatar.avatarType !== undefined ||
+        avatar.avatarIcon !== undefined ||
+        avatar.avatarUrl !== undefined)
+  );
+  const normalizedAvatar = hasAvatar
+    ? normalizeAvatarIdentity(avatar)
+    : null;
+
+  // API path only (SPEC-JOINCODE-1.0.0 §5): a join request carries NO
+  // roomCode — the code-less body is what makes it a request. The
+  // server stores room_code '' and the creator approves against the
+  // live code (D10). No member list is available here, so no
+  // client-side icon resolution: the avatar travels as picked.
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/join-requests`, {
+    method: 'POST',
+    body: {
+      name,
+      ...(normalizedAvatar
+        ? {
+            avatar: {
+              avatarType: normalizedAvatar.avatarType,
+              avatarIcon: normalizedAvatar.avatarIcon,
+              ...(normalizedAvatar.avatarUrl
+                ? { avatarUrl: normalizedAvatar.avatarUrl }
+                : {}),
+            },
+          }
+        : {}),
+    },
+    defaultError: 'تعذّر إرسال طلب الانضمام حالياً. يرجى المحاولة مرة أخرى.',
+    ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps?.getIdToken ? { getIdToken: deps.getIdToken } : {}),
+  });
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+  if (!requestId) {
+    throw new Error('تعذّر إرسال طلب الانضمام حالياً.');
+  }
+  saveVisitorSessionForRoom({
+    roomId: validRoomId,
+    code: '',
     requestId,
-    memberId: typeof payload.memberId === 'string' ? payload.memberId : '',
     memberName: name,
     status: 'pending',
   });
   return { kind: 'pending', requestId };
 }
 
-export interface SubmitJoinRequestDeps {
-  getUid?: () => string;
-  fetchMembers?: (roomId: string, code: string) => Promise<RoomMemberRecord[]>;
-  updateMemberAvatar?: (
-    roomId: string,
-    memberId: string,
-    code: string,
-    input: {
-      name: string;
-      avatarType: AvatarType;
-      avatarIcon?: string;
-      avatarUrl?: string;
-    }
-  ) => Promise<void>;
-  createJoinRequestDoc?: (
-    roomId: string,
-    payload: Record<string, unknown>
-  ) => Promise<string>;
-  syncUserRoom?: (
-    uid: string,
-    entry: Parameters<typeof upsertUserRoomEntry>[1]
-  ) => Promise<void>;
-}
-
-export type SubmitJoinResult = { kind: 'pending'; requestId: string };
+export type SubmitJoinResult = {
+  kind: 'joined' | 'pending';
+  requestId?: string;
+  memberId?: string;
+  room?: { id: string; name: string };
+};
 
 async function listJoinRequestsFull(
   roomId: string,

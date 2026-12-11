@@ -134,6 +134,13 @@ const editCalls: Array<{ roomId: string; code: string; messageId: string; input:
 const deleteCalls: Array<{ roomId: string; code: string; messageId: string }> = [];
 const joinRequestsOpened: string[] = [];
 const removedMembers: string[] = [];
+// SPEC-JOINCODE-1.0.0 §7.2.4 — direct-join calls recorded for the
+// code-gate test below.
+const directJoinCalls: Array<{
+  roomId: string;
+  code: string;
+  name: string;
+}> = [];
 
 const noop = () => {};
 const asyncNoop = async () => {};
@@ -286,6 +293,18 @@ mock.module('../src/services/rooms', () => ({
   },
   updateOwnRoomMemberProfile: asyncNoop,
   upsertRoomPresence: asyncNoop,
+  joinRoomByCode: async (
+    roomId: string,
+    code: string,
+    name: string
+  ) => {
+    directJoinCalls.push({ roomId, code, name });
+    return {
+      kind: 'joined',
+      memberId: 'mem_new',
+      room: { id: roomId, name: 'غرفة الاختبار' },
+    };
+  },
   verifyRoomCodeAndFetchMembers: async () => [],
 }));
 
@@ -542,6 +561,7 @@ afterEach(async () => {
   deleteCalls.length = 0;
   joinRequestsOpened.length = 0;
   removedMembers.length = 0;
+  directJoinCalls.length = 0;
   scrollIntoViewCalls.length = 0;
   scrollToCalls.length = 0;
   dom.window.localStorage.clear();
@@ -924,3 +944,59 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
   });
 });
 
+
+describe('code gate direct join (SPEC-JOINCODE §7.2.4)', () => {
+  function setInputValue(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLInputElement.prototype,
+      'value'
+    )!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  }
+
+  test('a new visitor with a valid code enters the chat at once — no join-request form, no pending screen', async () => {
+    const newcomer = makeProfile({
+      uid: 'uid_newcomer',
+      username: 'newcomer',
+      usernameLower: 'newcomer',
+      displayName: 'جديد',
+    });
+    await mountRoomPage({
+      authSession: makeAuthSession(newcomer),
+      initialRoom: null,
+      userRooms: [],
+    });
+    // The code screen: «دخول» (never «طلب انضمام») + the code-less
+    // option underneath it.
+    expect(document.body.textContent).toContain('أدخل رمز الغرفة للدخول');
+    expect(document.body.textContent).toContain('الرمز هو دعوتك');
+    expect(document.body.textContent).toContain('أرسل طلب انضمام');
+    const codeInput = document.querySelector<HTMLInputElement>(
+      '#enter-room-code-input'
+    )!;
+    expect(codeInput).not.toBeNull();
+    await act(async () => {
+      setInputValue(codeInput, ROOM_CODE);
+    });
+    await act(async () => {
+      codeInput
+        .closest('form')!
+        .querySelector<HTMLButtonElement>('button[type="submit"]')!
+        .click();
+      await sleep(50);
+    });
+    // The code went through the direct join, not a join request.
+    expect(directJoinCalls).toEqual([
+      { roomId: ROOM_ID, code: ROOM_CODE, name: 'جديد' },
+    ]);
+    // The chat opens at once.
+    expect(
+      document.querySelector('section[aria-label="المحادثة"]')
+    ).not.toBeNull();
+    expect(document.body.textContent).toContain('أهلا بالجميع');
+    // No join-request form and no pending-approval screen anywhere.
+    expect(document.body.textContent).not.toContain('طلب انضمام إلى الغرفة');
+    expect(document.body.textContent).not.toContain('بانتظار موافقة منشئ الغرفة');
+  });
+});

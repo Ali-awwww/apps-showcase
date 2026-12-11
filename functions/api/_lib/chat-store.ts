@@ -343,6 +343,20 @@ export interface ChatStore {
 
   // --- multi-row bundles (SPEC §6.3: ONE batch() on D1; the
   // Firestore reference store performs the same writes sequentially) ---
+  // SPEC-JOINCODE-1.0.0 §5 (D3): direct join by a valid room code — one
+  // atomic batch: insert the approved member + upsert user_rooms to
+  // 'member' + joined history row + delete any pending request for the
+  // same uid in the same room + bump members_version. No decision row,
+  // no creator proof: a direct join is not a creator action (D4).
+  joinDirectlyBundle(
+    roomId: string,
+    memberId: string,
+    memberData: Record<string, unknown>,
+    uid: string,
+    userRoomData: Record<string, unknown>,
+    historyId: string,
+    historyData: Record<string, unknown>
+  ): Promise<boolean>;
   createRoomBundle(
     roomId: string,
     roomData: Record<string, unknown>,
