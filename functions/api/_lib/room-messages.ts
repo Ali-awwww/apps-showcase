@@ -8,15 +8,11 @@
 // the firestore.rules invariants in code (service-account REST writes
 // bypass the rules, so a missing invariant is a bug, not a shortcut).
 import {
-  FirestoreRestError,
-  firestoreRestCreate,
-  firestoreRestDelete,
-  firestoreRestGetDoc,
-  firestoreRestListAll,
-  firestoreRestPatch,
   type FirestoreDoc,
-  type FirestoreRestDeps,
 } from './firestore-rest.ts';
+// SPEC-D1-1.0.0 §6 — all chat data goes through the ChatStore seam
+// (D1 in production, the Firestore reference store in contract tests).
+import { asStore, isStoreError, type ChatStore } from './chat-store.ts';
 import {
   afterMessageWritten,
 } from './after-message-written.ts';
@@ -26,7 +22,7 @@ import {
 import {
   checkCoarseRateLimit,
   isChatApiFlagEnabled,
-  resolveRestDeps,
+  resolveChatStore,
   sha256Hex,
   verifyCaller,
   type CallerIdentity,
@@ -64,6 +60,22 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
   return {
     id: doc.id,
     senderName: typeof d.senderName === 'string' ? d.senderName : '',
+    // SPEC-D1 S10 (deviation D-S10-4, additive): the client renders
+    // the sender's avatar and its own-message state from memberId /
+    // senderUid / sender avatar — the store already carries them, the
+    // API used to drop them. Existing fields are untouched, so agents
+    // reading the published shape are unaffected.
+    ...(typeof d.memberId === 'string' ? { memberId: d.memberId } : {}),
+    ...(typeof d.senderUid === 'string' ? { senderUid: d.senderUid } : {}),
+    ...(typeof d.senderAvatarType === 'string'
+      ? { senderAvatarType: d.senderAvatarType }
+      : {}),
+    ...(typeof d.senderAvatarIcon === 'string'
+      ? { senderAvatarIcon: d.senderAvatarIcon }
+      : {}),
+    ...(typeof d.senderAvatarUrl === 'string'
+      ? { senderAvatarUrl: d.senderAvatarUrl }
+      : {}),
     text: typeof d.text === 'string' ? d.text : '',
     ts: d.ts instanceof Date ? d.ts.toISOString() : null,
     ...(d.edited === true ? { edited: true } : {}),
@@ -95,15 +107,15 @@ export async function fetchRoomMessagesPage(
   deps: RoomMessagesDeps = {}
 ): Promise<RoomMessagesPageResult> {
   const nowMs = deps.nowMs ?? Date.now();
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return {
       status: 503,
       payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' },
     };
   }
   try {
-    if (!(await isChatApiFlagEnabled(rest, 'readApiEnabled'))) {
+    if (!(await isChatApiFlagEnabled(store, 'readApiEnabled'))) {
       return {
         status: 503,
         payload: { ok: false, error: 'واجهة القراءة متوقفة حالياً.' },
@@ -146,7 +158,7 @@ export async function fetchRoomMessagesPage(
       }
     }
 
-    const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+    const room = await store.getRoom(roomId);
     if (!room) {
       return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
     }
@@ -160,7 +172,7 @@ export async function fetchRoomMessagesPage(
     }
     // SPEC-FIX2: the room doc is already fetched above — pass it in so
     // the creator check needs no second read.
-    const membership = await checkMembershipWithLeg(rest, roomId, caller.uid, room);
+    const membership = await checkMembershipWithLeg(store, roomId, caller.uid, room);
     if (!membership.ok) {
       return {
         status: 403,
@@ -195,50 +207,24 @@ export async function fetchRoomMessagesPage(
       }
     }
 
-    // The `after` cursor must exist (400 otherwise) — validated by a
-    // getDoc, which works live. Its ts is NOT needed anymore: the
-    // list-based read pages by document id in the sorted order.
+    // The `after` cursor must exist (400 otherwise).
     if (after) {
-      const afterDoc = await firestoreRestGetDoc(
-        rest,
-        `rooms/${roomId}/messages/${after}`
-      );
+      const afterDoc = await store.getMessage(roomId, after);
       if (!afterDoc) {
         return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير موجود.' } };
       }
     }
 
-    // SPEC-FIX5 H3 — the messages read no longer uses runQuery: it
-    // systematically returns 0 rows live (proven 18:18 +03 — ordered,
-    // no-orderBy AND members runQueries all 0 while getDoc/list work
-    // and the docs exist). List the subcollection (GET, proven live)
-    // and sort + page in memory. The old runQuery + startAt machinery
-    // (SPEC-FIX4) is gone with it; the cursor is now the document's
-    // index in the sorted order.
-    const listed: Array<{ id: string; data: Record<string, unknown> }> =
-      await firestoreRestListAll(rest, `rooms/${roomId}/messages`);
-    // OrderBy-ts contract, preserved: a doc missing `ts` (or with a
-    // non-Date ts) has no position in the ts order — a working orderBy
-    // query excludes it — so it is excluded here too, and the
-    // endpoint's observable contract is unchanged. Sort by ts ASC,
-    // tiebreak by document id ASC (the old __name__ tiebreak).
-    const candidates = listed
-      .filter((d) => d.data.ts instanceof Date)
-      .sort((a, b) => {
-        const ta = (a.data.ts as Date).getTime();
-        const tb = (b.data.ts as Date).getTime();
-        if (ta !== tb) return ta - tb;
-        return a.id.localeCompare(b.id);
-      });
-    // Page by the cursor's index in the sorted order. A ts-less
-    // cursor doc is not among the candidates (findIndex -1 → slice(0)
-    // returns all ts docs) — exactly the old startAt-less behaviour,
-    // when no startAt was sent for it either.
-    const fresh = after
-      ? candidates.slice(candidates.findIndex((d) => d.id === after) + 1)
-      : candidates;
-    const page = fresh.slice(0, limit);
-    const hasMore = fresh.length > limit;
+    // SPEC-D1 §6.2 — the indexed cursor query on idx_messages_room_ts
+    // (D1) / the ListAll + in-memory sort/page (Firestore reference
+    // store, verbatim SPEC-FIX5 H3 behaviour). The orderBy-ts contract
+    // is preserved by both: a doc missing `ts` has no position in the
+    // ts order and is excluded; sort is ts ASC, tiebreak id ASC.
+    const { docs: page, hasMore } = await store.listMessagesAfter(
+      roomId,
+      after ?? null,
+      limit
+    );
 
     // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
     // per poll; KV/Firestore quotas).
@@ -250,9 +236,7 @@ export async function fetchRoomMessagesPage(
         nowMs - caller.tokenLastUsedAt.getTime() >= 60 * 60 * 1000)
     ) {
       try {
-        await firestoreRestPatch(rest, `botTokens/${caller.tokenHash}`, {
-          lastUsedAt: new Date(nowMs),
-        });
+        await store.touchBotTokenLastUsed(caller.tokenHash, new Date(nowMs));
       } catch {
         // Never fail a read over a bookkeeping write.
       }
@@ -270,10 +254,10 @@ export async function fetchRoomMessagesPage(
       },
     };
   } catch (e) {
-    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500, never a
-    // silent empty list / wrong 404 / wrong 403. Only the backend
-    // failure is caught; anything else keeps propagating.
-    if (e instanceof FirestoreRestError) {
+    // SPEC-FIX4 defect 6 / SPEC-D1 D19 — a failed backend read is a
+    // 500, never a silent empty list / wrong 404 / wrong 403. Only
+    // the backend failure is caught; anything else keeps propagating.
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر قراءة الرسائل حالياً.' },
@@ -362,11 +346,12 @@ function mentionMembersOf(
 // tokens stay plain text. A claim lookup that fails falls back to the
 // display-name branch, exactly like the client's readUsernameUid catch.
 export async function resolveRoomMentionsServer(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | import('./firestore-rest.ts').FirestoreRestDeps,
   text: string,
   selfUid: string,
   members: MentionMember[]
 ): Promise<string[]> {
+  const store = asStore(storeOrRest);
   const tokens = extractMentionTokens(text);
   const approved = members.filter((m) => m.status === 'approved');
   const out: string[] = [];
@@ -374,10 +359,7 @@ export async function resolveRoomMentionsServer(
     const key = token.toLowerCase();
     let uid: string | null = null;
     try {
-      const claim = await firestoreRestGetDoc(
-        rest,
-        `usernames/${await sha256Hex(key)}`
-      );
+      const claim = await store.getUsernameClaim(await sha256Hex(key));
       const claimed =
         claim && typeof claim.data.uid === 'string' ? claim.data.uid : null;
       if (
@@ -420,11 +402,12 @@ export async function resolveRoomMentionsServer(
 // never the sender — otherwise null (the caller answers 400).
 // Deduplicated, max 10 (checked on the raw array, like the client).
 async function validateExplicitMentions(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | import('./firestore-rest.ts').FirestoreRestDeps,
   roomId: string,
   raw: unknown,
   selfUid: string
 ): Promise<string[] | null> {
+  const store = asStore(storeOrRest);
   if (!Array.isArray(raw)) return null;
   if (raw.length > 10) return null;
   for (const m of raw) {
@@ -433,7 +416,7 @@ async function validateExplicitMentions(
     }
   }
   const deduped = [...new Set(raw as string[])];
-  const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+  const members = await store.listRoomMembers(roomId);
   const approved = new Set(
     mentionMembersOf(members)
       .filter((m) => m.status === 'approved' && m.userId)
@@ -475,17 +458,18 @@ export interface SenderMember {
 // can only match the caller's own uid. The READ path's tolerance in
 // checkMembershipWithLeg is untouched (out of scope for this cycle).
 export async function resolveSenderMember(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | import('./firestore-rest.ts').FirestoreRestDeps,
   roomId: string,
   uid: string,
   profileDoc?: FirestoreDoc | null
 ): Promise<SenderMember | null> {
-  const entry = await firestoreRestGetDoc(rest, `users/${uid}/rooms/${roomId}`);
+  const store = asStore(storeOrRest);
+  const entry = await store.getUserRoomEntry(uid, roomId);
   const memberId =
     entry && typeof entry.data.memberId === 'string' ? entry.data.memberId : null;
   let member: FirestoreDoc | null = null;
   if (memberId) {
-    const doc = await firestoreRestGetDoc(rest, `rooms/${roomId}/members/${memberId}`);
+    const doc = await store.getRoomMember(roomId, memberId);
     if (doc && doc.data.status === 'approved') {
       // FIX1 B2: userId-less docs and other-uid docs are rejected here
       // (the pointer is owner-writable, so it proves nothing by
@@ -494,10 +478,7 @@ export async function resolveSenderMember(
     }
   }
   if (!member) {
-    const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
-    member =
-      members.find((d) => d.data.userId === uid && d.data.status === 'approved') ??
-      null;
+    member = await store.findRoomMemberByUser(roomId, uid);
   }
   if (!member) return null;
   let name =
@@ -508,8 +489,7 @@ export async function resolveSenderMember(
     // Fallback to the owner's profile name; a body senderName is never
     // used. The profile is fetched only when the member doc has no
     // usable name (it is normally already fetched by the caller).
-    const profile =
-      profileDoc ?? (await firestoreRestGetDoc(rest, `users/${uid}`));
+    const profile = profileDoc ?? (await store.getUser(uid));
     const username =
       profile && typeof profile.data.username === 'string'
         ? (profile.data.username as string)
@@ -588,7 +568,7 @@ function secondsUntilDamascusMidnight(nowMs: number): number {
 // SPEC §9 F1 — lastUsedAt is touched at most once an hour (bot-token
 // callers only), and never fails the operation.
 async function touchLastUsedAt(
-  rest: FirestoreRestDeps,
+  store: ChatStore,
   caller: CallerIdentity,
   nowMs: number
 ): Promise<void> {
@@ -602,9 +582,7 @@ async function touchLastUsedAt(
     return;
   }
   try {
-    await firestoreRestPatch(rest, `botTokens/${caller.tokenHash}`, {
-      lastUsedAt: new Date(nowMs),
-    });
+    await store.touchBotTokenLastUsed(caller.tokenHash, new Date(nowMs));
   } catch {
     // Never fail a write over a bookkeeping write.
   }
@@ -613,7 +591,7 @@ async function touchLastUsedAt(
 // --- Shared write preamble (order mirrors the read path) --------------------
 
 interface WriteOpContext {
-  rest: FirestoreRestDeps;
+  store: ChatStore;
   kv: any;
   caller: CallerIdentity;
   roomId: string;
@@ -640,7 +618,7 @@ function writeError(
   return { status, payload: { ok: false, error }, retryAfterSeconds };
 }
 
-// Precedence (§5.5 + task order): resolveRestDeps (503) →
+// Precedence (§5.5 + task order): resolveChatStore (503) →
 // writeApiEnabled flag (503) → id formats (400) → verifyCaller (401) →
 // coarse interval rate limit (429) → room getDoc (404) → daily cap
 // (429) → token scope (403) → membership (403) → suspension (403).
@@ -657,14 +635,14 @@ async function beginWriteOp(
   opts: { dailyCap: boolean; messageIdRaw?: string }
 ): Promise<BeginWriteResult> {
   const nowMs = deps.nowMs ?? Date.now();
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return {
       ok: false,
       result: writeError(503, 'الخدمة غير مهيأة حالياً.'),
     };
   }
-  if (!(await isChatApiFlagEnabled(rest, 'writeApiEnabled'))) {
+  if (!(await isChatApiFlagEnabled(store, 'writeApiEnabled'))) {
     return { ok: false, result: writeError(503, WRITE_API_503_FLAG) };
   }
   const roomId = (roomIdRaw ?? '').trim();
@@ -713,7 +691,7 @@ async function beginWriteOp(
       };
     }
   }
-  const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+  const room = await store.getRoom(roomId);
   if (!room) {
     return { ok: false, result: writeError(404, 'الغرفة غير موجودة.') };
   }
@@ -755,21 +733,38 @@ async function beginWriteOp(
       result: writeError(403, 'هذه الغرفة خارج نطاق الرمز.'),
     };
   }
-  const membership = await checkMembershipWithLeg(rest, roomId, caller.uid, room);
+  const membership = await checkMembershipWithLeg(store, roomId, caller.uid, room);
   if (!membership.ok) {
     return {
       ok: false,
       result: writeError(403, 'لست عضواً معتمداً في هذه الغرفة.'),
     };
   }
-  const profile = await firestoreRestGetDoc(rest, `users/${caller.uid}`);
+  const profile = await store.getUser(caller.uid);
   if (profile && profile.data.status === 'suspended') {
     return { ok: false, result: writeError(403, 'الحساب موقوف حالياً.') };
   }
   return {
     ok: true,
-    ctx: { rest, kv, caller, roomId, room, roomName, profile, nowMs, dailyCapKey, dailyCount },
+    ctx: { store, kv, caller, roomId, room, roomName, profile, nowMs, dailyCapKey, dailyCount },
   };
+}
+
+
+// Same rule as the client's sanitizeHttpsMediaUrl (src/lib/media.ts):
+// a parseable https: URL within the length cap. Media always comes
+// from the app's own Supabase uploads, so https-only is the check.
+function sanitizeHttpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return parsed.toString();
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 // --- POST: send a message (§5.1) --------------------------------------------
@@ -790,8 +785,8 @@ export async function handleSendMessage(
       { dailyCap: true }
     );
     if (!begun.ok) return begun.result;
-    const { rest, kv, caller, roomId, room, roomName, profile } = begun.ctx;
-    const sender = await resolveSenderMember(rest, roomId, caller.uid, profile);
+    const { store, kv, caller, roomId, room, roomName, profile } = begun.ctx;
+    const sender = await resolveSenderMember(store, roomId, caller.uid, profile);
     if (!sender) {
       return {
         status: 403,
@@ -800,18 +795,60 @@ export async function handleSendMessage(
     }
     // Body validation (§6.2). Identity fields in the body are ignored
     // outright — the server is the authority (§6.3).
+    // SPEC-D1 S10 fix (recorded deviation D-S10-3): the write API
+    // used to reject media outright, but the client sends images and
+    // videos (Supabase URLs) through sendRoomMessage — the migration
+    // must not break a working feature. Media is accepted with the
+    // same validation the client applies (https URL, image/video
+    // only, thumbnail for video only) and stored on the message row,
+    // which the read path already maps.
+    let media: {
+      mediaType: 'image' | 'video';
+      mediaUrl: string;
+      mediaThumbUrl?: string;
+    } | null = null;
     if (
       body?.mediaType !== undefined ||
       body?.mediaUrl !== undefined ||
       body?.mediaThumbUrl !== undefined
     ) {
-      return {
-        status: 400,
-        payload: { ok: false, error: 'الوسائط غير مدعومة في هذه النسخة.' },
+      if (body?.mediaType !== 'image' && body?.mediaType !== 'video') {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'نوع الوسائط غير مدعوم (image أو video فقط).' },
+        };
+      }
+      const safeUrl = sanitizeHttpsUrl(body?.mediaUrl);
+      if (!safeUrl) {
+        return {
+          status: 400,
+          payload: { ok: false, error: 'رابط الوسائط غير صالح (يجب أن يبدأ بـ https://).' },
+        };
+      }
+      let safeThumbUrl: string | undefined;
+      if (body?.mediaThumbUrl !== undefined) {
+        if (body.mediaType !== 'video') {
+          return {
+            status: 400,
+            payload: { ok: false, error: 'صورة المعاينة متاحة لرسائل الفيديو فقط.' },
+          };
+        }
+        safeThumbUrl = sanitizeHttpsUrl(body?.mediaThumbUrl);
+        if (!safeThumbUrl) {
+          return {
+            status: 400,
+            payload: { ok: false, error: 'رابط صورة المعاينة غير صالح (يجب أن يبدأ بـ https://).' },
+          };
+        }
+      }
+      media = {
+        mediaType: body.mediaType,
+        mediaUrl: safeUrl,
+        ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
       };
     }
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!text) {
+    if (!text && !media) {
       return { status: 400, payload: { ok: false, error: 'نص الرسالة غير صالح.' } };
     }
     if (text.length > 2000) {
@@ -830,10 +867,7 @@ export async function handleSendMessage(
           payload: { ok: false, error: 'الرسالة المقتبسة غير موجودة.' },
         };
       }
-      const target = await firestoreRestGetDoc(
-        rest,
-        `rooms/${roomId}/messages/${targetId}`
-      );
+      const target = await store.getMessage(roomId, targetId);
       if (!target) {
         return {
           status: 400,
@@ -845,7 +879,7 @@ export async function handleSendMessage(
     let mentions: string[] = [];
     if (body?.mentions !== undefined) {
       const validated = await validateExplicitMentions(
-        rest,
+        store,
         roomId,
         body.mentions,
         caller.uid
@@ -858,9 +892,9 @@ export async function handleSendMessage(
       }
       mentions = validated;
     } else if (extractMentionTokens(text).length > 0) {
-      const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+      const members = await store.listRoomMembers(roomId);
       mentions = await resolveRoomMentionsServer(
-        rest,
+        store,
         text,
         caller.uid,
         mentionMembersOf(members)
@@ -875,18 +909,14 @@ export async function handleSendMessage(
       senderUid: caller.uid,
       ...(sender.avatar ? { ...sender.avatar } : {}),
       text,
+      ...(media ? media : {}),
       ...(replyToMessageId ? { replyToMessageId } : {}),
       ...(mentions.length > 0 ? { mentions } : {}),
       roomCode: typeof room.data.code === 'string' ? room.data.code : '',
       ts: new Date(nowMs),
       viaApi: true,
     };
-    const created = await firestoreRestCreate(
-      rest,
-      `rooms/${roomId}/messages`,
-      messageId,
-      doc
-    );
+    const created = await store.createMessage(roomId, messageId, doc);
     if (!created) {
       // e.g. an id collision — the caller retries with a fresh id (§6.4).
       return {
@@ -894,6 +924,9 @@ export async function handleSendMessage(
         payload: { ok: false, error: 'تعذر إرسال الرسالة حالياً.' },
       };
     }
+    // F-QA2-1: the send is stored — bump the messages version so
+    // other viewers' next version tick re-fetches if they missed it.
+    await bumpMessagesVersionBestEffort(store, roomId);
     // Daily counter: incremented only after a successful create, so a
     // failed send never consumes the cap. Concurrent sends may
     // under-count by one (read-modify-write race, accepted §9.1).
@@ -907,7 +940,7 @@ export async function handleSendMessage(
         // Best effort — the message is stored; the cap is advisory.
       }
     }
-    await touchLastUsedAt(rest, caller, nowMs);
+    await touchLastUsedAt(store, caller, nowMs);
     // Fan-out failure never fails a stored send (§8.2): the status
     // stays 201 and the outcome is reported, never retried into a
     // duplicate.
@@ -916,7 +949,7 @@ export async function handleSendMessage(
     };
     try {
       const after = await afterMessageWritten(
-        rest,
+        store,
         kv,
         roomId,
         roomName,
@@ -946,7 +979,7 @@ export async function handleSendMessage(
       },
     };
   } catch (e) {
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إرسال الرسالة حالياً.' },
@@ -977,12 +1010,9 @@ export async function handleEditMessage(
       }
     );
     if (!begun.ok) return begun.result;
-    const { rest, caller, roomId, roomName } = begun.ctx;
+    const { store, caller, roomId, roomName } = begun.ctx;
     const messageId = (typeof body?.messageId === 'string' ? body.messageId : '').trim();
-    const existing = await firestoreRestGetDoc(
-      rest,
-      `rooms/${roomId}/messages/${messageId}`
-    );
+    const existing = await store.getMessage(roomId, messageId);
     if (!existing) {
       return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
     }
@@ -1012,7 +1042,7 @@ export async function handleEditMessage(
     let mentions: string[];
     if (body?.mentions !== undefined) {
       const validated = await validateExplicitMentions(
-        rest,
+        store,
         roomId,
         body.mentions,
         caller.uid
@@ -1025,9 +1055,9 @@ export async function handleEditMessage(
       }
       mentions = validated;
     } else if (extractMentionTokens(text).length > 0) {
-      const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
+      const members = await store.listRoomMembers(roomId);
       mentions = await resolveRoomMentionsServer(
-        rest,
+        store,
         text,
         caller.uid,
         mentionMembersOf(members)
@@ -1043,18 +1073,17 @@ export async function handleEditMessage(
     ) {
       patch.mentions = mentions;
     }
-    const ok = await firestoreRestPatch(
-      rest,
-      `rooms/${roomId}/messages/${messageId}`,
-      patch
-    );
+    const ok = await store.patchMessage(roomId, messageId, patch);
     if (!ok) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر تعديل الرسالة حالياً.' },
       };
     }
-    await touchLastUsedAt(rest, caller, nowMs);
+    // F-QA2-1: an edit of an old message is invisible to the poll
+    // protocol — bump the version so viewers re-fetch it.
+    await bumpMessagesVersionBestEffort(store, roomId);
+    await touchLastUsedAt(store, caller, nowMs);
     // No fan-out on edit (§8.3). viaApi is preserved untouched — the
     // merged doc carries whatever the original stored.
     const merged = { ...existing.data, ...patch };
@@ -1068,7 +1097,7 @@ export async function handleEditMessage(
       },
     };
   } catch (e) {
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر تعديل الرسالة حالياً.' },
@@ -1079,6 +1108,56 @@ export async function handleEditMessage(
 }
 
 // --- DELETE: delete my own message, or any message as room creator (§5.3) ---
+
+// B1-R (fix round D1-1.0.2): the KV `room-latest` pointer is written
+// only by afterMessageWritten (on send/notify) — a delete never
+// touched it, so after the newest message was deleted the pointer
+// still named it and every cursor poll hit the fast path with 200
+// empty instead of the 400 the client's B1 recovery waits for. On
+// delete, if the deleted message is the one the pointer names, drop
+// the key: the next poll falls through to the cursor-existence check
+// → 400 → full-page recovery. Deleting any other message leaves the
+// pointer alone (it still names the live newest message). Best
+// effort — a stale pointer only costs one extra D1 read per poll
+// until the next send re-points it; it must never fail a delete
+// that already succeeded.
+export async function clearRoomLatestIfDeleted(
+  kv: any,
+  roomId: string,
+  deletedMessageId: string
+): Promise<void> {
+  if (!kv || typeof kv.get !== 'function' || typeof kv.delete !== 'function') {
+    return;
+  }
+  try {
+    const raw = await kv.get(`room-latest:${roomId}`);
+    if (!raw) return;
+    const pointer = JSON.parse(raw) as { messageId?: unknown };
+    if (pointer.messageId === deletedMessageId) {
+      await kv.delete(`room-latest:${roomId}`);
+    }
+  } catch {
+    // Best effort — see above.
+  }
+}
+
+// F-QA2-1 (fix round D1-1.0.2): bump the room's messages version
+// after a successful message mutation. Best effort ON PURPOSE: the
+// mutation already succeeded, and a version-counter failure must not
+// turn a stored send / applied edit / completed delete into a 500
+// (the client would show an error and retry into a duplicate or a
+// 404). A missed bump only delays ghost removal until the next
+// mutation's bump — the B1 400 path still covers newest-deletes.
+export async function bumpMessagesVersionBestEffort(
+  store: ChatStore,
+  roomId: string
+): Promise<void> {
+  try {
+    await store.bumpMessagesVersion(roomId);
+  } catch {
+    // Best effort — see above.
+  }
+}
 
 export async function handleDeleteMessage(
   env: any,
@@ -1099,12 +1178,9 @@ export async function handleDeleteMessage(
       }
     );
     if (!begun.ok) return begun.result;
-    const { rest, caller, roomId, room } = begun.ctx;
+    const { store, caller, roomId, room, kv } = begun.ctx;
     const messageId = (typeof body?.messageId === 'string' ? body.messageId : '').trim();
-    const existing = await firestoreRestGetDoc(
-      rest,
-      `rooms/${roomId}/messages/${messageId}`
-    );
+    const existing = await store.getMessage(roomId, messageId);
     if (!existing) {
       return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
     }
@@ -1116,14 +1192,18 @@ export async function handleDeleteMessage(
         payload: { ok: false, error: 'لا يمكنك حذف هذه الرسالة.' },
       };
     }
-    const ok = await firestoreRestDelete(rest, `rooms/${roomId}/messages/${messageId}`);
+    const ok = await store.deleteMessage(roomId, messageId);
     if (!ok) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر حذف الرسالة حالياً.' },
       };
     }
-    await touchLastUsedAt(rest, caller, nowMs);
+    // B1-R: maintain the `room-latest` pointer (see above).
+    await clearRoomLatestIfDeleted(kv, roomId, messageId);
+    // F-QA2-1: bump the messages version (see above).
+    await bumpMessagesVersionBestEffort(store, roomId);
+    await touchLastUsedAt(store, caller, nowMs);
     // No fan-out on delete (§8.3). Known gap: inboxes keep the stale
     // message.created copy; a delete event is v2 (§16).
     return {
@@ -1131,7 +1211,7 @@ export async function handleDeleteMessage(
       payload: { ok: true, roomId, messageId, deleted: true },
     };
   } catch (e) {
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر حذف الرسالة حالياً.' },

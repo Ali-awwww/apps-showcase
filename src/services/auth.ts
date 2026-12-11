@@ -8,19 +8,6 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  collection,
-  deleteField,
-  doc,
-  getDoc,
-  getDocFromServer,
-  onSnapshot,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-} from 'firebase/firestore';
-import {
   normalizeAvatarIdentity,
   validateAvatarFile,
   type AvatarType,
@@ -30,13 +17,15 @@ import {
   uploadAvatarToSupabase,
   type UploadAvatarStorageDeps,
 } from '../lib/media';
-import {
-  auth,
-  db,
-  handleFirestoreError,
-  OperationType,
-} from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import { clearResumeState, type ResumeStore } from './resume';
+import {
+  apiFetch,
+  ApiError,
+  createPoller,
+  isoToDateOrNull,
+  type ApiFetchDeps,
+} from './apiClient';
 
 export const USERNAME_CONSTRAINTS = {
   minLength: 2,
@@ -346,6 +335,8 @@ export interface RotateAccountSessionDeps {
   ) => Promise<void>;
   sessionStore?: SessionIdStore;
   generateId?: () => string;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 /**
@@ -377,20 +368,36 @@ export async function rotateAccountSession(
   uid: string,
   deps?: RotateAccountSessionDeps
 ): Promise<string> {
-  const id = deps?.generateId ? deps.generateId() : generateSessionId();
   const store = deps?.sessionStore;
-  storeLocalSessionId(uid, id, store);
   markSessionRotationStarted(uid);
   try {
-    const patch: Record<string, unknown> = {
-      activeSessionId: id,
-      updatedAt: deps?.updateUserDoc ? new Date() : serverTimestamp(),
-    };
+    // Seam path (tests): the caller writes the id through the injected
+    // seam, exactly as before.
     if (deps?.updateUserDoc) {
-      await deps.updateUserDoc(uid, patch);
-    } else {
-      await updateDoc(doc(db, 'users', uid), patch);
+      const id = deps?.generateId ? deps.generateId() : generateSessionId();
+      storeLocalSessionId(uid, id, store);
+      await deps.updateUserDoc(uid, {
+        activeSessionId: id,
+        updatedAt: new Date(),
+      });
+      return id;
     }
+    // API path: POST /api/auth/session — the server generates the id
+    // and returns it; the client stores the returned id locally.
+    const payload = await apiFetch('/api/auth/session', {
+      method: 'POST',
+      body: {},
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
+    const id =
+      typeof payload.activeSessionId === 'string'
+        ? payload.activeSessionId
+        : '';
+    if (!id) {
+      throw new Error('تعذر تدوير الجلسة حالياً.');
+    }
+    storeLocalSessionId(uid, id, store);
     return id;
   } catch (error) {
     clearLocalSessionId(uid, store);
@@ -400,15 +407,8 @@ export async function rotateAccountSession(
   }
 }
 
-function toDateOrNull(value: unknown): Date | null {
-  if (value instanceof Timestamp) {
-    return value.toDate();
-  }
-  if (value && typeof (value as { toDate?: unknown }).toDate === 'function') {
-    return (value as { toDate: () => Date }).toDate();
-  }
-  return null;
-}
+// Dates leave the API as ISO strings (SPEC-D1 D2).
+const toDateOrNull = isoToDateOrNull;
 
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
@@ -569,13 +569,16 @@ export const AUTH_CONNECTIVITY_PROBE_TOTAL_BUDGET_MS = 4000;
 export interface ConnectivityProbeResult {
   internet: boolean;
   authServer: boolean;
-  firestore: boolean;
+  // SPEC-D1 S10: the third leg used to read a Firestore doc; it now
+  // checks the app's own API (GET /api/auth/resolve-username) — the
+  // data backend that must answer for sign-in to work.
+  api: boolean;
 }
 
 export interface ProbeAuthConnectivityDeps {
   fetchOwnOrigin?: () => Promise<unknown>;
   fetchAuthServer?: () => Promise<unknown>;
-  fetchFirestoreDoc?: () => Promise<unknown>;
+  fetchApi?: () => Promise<unknown>;
   timeoutMs?: number;
   totalBudgetMs?: number;
 }
@@ -612,36 +615,14 @@ async function defaultFetchAuthServer(): Promise<unknown> {
   return fetch(AUTH_CONNECTIVITY_PROBE_URL, { method: 'GET' });
 }
 
-/**
- * A Firestore rejection proves the server responded when it carries a
- * server-side code. firestore.rules default-denies every read of
- * test/connection, so 'permission-denied' (and 'unauthenticated') can
- * only come from a Firestore server that received, evaluated and
- * answered the request. Anything else (network-style failures such as
- * 'unavailable', timeouts, fetch failures) still means unreachable.
- */
-export function isFirestoreReachableRejection(error: unknown): boolean {
-  const code =
-    typeof (error as { code?: unknown })?.code === 'string'
-      ? (error as { code: string }).code
-      : '';
-  return code === 'permission-denied' || code === 'unauthenticated';
-}
-
-async function defaultFetchFirestoreDoc(): Promise<unknown> {
-  // Cheap getDoc on a public doc, same pattern as testConnection() in
-  // src/lib/firebase.ts (doc test/connection).
-  try {
-    return await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (err) {
-    // Firestore rules deny every read of test/connection, so a rules
-    // denial still proves the database server responded. Only
-    // network-style failures rethrow (and read as unreachable).
-    if (isFirestoreReachableRejection(err)) {
-      return undefined;
-    }
-    throw err;
-  }
+// SPEC-D1 S10: the third probe leg checks the app's own API with a
+// cheap public call. Any HTTP status proves the API server responded
+// (even a 400 for the unknown username); only a network-style failure
+// (fetch throwing) reads as unreachable.
+async function defaultFetchApi(): Promise<unknown> {
+  return fetch('/api/auth/resolve-username?username=ghost', {
+    method: 'GET',
+  });
 }
 
 export async function probeAuthConnectivity(
@@ -653,7 +634,7 @@ export async function probeAuthConnectivity(
   const result: ConnectivityProbeResult = {
     internet: false,
     authServer: false,
-    firestore: false,
+    api: false,
   };
   try {
     const legs = Promise.all([
@@ -670,10 +651,10 @@ export async function probeAuthConnectivity(
         result.authServer = value;
       }),
       probeLegOk(
-        deps?.fetchFirestoreDoc ?? defaultFetchFirestoreDoc,
+        deps?.fetchApi ?? defaultFetchApi,
         timeoutMs
       ).then((value) => {
-        result.firestore = value;
+        result.api = value;
       }),
     ]);
     await Promise.race([
@@ -698,7 +679,7 @@ export function describeConnectivityProbe(
   if (result.internet && !result.authServer) {
     return 'الإنترنت يعمل، لكن خادم تسجيل الدخول لا يرد من جهازك (قد يحجبه VPN أو الشبكة).';
   }
-  if (result.internet && result.authServer && !result.firestore) {
+  if (result.internet && result.authServer && !result.api) {
     return 'خادم تسجيل الدخول يرد، لكن قاعدة البيانات لا ترد من جهازك.';
   }
   // All true, or internet false while the auth server still answers
@@ -735,19 +716,19 @@ async function toAuthOperationError(
   });
 }
 
-export async function checkUsernameAvailable(username: string): Promise<boolean> {
+export async function checkUsernameAvailable(
+  username: string,
+  deps?: ApiFetchDeps
+): Promise<boolean> {
   const validated = validateUsernameInput(username);
   if (!validated.valid) {
     throw new AuthOperationError(validated.error ?? 'المعرف غير صالح.');
   }
-  const hashId = await usernameToHashId(validated.usernameLower);
-  const path = `usernames/${hashId}`;
-  try {
-    const snap = await getDoc(doc(db, 'usernames', hashId));
-    return !snap.exists();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
+  const payload = await apiFetch(
+    `/api/auth/resolve-username?username=${encodeURIComponent(validated.usernameLower)}`,
+    { auth: 'none', ...deps }
+  );
+  return payload.exists !== true;
 }
 
 function mapUserProfileDoc(
@@ -766,11 +747,17 @@ function mapUserProfileDoc(
       })
     : null;
 
+  const username =
+    typeof data.username === 'string' ? data.username : '';
   return {
     uid: typeof data.uid === 'string' ? data.uid : uid,
-    username: typeof data.username === 'string' ? data.username : '',
+    username,
+    // The API profile omits usernameLower; derive it the same way the
+    // claim does (lower-cased username).
     usernameLower:
-      typeof data.usernameLower === 'string' ? data.usernameLower : '',
+      typeof data.usernameLower === 'string' && data.usernameLower
+        ? data.usernameLower
+        : username.toLowerCase(),
     displayName: typeof data.displayName === 'string' ? data.displayName : '',
     isDeveloper: data.isDeveloper === true,
     status: data.status === 'suspended' ? 'suspended' : 'active',
@@ -830,6 +817,8 @@ export interface SaveRoomIdentityDeps {
     patch: Record<string, unknown>
   ) => Promise<void>;
   updateAuthProfile?: (displayName: string) => Promise<void>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function saveUserRoomIdentity(
@@ -868,24 +857,25 @@ export async function saveUserRoomIdentity(
     avatarType: normalized.avatarType,
     avatarIcon: normalized.avatarIcon,
     roomProfileCompleted: true,
-    updatedAt: deps?.updateUserDoc ? new Date() : serverTimestamp(),
+    ...(deps?.updateUserDoc ? { updatedAt: new Date() } : {}),
   };
 
   if (normalized.avatarType === 'image' && normalized.avatarUrl) {
     patch.avatarUrl = normalized.avatarUrl;
   } else if (!deps?.updateUserDoc) {
-    patch.avatarUrl = deleteField();
+    // The API clears avatarUrl on null (PATCH /api/users/me).
+    patch.avatarUrl = null;
   }
 
-  const path = `users/${uid}`;
-  try {
-    if (deps?.updateUserDoc) {
-      await deps.updateUserDoc(uid, patch);
-    } else {
-      await updateDoc(doc(db, 'users', uid), patch);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  if (deps?.updateUserDoc) {
+    await deps.updateUserDoc(uid, patch);
+  } else {
+    await apiFetch('/api/users/me', {
+      method: 'PATCH',
+      body: patch,
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
   }
 
   if (deps?.updateAuthProfile) {
@@ -912,15 +902,22 @@ export async function saveUserRoomIdentity(
 }
 
 export async function fetchUserProfile(
-  uid: string
+  uid: string,
+  deps?: ApiFetchDeps
 ): Promise<UserProfileRecord | null> {
-  const path = `users/${uid}`;
+  // GET /api/users/me is self-only (every caller passes the signed-in
+  // uid); a missing profile or a uid that is not the caller maps to
+  // null, preserving the old "no doc -> null" contract.
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) return null;
-    return mapUserProfileDoc(uid, snap.data() as Record<string, unknown>);
+    const payload = await apiFetch('/api/users/me', { ...deps });
+    const profile = payload.profile as Record<string, unknown> | undefined;
+    if (!profile || typeof profile !== 'object') return null;
+    return mapUserProfileDoc(uid, profile);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+      return null;
+    }
+    throw error;
   }
 }
 
@@ -962,6 +959,8 @@ export interface RegisterAccountDeps {
   ) => Promise<void>;
   sessionStore?: SessionIdStore;
   generateSessionIdFn?: () => string;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function registerAccount(
@@ -1031,7 +1030,7 @@ export async function registerAccount(
     try {
       await updateProfile(createdUser, { displayName });
     } catch {
-      // Non-fatal; Firestore profile is authoritative for displayName.
+      // Non-fatal; the API profile is authoritative for displayName.
     }
 
     createdUid = createdUser.uid;
@@ -1040,26 +1039,35 @@ export async function registerAccount(
     };
   }
 
-  const executeTransaction: <T>(
-    fn: (ctx: RegisterAccountTxContext) => Promise<T>
-  ) => Promise<T> = deps?.runRegistrationTransaction
-    ? deps.runRegistrationTransaction
-    : async (fn) =>
-        runTransaction(db, async (tx) => {
-          const ctx: RegisterAccountTxContext = {
-            usernameExists: async (id) => {
-              const snap = await tx.get(doc(db, 'usernames', id));
-              return snap.exists();
-            },
-            setUsernameClaim: (id, data) => {
-              tx.set(doc(db, 'usernames', id), data);
-            },
-            setUserProfile: (uid, data) => {
-              tx.set(doc(db, 'users', uid), data);
-            },
-          };
-          return fn(ctx);
-        });
+  // SPEC-D1 S10: the atomic reservation is the server's
+  // claimUsernameBundle (POST /api/auth/claim-username) — it rejects a
+  // taken username (409) and creates claim + profile together. The
+  // Firestore transaction survives only as an injected seam (tests).
+  const claimUsernameViaApi = async (): Promise<void> => {
+    try {
+      await apiFetch('/api/auth/claim-username', {
+        method: 'POST',
+        body: { username: validated.username },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        throw new AuthOperationError(
+          'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.'
+        );
+      }
+      throw err;
+    }
+    if (displayName !== validated.username) {
+      await apiFetch('/api/users/me', {
+        method: 'PATCH',
+        body: { displayName },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+    }
+  };
 
   // SPEC-SCR §3.5: from this point the Auth user exists while the profile
   // file is not written yet — mark the registration in flight BEFORE the
@@ -1078,34 +1086,38 @@ export async function registerAccount(
       clearRoomLocalStorageCaches();
     }
 
-    await executeTransaction(async (ctx) => {
-      // Always perform all reads inside the transaction before any writes.
-      const usernameTaken = await ctx.usernameExists(hashId);
-      if (usernameTaken) {
-        throw new AuthOperationError(
-          'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.'
-        );
-      }
+    if (deps?.runRegistrationTransaction) {
+      await deps.runRegistrationTransaction(async (ctx) => {
+        // Always perform all reads inside the transaction before any writes.
+        const usernameTaken = await ctx.usernameExists(hashId);
+        if (usernameTaken) {
+          throw new AuthOperationError(
+            'هذا المعرف مستخدم بالفعل، يرجى اختيار معرف آخر.'
+          );
+        }
 
-      const ts = deps?.runRegistrationTransaction ? new Date() : serverTimestamp();
+        const ts = new Date();
 
-      ctx.setUsernameClaim(hashId, {
-        uid: createdUid,
-        username: validated.username,
-        createdAt: ts,
+        ctx.setUsernameClaim(hashId, {
+          uid: createdUid,
+          username: validated.username,
+          createdAt: ts,
+        });
+
+        ctx.setUserProfile(createdUid, {
+          uid: createdUid,
+          username: validated.username,
+          usernameLower: validated.usernameLower,
+          displayName,
+          isDeveloper: false,
+          status: 'active',
+          createdAt: ts,
+          updatedAt: ts,
+        });
       });
-
-      ctx.setUserProfile(createdUid, {
-        uid: createdUid,
-        username: validated.username,
-        usernameLower: validated.usernameLower,
-        displayName,
-        isDeveloper: false,
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
-      });
-    });
+    } else {
+      await claimUsernameViaApi();
+    }
 
     // SPEC-SCR §1: rotate the session once the profile exists. Best
     // effort — a failed rotation (e.g. rules lagging the deploy) must
@@ -1115,6 +1127,8 @@ export async function registerAccount(
       updateUserDoc: deps?.updateUserDoc,
       sessionStore: deps?.sessionStore,
       generateId: deps?.generateSessionIdFn,
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
     });
 
     return {
@@ -1191,6 +1205,8 @@ export interface LoginAccountDeps {
   ) => Promise<void>;
   sessionStore?: SessionIdStore;
   generateSessionIdFn?: () => string;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function loginWithUsername(
@@ -1273,54 +1289,67 @@ export async function loginWithUsername(
       updateUserDoc: deps?.updateUserDoc,
       sessionStore: deps?.sessionStore,
       generateId: deps?.generateSessionIdFn,
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
     });
     return existingProfile;
   }
 
-  // Orphan Auth account (users/{uid} missing, typically created when Firestore
-  // rules blocked profile creation): atomically recreate username claim + profile
-  // instead of kicking the user out.
+  // Orphan Auth account (users/{uid} missing, typically created when the
+  // profile write failed): recreate username claim + profile instead of
+  // kicking the user out. The API path re-claims the username (the
+  // server's claim is idempotent for the same uid, so a legacy claim
+  // row does not block the repair) and the claim creates the profile.
   const canRunRealTransaction =
     !deps?.signInAuthUser && !deps?.fetchProfile;
+
+  const repairOrphanViaApi = async (): Promise<UserProfileRecord> => {
+    const resolvedDisplayName =
+      (authDisplayName ?? '')
+        .trim()
+        .slice(0, DISPLAY_NAME_CONSTRAINTS.maxLength) || validated.username;
+    try {
+      await apiFetch('/api/auth/claim-username', {
+        method: 'POST',
+        body: { username: validated.username },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        throw new AuthOperationError(
+          'بيانات هذا الحساب غير مكتملة لأن المعرف محجوز لحساب آخر.',
+          false,
+          true
+        );
+      }
+      throw err;
+    }
+    if (resolvedDisplayName !== validated.username) {
+      await apiFetch('/api/users/me', {
+        method: 'PATCH',
+        body: { displayName: resolvedDisplayName },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+    }
+    const profile = await fetchUserProfile(signedInUid, {
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
+    if (!profile) {
+      throw new AuthOperationError(PROFILE_LOAD_FAILED_MESSAGE, false, false);
+    }
+    return profile;
+  };
 
   const executeRepairTransaction: (<T>(
     fn: (ctx: RepairOrphanTxContext) => Promise<T>
   ) => Promise<T>) | null = deps?.runRepairTransaction
     ? deps.runRepairTransaction
-    : canRunRealTransaction
-      ? async (fn) =>
-          runTransaction(db, async (tx) => {
-            const ctx: RepairOrphanTxContext = {
-              getUsernameClaim: async (id) => {
-                const snap = await tx.get(doc(db, 'usernames', id));
-                if (!snap.exists()) return null;
-                const d = snap.data() as Record<string, unknown>;
-                return {
-                  uid: typeof d.uid === 'string' ? d.uid : '',
-                  username:
-                    typeof d.username === 'string' ? d.username : undefined,
-                };
-              },
-              getUserProfile: async (uid) => {
-                const snap = await tx.get(doc(db, 'users', uid));
-                if (!snap.exists()) return null;
-                return mapUserProfileDoc(
-                  uid,
-                  snap.data() as Record<string, unknown>
-                );
-              },
-              setUsernameClaim: (id, data) => {
-                tx.set(doc(db, 'usernames', id), data);
-              },
-              setUserProfile: (uid, data) => {
-                tx.set(doc(db, 'users', uid), data);
-              },
-            };
-            return fn(ctx);
-          })
-      : null;
+    : null;
 
-  if (!executeRepairTransaction) {
+  if (!executeRepairTransaction && !canRunRealTransaction) {
     try {
       await performSignOut();
     } catch {
@@ -1335,58 +1364,60 @@ export async function loginWithUsername(
   }
 
   try {
-    const repairedProfile = await executeRepairTransaction(async (ctx) => {
-      const usernameClaim = await ctx.getUsernameClaim(hashId);
-      if (usernameClaim && usernameClaim.uid !== signedInUid) {
-        throw new AuthOperationError(
-          'بيانات هذا الحساب غير مكتملة لأن المعرف محجوز لحساب آخر.',
-          false,
-          true
-        );
-      }
+    const repairedProfile = executeRepairTransaction
+      ? await executeRepairTransaction(async (ctx) => {
+          const usernameClaim = await ctx.getUsernameClaim(hashId);
+          if (usernameClaim && usernameClaim.uid !== signedInUid) {
+            throw new AuthOperationError(
+              'بيانات هذا الحساب غير مكتملة لأن المعرف محجوز لحساب آخر.',
+              false,
+              true
+            );
+          }
 
-      const existingInTx = await ctx.getUserProfile(signedInUid);
-      if (existingInTx) {
-        return existingInTx;
-      }
+          const existingInTx = await ctx.getUserProfile(signedInUid);
+          if (existingInTx) {
+            return existingInTx;
+          }
 
-      const ts = deps?.runRepairTransaction ? new Date() : serverTimestamp();
-      const resolvedDisplayName =
-        (authDisplayName ?? '')
-          .trim()
-          .slice(0, DISPLAY_NAME_CONSTRAINTS.maxLength) || validated.username;
+          const ts = new Date();
+          const resolvedDisplayName =
+            (authDisplayName ?? '')
+              .trim()
+              .slice(0, DISPLAY_NAME_CONSTRAINTS.maxLength) || validated.username;
 
-      if (!usernameClaim) {
-        ctx.setUsernameClaim(hashId, {
-          uid: signedInUid,
-          username: validated.username,
-          createdAt: ts,
-        });
-      }
+          if (!usernameClaim) {
+            ctx.setUsernameClaim(hashId, {
+              uid: signedInUid,
+              username: validated.username,
+              createdAt: ts,
+            });
+          }
 
-      ctx.setUserProfile(signedInUid, {
-        uid: signedInUid,
-        username: validated.username,
-        usernameLower: validated.usernameLower,
-        displayName: resolvedDisplayName,
-        isDeveloper: false,
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
-      });
+          ctx.setUserProfile(signedInUid, {
+            uid: signedInUid,
+            username: validated.username,
+            usernameLower: validated.usernameLower,
+            displayName: resolvedDisplayName,
+            isDeveloper: false,
+            status: 'active',
+            createdAt: ts,
+            updatedAt: ts,
+          });
 
-      return {
-        uid: signedInUid,
-        username: validated.username,
-        usernameLower: validated.usernameLower,
-        displayName: resolvedDisplayName,
-        isDeveloper: false,
-        status: 'active' as const,
-        roomProfileCompleted: false,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-    });
+          return {
+            uid: signedInUid,
+            username: validated.username,
+            usernameLower: validated.usernameLower,
+            displayName: resolvedDisplayName,
+            isDeveloper: false,
+            status: 'active' as const,
+            roomProfileCompleted: false,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
+        })
+      : await repairOrphanViaApi();
 
     if (repairedProfile.status === 'suspended') {
       try {
@@ -1427,6 +1458,8 @@ export async function loginWithUsername(
         updateUserDoc: deps?.updateUserDoc,
         sessionStore: deps?.sessionStore,
         generateId: deps?.generateSessionIdFn,
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
       }
     );
 
@@ -1607,6 +1640,8 @@ export interface AuthSessionWatcherDeps {
   ) => Unsubscribe;
   signOutSession?: () => Promise<void>;
   sessionStore?: SessionIdStore;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export function subscribeAuthSession(
@@ -1630,30 +1665,26 @@ export function subscribeAuthSession(
     ((onUser: (user: { uid: string; displayName?: string | null } | null) => void) =>
       onAuthStateChanged(auth, (user) => onUser(user)));
 
+  // SPEC-D1 S10: the live profile listener becomes a poll of
+  // GET /api/users/me every 60 s (plus an immediate first read). The
+  // session-expulsion / orphan / F6 branches above are unchanged —
+  // they only see profile values and read errors.
   const listenProfile =
     deps?.listenProfile ??
     ((
       uid: string,
       onProfile: (profile: UserProfileRecord | null) => void,
       onProfileError: () => void
-    ): Unsubscribe => {
-      const ref = doc(db, 'users', uid);
-      return onSnapshot(
-        ref,
-        (snap) => {
-          if (!snap.exists()) {
-            onProfile(null);
-            return;
-          }
-          onProfile(
-            mapUserProfileDoc(uid, snap.data() as Record<string, unknown>)
-          );
+    ): Unsubscribe =>
+      createPoller(
+        async () => {
+          onProfile(await fetchUserProfile(uid, {
+            fetchImpl: deps?.fetchImpl,
+            getIdToken: deps?.getIdToken,
+          }));
         },
-        () => {
-          onProfileError();
-        }
-      );
-    });
+        { intervalMs: 60_000, onError: () => onProfileError() }
+      ));
 
   const asAuthUser = (user: {
     uid: string;
@@ -1668,7 +1699,7 @@ export function subscribeAuthSession(
       // SPEC-SCR §3.5: no profile file — orphan ONLY when no registration
       // is in flight for this uid. While a registration is in flight the
       // file is being written, not missing.
-      // Ordering assumption (fix round, REVIEW N8): the in-flight flag is set in the microtask right after Auth creation, before any profile snapshot can arrive (a snapshot needs a Firestore round trip).
+      // Ordering assumption (fix round, REVIEW N8): the in-flight flag is set in the microtask right after Auth creation, before any profile read can arrive (a read needs an API round trip).
       if (isAccountRegistrationInFlight(user.uid)) {
         callback({
           authReady: true,
@@ -1826,85 +1857,77 @@ export async function upsertUserRoomEntry(
   uid: string,
   entry: Omit<UserRoomRecord, 'updatedAt'>
 ): Promise<void> {
-  const path = `users/${uid}/rooms/${entry.roomId}`;
-  try {
-    const payload: Record<string, unknown> = {
-      roomId: entry.roomId,
-      roomName: entry.roomName,
-      role: entry.role,
-      roomCode: entry.roomCode,
-      memberName: entry.memberName,
-      updatedAt: serverTimestamp(),
-    };
-    if (entry.creatorToken) payload.creatorToken = entry.creatorToken;
-    if (entry.memberId) payload.memberId = entry.memberId;
-    if (entry.requestId) payload.requestId = entry.requestId;
-
-    await setDoc(doc(db, 'users', uid, 'rooms', entry.roomId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  // SPEC-D1 S10: resolving no-op. The server writes the user_rooms row
+  // in the same bundle as the room action (create / approve / reject /
+  // remove / settings), so the client no longer syncs entries itself;
+  // the 60 s my-rooms poll in subscribeUserRooms picks the row up.
+  // The export and signature stay so existing call sites compile
+  // unchanged.
+  void uid;
+  void entry;
 }
 
 export function subscribeUserRooms(
   uid: string,
   onRooms: (rooms: UserRoomRecord[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  deps?: ApiFetchDeps
 ): Unsubscribe {
-  const path = `users/${uid}/rooms`;
-  const ref = collection(db, 'users', uid, 'rooms');
-
-  return onSnapshot(
-    ref,
-    (snapshot) => {
-      const list: UserRoomRecord[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const roleRaw = data.role;
-          const role: UserRoomRole =
-            roleRaw === 'creator' ||
-            roleRaw === 'member' ||
-            roleRaw === 'pending' ||
-            roleRaw === 'rejected' ||
-            roleRaw === 'removed'
-              ? roleRaw
-              : 'member';
-          return {
-            roomId: typeof data.roomId === 'string' ? data.roomId : d.id,
-            roomName: typeof data.roomName === 'string' ? data.roomName : '',
-            role,
-            roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
-            creatorToken:
-              typeof data.creatorToken === 'string'
-                ? data.creatorToken
-                : undefined,
-            memberId:
-              typeof data.memberId === 'string' ? data.memberId : undefined,
-            requestId:
-              typeof data.requestId === 'string' ? data.requestId : undefined,
-            memberName:
-              typeof data.memberName === 'string' ? data.memberName : '',
-            lastReadAt: toDateOrNull(data.lastReadAt),
-            updatedAt: toDateOrNull(data.updatedAt),
-          };
-        })
-        .sort((a, b) => {
-          const ta = a.updatedAt ? a.updatedAt.getTime() : Number.MAX_SAFE_INTEGER;
-          const tb = b.updatedAt ? b.updatedAt.getTime() : Number.MAX_SAFE_INTEGER;
-          return tb - ta;
-        });
-      onRooms(list);
+  // SPEC-D1 S10: the live rooms listener becomes a 60 s poll of
+  // GET /api/my-rooms (§7.2) with a refresh on window focus. Mapping
+  // (role normalisation, date parsing, updatedAt-desc sort with nulls
+  // last) is unchanged from the listener version.
+  const fetchOnce = async (): Promise<void> => {
+    const payload = await apiFetch('/api/my-rooms', { ...deps });
+    const rows = Array.isArray(payload.rooms) ? payload.rooms : [];
+    const list: UserRoomRecord[] = (rows as Record<string, unknown>[])
+      .map((data) => {
+        const roleRaw = data.role;
+        const role: UserRoomRole =
+          roleRaw === 'creator' ||
+          roleRaw === 'member' ||
+          roleRaw === 'pending' ||
+          roleRaw === 'rejected' ||
+          roleRaw === 'removed'
+            ? roleRaw
+            : 'member';
+        return {
+          roomId:
+            typeof data.roomId === 'string'
+              ? data.roomId
+              : typeof data.id === 'string'
+                ? data.id
+                : '',
+          roomName: typeof data.roomName === 'string' ? data.roomName : '',
+          role,
+          roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
+          creatorToken:
+            typeof data.creatorToken === 'string'
+              ? data.creatorToken
+              : undefined,
+          memberId:
+            typeof data.memberId === 'string' ? data.memberId : undefined,
+          requestId:
+            typeof data.requestId === 'string' ? data.requestId : undefined,
+          memberName:
+            typeof data.memberName === 'string' ? data.memberName : '',
+          lastReadAt: toDateOrNull(data.lastReadAt),
+          updatedAt: toDateOrNull(data.updatedAt),
+        };
+      })
+      .sort((a, b) => {
+        const ta = a.updatedAt ? a.updatedAt.getTime() : Number.MAX_SAFE_INTEGER;
+        const tb = b.updatedAt ? b.updatedAt.getTime() : Number.MAX_SAFE_INTEGER;
+        return tb - ta;
+      });
+    onRooms(list);
+  };
+  const stop = createPoller(fetchOnce, {
+    intervalMs: 60_000,
+    onError: (error) => {
+      if (onError) onError(error);
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
-        }
-        throw wrapped;
-      }
-    }
-  );
+  });
+  void uid;
+  return stop;
 }

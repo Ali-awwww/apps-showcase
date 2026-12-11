@@ -173,7 +173,11 @@ describe('Account Registration Atomicity & Login Security (Prompt 11 & 15)', () 
       new URL('../src/services/auth.ts', import.meta.url),
       'utf8'
     );
-    expect(authSource).toContain('runTransaction(');
+    // SPEC-D1 S10: the repair is atomic server-side (the claim endpoint's
+    // single-batch claimUsernameBundle), not a client Firestore
+    // transaction — the pin follows the new path.
+    expect(authSource).toContain('repairOrphanViaApi');
+    expect(authSource).toContain("'/api/auth/claim-username'");
     expect(authSource).not.toContain('fallbackDisplayName');
   });
 

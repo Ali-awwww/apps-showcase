@@ -11,6 +11,7 @@ import {
   computeDeveloperStats,
   developerDeleteRoom,
   developerUpdateRoomSettings,
+  fetchDeveloperDashboardData,
   filterDeveloperAccounts,
   filterDeveloperRooms,
   formatDeveloperActionLabel,
@@ -563,5 +564,123 @@ describe('Developer Room Deletion & Settings Audit Ordering (Prompt 20)', () => 
     expect(partialResult.auditLogId).toBeTruthy();
     expect(partialResult.partialAuditLogId).toBeTruthy();
     expect(failLogs.size).toBe(2);
+  });
+});
+
+describe('Developer dashboard client pagination (S3)', () => {
+  const dashUser = (uid: string) => ({
+    uid,
+    username: uid,
+    status: 'active',
+    isDeveloper: false,
+    createdAt: '2026-06-01T00:00:00.000Z',
+  });
+  const dashRoom = {
+    id: 'r1',
+    name: 'R1',
+    code: '11111111',
+    creatorUid: null,
+    createdAt: '2026-06-01T00:00:00.000Z',
+  };
+  const noMore = {
+    users: { hasMore: false, nextCursor: null },
+    rooms: { hasMore: false, nextCursor: null },
+    logs: { hasMore: false, nextCursor: null },
+  };
+
+  test('fetchDeveloperDashboardData follows cursors until every section ends', async () => {
+    const page1 = {
+      ok: true,
+      users: [dashUser('u1'), dashUser('u2')],
+      rooms: [dashRoom],
+      logs: [],
+      memberCounts: { r1: 2 },
+      pagination: {
+        users: { hasMore: true, nextCursor: 'c1' },
+        rooms: { hasMore: false, nextCursor: null },
+        logs: { hasMore: false, nextCursor: null },
+      },
+    };
+    const page2 = {
+      ok: true,
+      users: [dashUser('u3')],
+      rooms: [dashRoom],
+      logs: [],
+      memberCounts: { r1: 2 },
+      pagination: noMore,
+    };
+    const pages = [page1, page2];
+    const calls: string[] = [];
+    let i = 0;
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      const payload = pages[Math.min(i, pages.length - 1)];
+      i += 1;
+      return { ok: true, json: async () => payload } as any;
+    };
+    const data = await fetchDeveloperDashboardData({
+      fetchImpl,
+      getIdToken: async () => 'tok',
+    } as any);
+    expect(data.accounts.map((a) => a.uid)).toEqual(['u1', 'u2', 'u3']);
+    expect(data.rooms).toHaveLength(1);
+    expect(data.rooms[0].memberCount).toBe(2);
+    expect(data.truncated).toBe(false);
+    expect(calls).toHaveLength(2);
+    // The follow-up fetch carries the users cursor and asks for only
+    // one row of the finished sections.
+    expect(calls[1]).toContain('users_cursor=c1');
+    expect(calls[1]).toContain('rooms_limit=1');
+    expect(calls[1]).toContain('logs_limit=1');
+  });
+
+  test('fetchDeveloperDashboardData stops at 20 pages and reports truncated', async () => {
+    const calls: string[] = [];
+    let n = 0;
+    const fetchImpl = async (url: string) => {
+      calls.push(url);
+      n += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          users: [dashUser(`u${n}`)],
+          rooms: [],
+          logs: [],
+          memberCounts: {},
+          pagination: {
+            users: { hasMore: true, nextCursor: `c${n}` },
+            rooms: { hasMore: false, nextCursor: null },
+            logs: { hasMore: false, nextCursor: null },
+          },
+        }),
+      } as any;
+    };
+    const data = await fetchDeveloperDashboardData({
+      fetchImpl,
+      getIdToken: async () => 'tok',
+    } as any);
+    expect(calls).toHaveLength(20);
+    expect(data.accounts).toHaveLength(20);
+    expect(data.truncated).toBe(true);
+  });
+
+  test('fetchDeveloperDashboardData works with a server that has no pagination', async () => {
+    const fetchImpl = async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        users: [dashUser('u1')],
+        rooms: [dashRoom],
+        logs: [],
+        memberCounts: { r1: 2 },
+      }),
+    }) as any;
+    const data = await fetchDeveloperDashboardData({
+      fetchImpl,
+      getIdToken: async () => 'tok',
+    } as any);
+    expect(data.accounts.map((a) => a.uid)).toEqual(['u1']);
+    expect(data.truncated).toBe(false);
   });
 });

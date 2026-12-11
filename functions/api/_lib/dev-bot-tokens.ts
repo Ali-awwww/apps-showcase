@@ -15,17 +15,12 @@ import {
   revokeBotTokenFor,
   type BotTokenResult,
 } from '../bot-tokens.ts';
-import {
-  FirestoreRestError,
-  firestoreRestCreate,
-  firestoreRestGetDoc,
-  firestoreRestList,
-  type FirestoreRestDeps,
-} from './firestore-rest.ts';
+import { asStore, isStoreError, type ChatStore } from './chat-store.ts';
+import type { FirestoreRestDeps } from './firestore-rest.ts';
 import { isApprovedMemberOrCreator } from './membership.ts';
 import {
   isChatApiFlagEnabled,
-  resolveRestDeps,
+  resolveChatStore,
   sha256Hex,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -96,12 +91,13 @@ function newDocId(): string {
 // caller answers 500, never a wrong 403). The developer uid is never
 // hard-coded — it is read from the document at runtime.
 export async function verifyDeveloperUid(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   uid: string
 ): Promise<{ ok: boolean; username: string | null }> {
-  const doc = await firestoreRestGetDoc(rest, 'platformConfig/developer');
+  const store = asStore(storeOrRest);
+  const doc = await store.getDeveloperConfig();
   if (!doc || doc.data.uid !== uid) return { ok: false, username: null };
-  const user = await firestoreRestGetDoc(rest, `users/${uid}`);
+  const user = await store.getUser(uid);
   if (
     !user ||
     user.data.isDeveloper !== true ||
@@ -130,19 +126,17 @@ export interface ResolvedTarget {
 // corrupt state; treated as not-found here, not repaired). The
 // displayed username comes from the stored user doc, not the request.
 export async function resolveTargetByUsername(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   rawUsername: string
 ): Promise<ResolvedTarget | null> {
   const { valid, username, usernameLower } = validateDevUsername(rawUsername);
   if (!valid) return null;
-  const claim = await firestoreRestGetDoc(
-    rest,
-    `usernames/${await sha256Hex(usernameLower)}`
-  );
+  const store = asStore(storeOrRest);
+  const claim = await store.getUsernameClaim(await sha256Hex(usernameLower));
   const uid =
     claim && typeof claim.data.uid === 'string' ? claim.data.uid : null;
   if (!uid) return null;
-  const user = await firestoreRestGetDoc(rest, `users/${uid}`);
+  const user = await store.getUser(uid);
   if (!user) return null;
   return {
     uid,
@@ -158,11 +152,14 @@ export async function resolveTargetByUsername(
 // swallowed after one attempt. Carries ids and names only — never the
 // raw token text and never the token hash.
 async function writeDevAuditLog(
-  rest: FirestoreRestDeps,
+  store: ChatStore,
   entry: Record<string, unknown>
 ): Promise<void> {
   try {
-    await firestoreRestCreate(rest, 'developerLogs', newDocId(), entry);
+    // SPEC-D1 D20 — the D1 store maps the audit entry to the
+    // canonical developer_logs shape at write time; the Firestore
+    // reference store writes it verbatim, as before.
+    await store.createDeveloperLog(newDocId(), entry);
   } catch {
     // Audit is best-effort by design (SPEC §4.5).
   }
@@ -192,12 +189,12 @@ export async function createDevBotToken(
   deps: GuardDeps = {}
 ): Promise<DevBotTokenResult> {
   const nowMs = deps.nowMs ?? Date.now();
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   try {
-    if (!(await isChatApiFlagEnabled(rest, 'readApiEnabled'))) {
+    if (!(await isChatApiFlagEnabled(store, 'readApiEnabled'))) {
       return { status: 503, payload: { ok: false, error: 'واجهة القراءة متوقفة حالياً.' } };
     }
     const validated = validateDevUsername(
@@ -225,11 +222,11 @@ export async function createDevBotToken(
     if (!uid) {
       return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
     }
-    const dev = await verifyDeveloperUid(rest, uid);
+    const dev = await verifyDeveloperUid(store, uid);
     if (!dev.ok) {
       return { status: 403, payload: { ok: false, error: 'هذه العملية للمطوّر فقط.' } };
     }
-    const target = await resolveTargetByUsername(rest, validated.usernameLower);
+    const target = await resolveTargetByUsername(store, validated.usernameLower);
     if (!target) {
       return { status: 400, payload: { ok: false, error: 'المستخدم غير موجود.' } };
     }
@@ -240,7 +237,7 @@ export async function createDevBotToken(
     // need not be a member of the room, and may not grant a room the
     // target is not an approved member of.
     for (const roomId of rooms) {
-      if (!(await isApprovedMemberOrCreator(rest, roomId, target.uid))) {
+      if (!(await isApprovedMemberOrCreator(store, roomId, target.uid))) {
         return {
           status: 403,
           payload: {
@@ -250,7 +247,7 @@ export async function createDevBotToken(
         };
       }
     }
-    const existing = await firestoreRestList(rest, `users/${target.uid}/botTokens`);
+    const existing = await store.listUserBotTokens(target.uid);
     const active = existing.filter((d) => d.data.revoked !== true);
     if (active.length >= MAX_ACTIVE_BOT_TOKENS) {
       return {
@@ -267,30 +264,34 @@ export async function createDevBotToken(
     const hash = await sha256Hex(token);
     const tokenId = newDocId();
     const createdAt = new Date(nowMs);
-    const okHash = await firestoreRestCreate(rest, 'botTokens', hash, {
-      uid: target.uid,
+    const ok = await store.createBotTokenPair(
+      hash,
+      {
+        uid: target.uid,
+        tokenId,
+        rooms,
+        revoked: false,
+        createdAt,
+        lastUsedAt: null,
+        createdBy: uid,
+        createdVia: 'developer',
+      },
       tokenId,
-      rooms,
-      revoked: false,
-      createdAt,
-      lastUsedAt: null,
-      createdBy: uid,
-      createdVia: 'developer',
-    });
-    const okUser = await firestoreRestCreate(rest, `users/${target.uid}/botTokens`, tokenId, {
-      name,
-      rooms,
-      tokenHash: hash,
-      createdAt,
-      lastUsedAt: null,
-      revoked: false,
-      createdBy: uid,
-      createdVia: 'developer',
-    });
-    if (!okHash || !okUser) {
+      {
+        name,
+        rooms,
+        tokenHash: hash,
+        createdAt,
+        lastUsedAt: null,
+        revoked: false,
+        createdBy: uid,
+        createdVia: 'developer',
+      }
+    );
+    if (!ok) {
       return { status: 503, payload: { ok: false, error: 'تعذر إنشاء الرمز حالياً.' } };
     }
-    await writeDevAuditLog(rest, {
+    await writeDevAuditLog(store, {
       action: 'dev-bot-token-created',
       developerUid: uid,
       developerUsername: dev.username,
@@ -316,10 +317,10 @@ export async function createDevBotToken(
       },
     };
   } catch (e) {
-    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // SPEC-FIX4 defect 6 — a failed backend read is a 500,
     // never a wrong 404/403. Only the backend failure is caught;
     // anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إنشاء الرمز حالياً.' },
@@ -340,8 +341,8 @@ export async function listDevBotTokens(
   authHeader: string | null | undefined,
   deps: GuardDeps = {}
 ): Promise<DevBotTokenResult> {
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   try {
@@ -355,15 +356,15 @@ export async function listDevBotTokens(
     if (!uid) {
       return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
     }
-    const dev = await verifyDeveloperUid(rest, uid);
+    const dev = await verifyDeveloperUid(store, uid);
     if (!dev.ok) {
       return { status: 403, payload: { ok: false, error: 'هذه العملية للمطوّر فقط.' } };
     }
-    const target = await resolveTargetByUsername(rest, validated.usernameLower);
+    const target = await resolveTargetByUsername(store, validated.usernameLower);
     if (!target) {
       return { status: 400, payload: { ok: false, error: 'المستخدم غير موجود.' } };
     }
-    const docs = await firestoreRestList(rest, `users/${target.uid}/botTokens`);
+    const docs = await store.listUserBotTokens(target.uid);
     const toMs = (v: unknown): number =>
       v instanceof Date ? v.getTime() : 0;
     docs.sort((a, b) => toMs(b.data.createdAt) - toMs(a.data.createdAt));
@@ -388,7 +389,7 @@ export async function listDevBotTokens(
       payload: { ok: true, username: target.username, uid: target.uid, tokens },
     };
   } catch (e) {
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر تحميل الرموز حالياً.' },
@@ -409,8 +410,8 @@ export async function revokeDevBotToken(
   deps: GuardDeps = {}
 ): Promise<DevBotTokenResult> {
   const nowMs = deps.nowMs ?? Date.now();
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   try {
@@ -428,17 +429,17 @@ export async function revokeDevBotToken(
     if (!uid) {
       return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
     }
-    const dev = await verifyDeveloperUid(rest, uid);
+    const dev = await verifyDeveloperUid(store, uid);
     if (!dev.ok) {
       return { status: 403, payload: { ok: false, error: 'هذه العملية للمطوّر فقط.' } };
     }
-    const target = await resolveTargetByUsername(rest, validated.usernameLower);
+    const target = await resolveTargetByUsername(store, validated.usernameLower);
     if (!target) {
       return { status: 400, payload: { ok: false, error: 'المستخدم غير موجود.' } };
     }
-    const result: BotTokenResult = await revokeBotTokenFor(rest, target.uid, tokenId);
+    const result: BotTokenResult = await revokeBotTokenFor(store, target.uid, tokenId);
     if (result.status !== 200) return result;
-    await writeDevAuditLog(rest, {
+    await writeDevAuditLog(store, {
       action: 'dev-bot-token-revoked',
       developerUid: uid,
       developerUsername: dev.username,
@@ -452,7 +453,7 @@ export async function revokeDevBotToken(
       payload: { ok: true, username: target.username, tokenId, revoked: true },
     };
   } catch (e) {
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إبطال الرمز حالياً.' },

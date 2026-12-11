@@ -12,16 +12,11 @@
 // server would have nothing to sign with. The doc is server-only
 // (rules: allow read, write: if false), so the security property — the
 // secret never leaves the server after creation — is preserved.
-import {
-  FirestoreRestError,
-  firestoreRestCreate,
-  firestoreRestDelete,
-  firestoreRestGetDoc,
-} from './_lib/firestore-rest.ts';
+import { isStoreError } from './_lib/chat-store.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
   isChatApiFlagEnabled,
-  resolveRestDeps,
+  resolveChatStore,
   sha256Hex,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -99,12 +94,12 @@ export async function handleCreateWebhook(
   if (!uid) {
     return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
   }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   try {
-    if (!(await isChatApiFlagEnabled(rest, 'webhooksEnabled'))) {
+    if (!(await isChatApiFlagEnabled(store, 'webhooksEnabled'))) {
       return {
         status: 503,
         payload: { ok: false, error: 'الويبهوكات غير مفعّلة حالياً.' },
@@ -132,7 +127,7 @@ export async function handleCreateWebhook(
     // the caller belongs to — Q9 scope). SPEC-FIX2: the room creator
     // counts as an approved member (creatorUid on the room doc).
     for (const roomId of rooms) {
-      if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
+      if (!(await isApprovedMemberOrCreator(store, roomId, uid))) {
         return {
           status: 403,
           payload: { ok: false, error: `لست عضواً معتمداً في الغرفة ${roomId}.` },
@@ -143,23 +138,28 @@ export async function handleCreateWebhook(
       deps.generateId?.() ?? `wh_${randomBase64Url(12)}`;
     const secret = deps.generateSecret?.() ?? generateWebhookSecret();
     // REVIEW-FIX4 N2 — a failed create must not answer 201 with a
-    // secret that was never stored.
-    const okHook = await firestoreRestCreate(rest, `users/${uid}/webhooks`, webhookId, {
-      url,
-      rooms,
-      name,
-      enabled: true,
-      status: 'active',
-      consecutiveFailures: 0,
-      createdAt: new Date(nowMs),
-    });
-    const okSecret = await firestoreRestCreate(rest, 'webhookSecrets', webhookId, {
-      ownerUid: uid,
-      secret,
-      secretHash: await sha256Hex(secret),
-      createdAt: new Date(nowMs),
-    });
-    if (!okHook || !okSecret) {
+    // secret that was never stored. SPEC-D1 D10 — both rows in one
+    // batch() on D1.
+    const ok = await store.createWebhookPair(
+      uid,
+      webhookId,
+      {
+        url,
+        rooms,
+        name,
+        enabled: true,
+        status: 'active',
+        consecutiveFailures: 0,
+        createdAt: new Date(nowMs),
+      },
+      {
+        ownerUid: uid,
+        secret,
+        secretHash: await sha256Hex(secret),
+        createdAt: new Date(nowMs),
+      }
+    );
+    if (!ok) {
       return { status: 503, payload: { ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' } };
     }
     // The full secret is shown ONCE — it never leaves the server again.
@@ -171,7 +171,7 @@ export async function handleCreateWebhook(
     // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
     // never a wrong 404/403 or a silently skipped step. Only
     // the backend failure is caught; anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' },
@@ -191,8 +191,8 @@ export async function handleDeleteWebhook(
   if (!uid) {
     return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
   }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   const webhookId =
@@ -201,19 +201,18 @@ export async function handleDeleteWebhook(
     return { status: 400, payload: { ok: false, error: 'معرّف الويبهوك غير صالح.' } };
   }
   try {
-    const existing = await firestoreRestGetDoc(rest, `users/${uid}/webhooks/${webhookId}`);
+    const existing = await store.getUserWebhook(uid, webhookId);
     if (!existing) {
       return { status: 404, payload: { ok: false, error: 'الويبهوك غير موجود.' } };
     }
     // Delete is deliberately NOT gated on the kill-switch.
-    await firestoreRestDelete(rest, `users/${uid}/webhooks/${webhookId}`);
-    await firestoreRestDelete(rest, `webhookSecrets/${webhookId}`);
+    await store.deleteWebhookPair(uid, webhookId);
     return { status: 200, payload: { ok: true, deleted: true } };
   } catch (e) {
-    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // SPEC-FIX4 defect 6 — a failed backend read is a 500,
     // never a wrong 404/403 or a silently skipped step. Only
     // the backend failure is caught; anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر حذف الويبهوك حالياً.' },
@@ -221,6 +220,21 @@ export async function handleDeleteWebhook(
     }
     throw e;
   }
+}
+
+export async function onRequestGet(context: any): Promise<Response> {
+  let result;
+  try {
+    const { listMyWebhooks } = await import('./_lib/rooms-api.ts');
+    result = await listMyWebhooks(
+      context?.env,
+      context?.request?.headers?.get('authorization'),
+      { kv: context?.env?.VISITS_KV }
+    );
+  } catch {
+    return jsonResponse({ ok: false, error: 'تعذر تحميل الويبهوكات حالياً.' }, 500);
+  }
+  return jsonResponse(result.payload, result.status);
 }
 
 export async function onRequestPost(context: any): Promise<Response> {

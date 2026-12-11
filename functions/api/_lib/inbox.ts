@@ -7,15 +7,11 @@
 // Firestore calls (KV only) — this is what makes it quota-safe.
 // WebCrypto only — Pages Functions run WITHOUT nodejs_compat, so no
 // Node crypto import anywhere (same rule as webhooks.ts REV-B2).
-import {
-  FirestoreRestError,
-  firestoreRestGetDoc,
-  firestoreRestList,
-  type FirestoreRestDeps,
-} from './firestore-rest.ts';
+import { asStore, isStoreError, type ChatStore } from './chat-store.ts';
+import type { FirestoreRestDeps } from './firestore-rest.ts';
 import {
   isChatApiFlagEnabled,
-  resolveRestDeps,
+  resolveChatStore,
   sha256Hex,
   verifyCaller,
   type GuardDeps,
@@ -118,16 +114,16 @@ function isValidPayload(payload: any): boolean {
 // wins. Webhooks per agent are 1–3, so the cost is 1 list + ≤3 getDocs
 // per delivery (§2.4). A secret that is not the agent's is rejected.
 async function verifyAgainstAgentSecrets(
-  rest: FirestoreRestDeps,
+  store: ChatStore,
   agentUid: string,
   rawBody: string,
   signature: string
 ): Promise<boolean> {
-  const hooks = await firestoreRestList(rest, `users/${agentUid}/webhooks`);
+  const hooks = await store.listUserWebhooks(agentUid);
   for (const hook of hooks) {
     if (hook.data.enabled === false) continue;
     if (hook.data.status === 'paused') continue;
-    const secretDoc = await firestoreRestGetDoc(rest, `webhookSecrets/${hook.id}`);
+    const secretDoc = await store.getWebhookSecret(hook.id);
     const secret =
       secretDoc && typeof secretDoc.data.secret === 'string'
         ? (secretDoc.data.secret as string)
@@ -169,13 +165,13 @@ export async function handleInboxReceive(
     if (typeof record.agentUid !== 'string' || !record.agentUid) {
       return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
     }
-    const rest = await resolveRestDeps(env, deps);
-    if (!rest) {
+    const store = await resolveChatStore(env, deps);
+    if (!store) {
       return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
     }
     // Kill-switch: receive is gated on webhooksEnabled (same rule as
     // webhook creation).
-    if (!(await isChatApiFlagEnabled(rest, 'webhooksEnabled'))) {
+    if (!(await isChatApiFlagEnabled(store, 'webhooksEnabled'))) {
       return {
         status: 503,
         payload: { ok: false, error: 'الويبهوكات غير مفعّلة حالياً.' },
@@ -200,7 +196,7 @@ export async function handleInboxReceive(
     if ((eventHeader ?? '').trim() !== 'message.created') {
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
-    if (!(await verifyAgainstAgentSecrets(rest, record.agentUid, rawBody, signature))) {
+    if (!(await verifyAgainstAgentSecrets(store, record.agentUid, rawBody, signature))) {
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
     const messageId = payload.message.id as string;
@@ -221,10 +217,10 @@ export async function handleInboxReceive(
     });
     return { status: 200, payload: { ok: true, stored: true } };
   } catch (e) {
-    // A failed Firestore read is a 500, never a silent success.
+    // A failed backend read is a 500, never a silent success.
     // Only the backend failure is caught; anything else propagates
     // to the route's defensive catch-all (also 500).
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return { status: 500, payload: { ok: false, error: 'تعذر استقبال الرسالة حالياً.' } };
     }
     throw e;

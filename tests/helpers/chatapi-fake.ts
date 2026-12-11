@@ -9,6 +9,12 @@ import {
 export const TEST_PROJECT = 'test-proj';
 
 export const TEST_ENV = {
+  // B3 (fix round D1-1.0.1): the Firestore fallback in
+  // resolveChatStore is gated behind this flag (default OFF). The
+  // fake-backend tests run with it ON so they can still drive the
+  // Firestore reference store; production/preview must NEVER set it
+  // (cutover checklist) — a missing CHAT_DB binding must 503 loudly.
+  CHAT_ALLOW_FIRESTORE_FALLBACK: '1',
   FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({
     project_id: TEST_PROJECT,
     client_email: 'sa@test.iam.gserviceaccount.com',

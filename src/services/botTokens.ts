@@ -3,8 +3,8 @@
 // creation) and is never stored anywhere — not in Firestore, not in
 // localStorage, not in chat. The owner sees it once, copies it, and a
 // lost token means revoke + create a new one.
-import { collection, getDocs, orderBy, query } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { auth } from '../lib/firebase';
+import { apiFetch, isoToDateOrNull } from './apiClient';
 
 export interface BotTokenSummary {
   tokenId: string;
@@ -27,31 +27,6 @@ async function defaultGetIdToken(): Promise<string> {
   const user = auth.currentUser;
   if (!user) throw new Error('يلزم تسجيل الدخول أولاً.');
   return user.getIdToken();
-}
-
-async function defaultListTokens(uid: string): Promise<BotTokenSummary[]> {
-  const q = query(
-    collection(db, 'users', uid, 'botTokens'),
-    orderBy('createdAt', 'desc')
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => {
-    const data = d.data();
-    const toDate = (v: unknown): Date | null =>
-      v && typeof (v as { toDate?: unknown }).toDate === 'function'
-        ? (v as { toDate: () => Date }).toDate()
-        : null;
-    return {
-      tokenId: d.id,
-      name: typeof data.name === 'string' ? data.name : 'رمز',
-      rooms: Array.isArray(data.rooms)
-        ? (data.rooms as unknown[]).filter((r): r is string => typeof r === 'string')
-        : [],
-      createdAt: toDate(data.createdAt),
-      lastUsedAt: toDate(data.lastUsedAt),
-      revoked: data.revoked === true,
-    };
-  });
 }
 
 async function callBotTokensApi(
@@ -115,7 +90,24 @@ export async function listBotTokens(
 ): Promise<BotTokenSummary[]> {
   if (!uid.trim()) throw new Error('معرّف الحساب غير صالح.');
   if (deps?.listTokens) return deps.listTokens(uid);
-  return defaultListTokens(uid);
+  const payload = await apiFetch('/api/bot-tokens', {
+    method: 'GET',
+    fetchImpl: deps?.fetchImpl,
+    getIdToken: deps?.getIdToken,
+  });
+  const list = Array.isArray(payload.tokens)
+    ? (payload.tokens as Record<string, unknown>[])
+    : [];
+  return list.map((t) => ({
+    tokenId: typeof t.tokenId === 'string' ? t.tokenId : '',
+    name: typeof t.name === 'string' ? t.name : 'رمز',
+    rooms: Array.isArray(t.rooms)
+      ? (t.rooms as unknown[]).filter((r): r is string => typeof r === 'string')
+      : [],
+    createdAt: isoToDateOrNull(t.createdAt),
+    lastUsedAt: isoToDateOrNull(t.lastUsedAt),
+    revoked: t.revoked === true,
+  }));
 }
 
 export function countActiveBotTokens(tokens: BotTokenSummary[]): number {

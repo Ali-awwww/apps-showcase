@@ -1,11 +1,11 @@
 // SPEC-CHATAPI-1.0.0 §9 F5 — per-room icon reservation: one preset
-// icon per member per room. The claim doc is the atomic lock (same
-// pattern as the username claims): rooms/{roomId}/iconClaims/{iconId}
-// = { memberId, userId, createdAt }. Change is three sequential steps
-// (create claim → update member avatarIcon → delete old claim), never
-// one batch — rules cannot see same-batch writes (§3.3).
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+// icon per member per room. SPEC-D1 S10: the claim is one server call
+// now (POST /api/rooms/{id}/icon-claims) — the server claims the icon,
+// moves the member onto it and releases the old claim in one batch.
+// The old three-step client flow (create claim → update member avatar
+// → delete old claim) still runs when its seams are injected (tests).
+import { auth } from '../lib/firebase';
+import { apiFetch, ApiError, type ApiFetchDeps } from './apiClient';
 import { isPresetAvatarIconId, PRESET_AVATAR_ICONS, type PresetAvatarIconId } from '../lib/avatars';
 
 export interface IconClaim {
@@ -82,6 +82,8 @@ export function chooseIconForJoin(
 // delete (member gone or no longer approved).
 
 export interface ChangeIconDeps {
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
   getUid?: () => string;
   createClaim?: (roomId: string, claim: IconClaim) => Promise<void>;
   updateMemberIcon?: (
@@ -101,41 +103,11 @@ export interface ChangeIconDeps {
   currentIconId?: string;
 }
 
-async function defaultCreateClaim(roomId: string, claim: IconClaim): Promise<void> {
-  const ref = doc(db, 'rooms', roomId, 'iconClaims', claim.iconId);
-  const snap = await getDoc(ref);
-  if (snap.exists()) {
-    // Idempotent for the owner: re-claiming my own icon is a no-op.
-    const data = snap.data();
-    if (data.memberId === claim.memberId) return;
-    throw new Error('هذه الأيقونة مستخدمة في هذه الغرفة.');
-  }
-  await setDoc(ref, {
-    memberId: claim.memberId,
-    userId: claim.userId,
-    createdAt: serverTimestamp(),
-  });
-}
 
-async function defaultUpdateMemberIcon(
-  roomId: string,
-  memberId: string,
-  iconId: string
-): Promise<void> {
-  await updateDoc(doc(db, 'rooms', roomId, 'members', memberId), {
-    avatarType: 'icon',
-    avatarIcon: iconId,
-    updatedAt: serverTimestamp(),
-  });
-}
-
-async function defaultDeleteClaim(roomId: string, iconId: string): Promise<void> {
-  await deleteDoc(doc(db, 'rooms', roomId, 'iconClaims', iconId));
-}
-
-// Three sequential steps (§3.3 — never one batch): claim the new icon,
-// move the member onto it, release the old claim. If step 2 fails the
-// new claim is rolled back immediately so it never strands.
+// One server call (POST /api/rooms/{id}/icon-claims): the server
+// claims the icon, moves the member onto it and releases the old
+// claim in one batch. When the old three-step seams are injected
+// (tests), the old flow still runs instead.
 export async function changeOwnRoomIcon(
   roomId: string,
   memberId: string,
@@ -150,11 +122,6 @@ export async function changeOwnRoomIcon(
   if (!isPresetAvatarIconId(newIconId)) {
     throw new Error('الأيقونة غير صالحة.');
   }
-  const uid = deps?.getUid ? deps.getUid() : auth.currentUser?.uid;
-  if (!uid) throw new Error('يلزم تسجيل الدخول أولاً.');
-  const createClaim = deps?.createClaim ?? defaultCreateClaim;
-  const updateMemberIcon = deps?.updateMemberIcon ?? defaultUpdateMemberIcon;
-  const deleteClaim = deps?.deleteClaim ?? defaultDeleteClaim;
 
   let previousIconId: string | null = null;
   // REV-B1: the previous icon comes from the caller's loaded member
@@ -170,37 +137,61 @@ export async function changeOwnRoomIcon(
   }
   if (previousIconId === newIconId) return { previousIconId };
 
-  try {
-    await createClaim(trimmedRoom, {
-      iconId: newIconId,
-      memberId: trimmedMember,
-      userId: uid,
-    });
-  } catch {
-    // The claim is the atomic lock: a failed create means someone else
-    // holds this icon (rules reject the duplicate create). Say so in
-    // plain words instead of leaking the raw error.
-    throw new Error('هذه الأيقونة مستخدمة في هذه الغرفة.');
-  }
-  try {
-    await updateMemberIcon(trimmedRoom, trimmedMember, newIconId);
-  } catch (err) {
-    // Roll back the new claim — a stranded claim would block the icon.
+  // Seam path (tests): three sequential steps — claim the new icon,
+  // move the member onto it, release the old claim. If step 2 fails
+  // the new claim is rolled back immediately so it never strands.
+  if (deps?.createClaim || deps?.updateMemberIcon || deps?.deleteClaim) {
+    const uid = deps?.getUid ? deps.getUid() : auth.currentUser?.uid;
+    if (!uid) throw new Error('يلزم تسجيل الدخول أولاً.');
+    const createClaim = deps.createClaim!;
+    const updateMemberIcon = deps.updateMemberIcon!;
+    const deleteClaim = deps.deleteClaim!;
     try {
-      await deleteClaim(trimmedRoom, newIconId);
+      await createClaim(trimmedRoom, {
+        iconId: newIconId,
+        memberId: trimmedMember,
+        userId: uid,
+      });
     } catch {
-      // Best effort; the claim owner may delete their own claim (rules
-      // allow the owner to delete it).
+      // The claim is the atomic lock: a failed create means someone else
+      // holds this icon. Say so in plain words instead of leaking the
+      // raw error.
+      throw new Error('هذه الأيقونة مستخدمة في هذه الغرفة.');
+    }
+    try {
+      await updateMemberIcon(trimmedRoom, trimmedMember, newIconId);
+    } catch (err) {
+      // Roll back the new claim — a stranded claim would block the icon.
+      try {
+        await deleteClaim(trimmedRoom, newIconId);
+      } catch {
+        // Best effort.
+      }
+      throw err;
+    }
+    if (previousIconId && previousIconId !== newIconId) {
+      try {
+        await deleteClaim(trimmedRoom, previousIconId);
+      } catch {
+        // Best effort.
+      }
+    }
+    return { previousIconId };
+  }
+
+  // API path.
+  try {
+    await apiFetch(`/api/rooms/${trimmedRoom}/icon-claims`, {
+      method: 'POST',
+      body: { iconId: newIconId, memberId: trimmedMember },
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      throw new Error('هذه الأيقونة مستخدمة في هذه الغرفة.');
     }
     throw err;
-  }
-  if (previousIconId && previousIconId !== newIconId) {
-    try {
-      await deleteClaim(trimmedRoom, previousIconId);
-    } catch {
-      // Best effort; the owner can delete their own stale claim later
-      // (rules allow the claim owner to delete it).
-    }
   }
   return { previousIconId };
 }
@@ -216,25 +207,40 @@ export async function ensureIconClaim(
   deps?: ChangeIconDeps
 ): Promise<boolean> {
   if (!isPresetAvatarIconId(iconId)) return false;
-  const createClaim = deps?.createClaim ?? defaultCreateClaim;
+  if (deps?.createClaim) {
+    try {
+      await deps.createClaim(roomId.trim(), { iconId, memberId: memberId.trim(), userId });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
-    await createClaim(roomId.trim(), { iconId, memberId: memberId.trim(), userId });
+    await apiFetch(`/api/rooms/${roomId.trim()}/icon-claims`, {
+      method: 'POST',
+      body: { iconId, memberId: memberId.trim() },
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
     return true;
   } catch {
     return false;
   }
 }
 
-// Release a member's claim (best effort, e.g. after removeMember).
+// Release a member's claim (best effort). SPEC-D1 S10: the server
+// releases the claim when the member is removed or claims another
+// icon, so there is no standalone release endpoint — this is a
+// documented no-op unless the old delete seam is injected (tests).
 export async function releaseIconClaim(
   roomId: string,
   iconId: string,
   deps?: ChangeIconDeps
 ): Promise<void> {
   if (!isPresetAvatarIconId(iconId)) return;
-  const deleteClaim = deps?.deleteClaim ?? defaultDeleteClaim;
+  if (!deps?.deleteClaim) return;
   try {
-    await deleteClaim(roomId.trim(), iconId);
+    await deps.deleteClaim(roomId.trim(), iconId);
   } catch {
     // Best effort; the stale-claim rule covers it.
   }

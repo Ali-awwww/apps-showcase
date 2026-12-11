@@ -60,11 +60,10 @@
 // membership — the write path is deliberately stricter. No
 // firestore.rules changes here.
 import {
-  firestoreRestGetDoc,
-  firestoreRestListAll,
   type FirestoreDoc,
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
+import { asStore, type ChatStore } from './chat-store.ts';
 
 export type MembershipLeg = 'creator' | 'member-pointer' | 'user-query' | 'none';
 
@@ -79,21 +78,22 @@ export interface MembershipCheck {
 // CLEANUP §2): a clean, tested seam with no logging in it, and the
 // membership leg still matters for diagnosis and tests.
 export async function checkMembershipWithLeg(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   roomId: string,
   uid: string,
   roomDoc?: FirestoreDoc | null
 ): Promise<MembershipCheck> {
-  const room = roomDoc ?? (await firestoreRestGetDoc(rest, `rooms/${roomId}`));
+  const store = asStore(storeOrRest);
+  const room = roomDoc ?? (await store.getRoom(roomId));
   if (!room) return { ok: false, leg: 'none' };
   if (room.data.creatorUid === uid) return { ok: true, leg: 'creator' };
   // Leg 2 — memberId pointer (SPEC-FIX3 §3.2): resolve membership the
   // way the rules do.
-  const entry = await firestoreRestGetDoc(rest, `users/${uid}/rooms/${roomId}`);
+  const entry = await store.getUserRoomEntry(uid, roomId);
   const memberId =
     entry && typeof entry.data.memberId === 'string' ? entry.data.memberId : null;
   if (memberId) {
-    const member = await firestoreRestGetDoc(rest, `rooms/${roomId}/members/${memberId}`);
+    const member = await store.getRoomMember(roomId, memberId);
     if (member && member.data.status === 'approved') {
       const owner = member.data.userId;
       // userId absent -> unclaimed pre-allowed doc: accept for
@@ -105,24 +105,19 @@ export async function checkMembershipWithLeg(
       if (owner === undefined || owner === uid) return { ok: true, leg: 'member-pointer' };
     }
   }
-  // Leg 3 — userId lookup fallback (unchanged semantics). SPEC-FIX5
-  // H3: runQuery systematically returns 0 rows live (proven 18:18
-  // +03 — the members runQuery returned 0 although 6 members exist),
-  // so list the members subcollection (GET, proven live) and filter
-  // in memory: accept iff some doc carries the caller's userId AND
-  // status == 'approved'. A list failure throws FirestoreRestError
-  // exactly as the old query failure did (500, never silent 403).
-  const members = await firestoreRestListAll(rest, `rooms/${roomId}/members`);
-  return members.some((doc) => doc.data.userId === uid && doc.data.status === 'approved')
-    ? { ok: true, leg: 'user-query' }
-    : { ok: false, leg: 'none' };
+  // Leg 3 — userId lookup fallback (unchanged semantics). SPEC-D1:
+  // the store answers it with the indexed (room_id, user_id) select
+  // on D1 and the member list scan on the Firestore reference store.
+  // A backend failure throws (500, never silent 403), as before.
+  const member = await store.findRoomMemberByUser(roomId, uid);
+  return member ? { ok: true, leg: 'user-query' } : { ok: false, leg: 'none' };
 }
 
 export async function isApprovedMemberOrCreator(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   roomId: string,
   uid: string,
   roomDoc?: FirestoreDoc | null
 ): Promise<boolean> {
-  return (await checkMembershipWithLeg(rest, roomId, uid, roomDoc)).ok;
+  return (await checkMembershipWithLeg(storeOrRest, roomId, uid, roomDoc)).ok;
 }

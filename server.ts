@@ -24,6 +24,73 @@ import {
   onRequestGet as chatQuotaOnRequestGet,
 } from './functions/api/chat.ts';
 import { onRequestPost as chatSessionOnRequestPost } from './functions/api/chat-session.ts';
+import {
+  onRequestDelete as roomMessagesOnRequestDelete,
+  onRequestGet as roomMessagesOnRequestGet,
+  onRequestPatch as roomMessagesOnRequestPatch,
+  onRequestPost as roomMessagesOnRequestPost,
+} from './functions/api/room-messages.ts';
+import {
+  onRequestDelete as botTokensOnRequestDelete,
+  onRequestGet as botTokensOnRequestGet,
+  onRequestPost as botTokensOnRequestPost,
+} from './functions/api/bot-tokens.ts';
+import {
+  onRequestDelete as webhooksOnRequestDelete,
+  onRequestGet as webhooksOnRequestGet,
+  onRequestPost as webhooksOnRequestPost,
+} from './functions/api/webhooks.ts';
+import { onRequestPost as notifyOnRequestPost } from './functions/api/notify.ts';
+import {
+  onRequestDelete as devBotTokensOnRequestDelete,
+  onRequestGet as devBotTokensOnRequestGet,
+  onRequestPost as devBotTokensOnRequestPost,
+} from './functions/api/dev/bot-tokens.ts';
+import {
+  onRequestGet as inboxOnRequestGet,
+  onRequestPost as inboxOnRequestPost,
+} from './functions/api/inbox/[inboxId].ts';
+import {
+  onRequestGet as roomsOnRequestGet,
+  onRequestPost as roomsOnRequestPost,
+} from './functions/api/rooms.ts';
+import { onRequestGet as roomOnRequestGet } from './functions/api/rooms/[id].ts';
+import { onRequestGet as roomVersionOnRequestGet } from './functions/api/rooms/[id]/version.ts';
+import { onRequestPost as roomVerifyCodeOnRequestPost } from './functions/api/rooms/[id]/verify-code.ts';
+import { onRequestGet as roomMembersOnRequestGet } from './functions/api/rooms/[id]/members.ts';
+import { onRequestPatch as roomMemberOnRequestPatch } from './functions/api/rooms/[id]/members/[memberId].ts';
+import {
+  onRequestGet as joinRequestsOnRequestGet,
+  onRequestPost as joinRequestsOnRequestPost,
+} from './functions/api/rooms/[id]/join-requests.ts';
+import { onRequestGet as joinDecisionOnRequestGet } from './functions/api/rooms/[id]/join-decision/[requestId].ts';
+import { onRequestPost as roomMemberRemoveOnRequestPost } from './functions/api/rooms/[id]/members/[memberId]/remove.ts';
+import { onRequestPost as joinApproveOnRequestPost } from './functions/api/rooms/[id]/join-requests/[requestId]/approve.ts';
+import { onRequestPost as joinRejectOnRequestPost } from './functions/api/rooms/[id]/join-requests/[requestId]/reject.ts';
+import { onRequestPatch as roomSettingsOnRequestPatch } from './functions/api/rooms/[id]/settings.ts';
+import { onRequestPost as roomReadOnRequestPost } from './functions/api/rooms/[id]/read.ts';
+import { onRequestPost as roomIconClaimOnRequestPost } from './functions/api/rooms/[id]/icon-claims.ts';
+import {
+  onRequestGet as roomPresenceOnRequestGet,
+  onRequestPost as roomPresenceOnRequestPost,
+} from './functions/api/rooms/[id]/presence.ts';
+import { onRequestGet as myRoomsOnRequestGet } from './functions/api/my-rooms.ts';
+import {
+  onRequestGet as myProfileOnRequestGet,
+  onRequestPatch as myProfileOnRequestPatch,
+} from './functions/api/users/me.ts';
+import { onRequestPost as claimUsernameOnRequestPost } from './functions/api/auth/claim-username.ts';
+import { onRequestGet as resolveUsernameOnRequestGet } from './functions/api/auth/resolve-username.ts';
+import {
+  onRequestGet as authSessionOnRequestGet,
+  onRequestPost as authSessionOnRequestPost,
+} from './functions/api/auth/session.ts';
+import { onRequestGet as devDashboardOnRequestGet } from './functions/api/dev/dashboard.ts';
+import { onRequestGet as devRoomMessagesOnRequestGet } from './functions/api/dev/rooms/[id]/messages.ts';
+import { onRequestPost as devRoomSyncOnRequestPost } from './functions/api/dev/rooms/[id]/sync.ts';
+import { onRequestPost as devMessageDeleteOnRequestPost } from './functions/api/dev/messages/delete.ts';
+import { onRequestPost as devRoomDeleteOnRequestPost } from './functions/api/dev/rooms/delete.ts';
+import { onRequestPost as devUserStatusOnRequestPost } from './functions/api/dev/users/status.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +125,37 @@ function createMemoryKv() {
     },
     delete: async (key: string): Promise<void> => {
       store.delete(key);
+    },
+    // F3 (fix round D1-1.0.1): the inbox read path calls
+    // kv.list({prefix}) — without it an inbox read on `bun run dev`
+    // threw TypeError -> 500. Same contract as the fake KV in
+    // tests/helpers/chatapi-fake.ts makeFakeKv: lexicographically
+    // sorted names, optional limit/cursor, list_complete flag.
+    list: async (opts?: {
+      prefix?: string;
+      limit?: number;
+      cursor?: string;
+    }): Promise<{
+      keys: Array<{ name: string }>;
+      list_complete: boolean;
+      cursor?: string;
+    }> => {
+      const prefix = opts?.prefix ?? '';
+      const names = [...store.keys()]
+        .filter((k) => k.startsWith(prefix))
+        .sort();
+      const offset = opts?.cursor ? Number(opts.cursor) || 0 : 0;
+      const limit = opts?.limit;
+      const page = limit
+        ? names.slice(offset, offset + limit)
+        : names.slice(offset);
+      const nextOffset = offset + page.length;
+      const list_complete = nextOffset >= names.length;
+      return {
+        keys: page.map((name) => ({ name })),
+        list_complete,
+        ...(list_complete ? {} : { cursor: String(nextOffset) }),
+      };
     },
   };
 }
@@ -265,6 +363,26 @@ async function generateChatReply(
 }
 
 async function startServer() {
+  // F3 (dev-only test hook): DEV_SEED_JSON points at a JSON file of
+  // KV key -> value pairs loaded into devKv at startup, so a test can
+  // prove an inbox read against the literal dev server without a
+  // provisioning round-trip. Values may be strings or JSON objects
+  // (objects are stringified). Never set in production.
+  try {
+    const seedPath = process.env.DEV_SEED_JSON;
+    if (seedPath) {
+      const raw = fs.readFileSync(seedPath, 'utf-8');
+      const pairs = JSON.parse(raw) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(pairs)) {
+        await devKv.put(k, typeof v === 'string' ? v : JSON.stringify(v));
+      }
+    }
+  } catch (e) {
+    console.warn(
+      'dev server: DEV_SEED_JSON could not be loaded:',
+      e instanceof Error ? e.message : String(e)
+    );
+  }
   const app = express();
   app.use(express.json({ limit: '256kb' }));
 
@@ -671,6 +789,196 @@ async function startServer() {
     await sendFunctionResponse(res, response);
   });
 
+  // SPEC-D1-1.0.0 D17 — mount every chat endpoint so local behaviour
+  // matches production. CHAT_DB is a bun:sqlite-backed D1 (dev/test
+  // only, in-memory: dev data is ephemeral and never touches the
+  // remote D1 or Firestore. The shim needs bun:sqlite, so under tsx
+  // (npm run dev) the import fails and chat endpoints answer 503
+  // via resolveChatStore; run with bun for a working local D1.
+  let devD1: any = null;
+  try {
+    const { createSqliteD1 } = await import('./functions/api/_lib/d1-sqlite-shim.ts');
+    // F-QA2-1: the dev D1 mirrors the migrated schema (0001 + 0002).
+    const devD1Schema = fs.readFileSync(
+      path.join(__dirname, 'migrations', '0001_init.sql'),
+      'utf-8'
+    ) + fs.readFileSync(path.join(__dirname, 'migrations', '0002_messages_version.sql'), 'utf-8');
+    devD1 = createSqliteD1(devD1Schema);
+  } catch {
+    console.warn('dev server: bun:sqlite unavailable — chat endpoints answer 503 (run with bun for local D1).');
+  }
+  const chatPagesEnv = () => ({ VISITS_KV: devKv, CHAT_DB: devD1 });
+  const pagesContext = (
+    req: any,
+    method: string,
+    params: Record<string, string> = {}
+  ) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const auth = req.get('authorization');
+    if (auth) headers['authorization'] = auth;
+    // F3 (fix round D1-1.0.1): forward the headers the mounted
+    // Functions routes read. Dropping them made inbox reads 401 on
+    // dev (x-inbox-key / x-showcase-signature / x-showcase-event)
+    // and left resolve-username rate-limiting without a caller IP
+    // (cf-connecting-ip / x-forwarded-for). The /api/chat and
+    // /api/room-attempt mounts already forward IP headers this way.
+    for (const name of [
+      'x-inbox-key',
+      'x-showcase-signature',
+      'x-showcase-event',
+      'cf-connecting-ip',
+      'x-forwarded-for',
+    ]) {
+      const value = req.get(name);
+      if (value) headers[name] = value;
+    }
+    const init: RequestInit = { method, headers };
+    if (method !== 'GET') init.body = JSON.stringify(req.body ?? {});
+    return { request: new Request(url, init), env: chatPagesEnv(), params };
+  };
+
+  app.get('/api/room-messages', async (req, res) => {
+    await sendFunctionResponse(res, await roomMessagesOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/room-messages', async (req, res) => {
+    await sendFunctionResponse(res, await roomMessagesOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.patch('/api/room-messages', async (req, res) => {
+    await sendFunctionResponse(res, await roomMessagesOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
+  });
+  app.delete('/api/room-messages', async (req, res) => {
+    await sendFunctionResponse(res, await roomMessagesOnRequestDelete(pagesContext(req, 'DELETE', req.params as Record<string, string>)));
+  });
+  app.get('/api/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await botTokensOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await botTokensOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.delete('/api/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await botTokensOnRequestDelete(pagesContext(req, 'DELETE', req.params as Record<string, string>)));
+  });
+  app.get('/api/webhooks', async (req, res) => {
+    await sendFunctionResponse(res, await webhooksOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/webhooks', async (req, res) => {
+    await sendFunctionResponse(res, await webhooksOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.delete('/api/webhooks', async (req, res) => {
+    await sendFunctionResponse(res, await webhooksOnRequestDelete(pagesContext(req, 'DELETE', req.params as Record<string, string>)));
+  });
+  app.post('/api/notify', async (req, res) => {
+    await sendFunctionResponse(res, await notifyOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/dev/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await devBotTokensOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/dev/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await devBotTokensOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.delete('/api/dev/bot-tokens', async (req, res) => {
+    await sendFunctionResponse(res, await devBotTokensOnRequestDelete(pagesContext(req, 'DELETE', req.params as Record<string, string>)));
+  });
+  app.get('/api/inbox/:inboxId', async (req, res) => {
+    await sendFunctionResponse(res, await inboxOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/inbox/:inboxId', async (req, res) => {
+    await sendFunctionResponse(res, await inboxOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms', async (req, res) => {
+    await sendFunctionResponse(res, await roomsOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms', async (req, res) => {
+    await sendFunctionResponse(res, await roomsOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id', async (req, res) => {
+    await sendFunctionResponse(res, await roomOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/verify-code', async (req, res) => {
+    await sendFunctionResponse(res, await roomVerifyCodeOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id/version', async (req, res) => {
+    await sendFunctionResponse(res, await roomVersionOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id/members', async (req, res) => {
+    await sendFunctionResponse(res, await roomMembersOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/members/:memberId/remove', async (req, res) => {
+    await sendFunctionResponse(res, await roomMemberRemoveOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.patch('/api/rooms/:id/members/:memberId', async (req, res) => {
+    await sendFunctionResponse(res, await roomMemberOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id/join-requests', async (req, res) => {
+    await sendFunctionResponse(res, await joinRequestsOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/join-requests', async (req, res) => {
+    await sendFunctionResponse(res, await joinRequestsOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id/join-decision/:requestId', async (req, res) => {
+    await sendFunctionResponse(res, await joinDecisionOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/join-requests/:requestId/approve', async (req, res) => {
+    await sendFunctionResponse(res, await joinApproveOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/join-requests/:requestId/reject', async (req, res) => {
+    await sendFunctionResponse(res, await joinRejectOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.patch('/api/rooms/:id/settings', async (req, res) => {
+    await sendFunctionResponse(res, await roomSettingsOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/read', async (req, res) => {
+    await sendFunctionResponse(res, await roomReadOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/icon-claims', async (req, res) => {
+    await sendFunctionResponse(res, await roomIconClaimOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/rooms/:id/presence', async (req, res) => {
+    await sendFunctionResponse(res, await roomPresenceOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/rooms/:id/presence', async (req, res) => {
+    await sendFunctionResponse(res, await roomPresenceOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/my-rooms', async (req, res) => {
+    await sendFunctionResponse(res, await myRoomsOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.patch('/api/users/me', async (req, res) => {
+    await sendFunctionResponse(res, await myProfileOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
+  });
+  app.get('/api/users/me', async (req, res) => {
+    await sendFunctionResponse(res, await myProfileOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/auth/claim-username', async (req, res) => {
+    await sendFunctionResponse(res, await claimUsernameOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/auth/resolve-username', async (req, res) => {
+    await sendFunctionResponse(res, await resolveUsernameOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.get('/api/auth/session', async (req, res) => {
+    await sendFunctionResponse(res, await authSessionOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/auth/session', async (req, res) => {
+    await sendFunctionResponse(res, await authSessionOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.get('/api/dev/dashboard', async (req, res) => {
+    await sendFunctionResponse(res, await devDashboardOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.get('/api/dev/rooms/:id/messages', async (req, res) => {
+    await sendFunctionResponse(res, await devRoomMessagesOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));
+  });
+  app.post('/api/dev/rooms/:id/sync', async (req, res) => {
+    await sendFunctionResponse(res, await devRoomSyncOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/dev/messages/delete', async (req, res) => {
+    await sendFunctionResponse(res, await devMessageDeleteOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/dev/rooms/delete', async (req, res) => {
+    await sendFunctionResponse(res, await devRoomDeleteOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
+  app.post('/api/dev/users/status', async (req, res) => {
+    await sendFunctionResponse(res, await devUserStatusOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));
+  });
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {

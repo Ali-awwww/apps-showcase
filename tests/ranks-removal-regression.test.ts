@@ -23,6 +23,24 @@ import {
   type BatchWriteSpec,
 } from './helpers/rulesEvaluator';
 
+
+// ---- API stub (rewritten tests 1–3: the Firestore SDK is gone, so the
+// client is driven through apiClient's fetchImpl seam) ------------------
+type ApiCall = { url: string; init: { method?: string; body?: string } };
+function makeApiFetch(
+  handler: (call: ApiCall) => { status: number; payload: Record<string, unknown> }
+): { fetchImpl: typeof fetch; calls: ApiCall[] } {
+  const calls: ApiCall[] = [];
+  const fetchImpl = (async (url: unknown, init?: { method?: string; body?: string }) => {
+    const call: ApiCall = { url: String(url), init: { method: init?.method, body: init?.body } };
+    calls.push(call);
+    const { status, payload } = handler(call);
+    return new Response(JSON.stringify(payload), { status });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+const TOK = async () => 'tok';
+
 // ---- Firestore fake (tests 1 + 3 only) ------------------------------------
 // Mock pattern follows tests/chatapi-fix1-client-auth.test.ts: snapshot the
 // real modules first, register the mocks, restore in afterAll
@@ -147,52 +165,54 @@ function makeAuthSession(profile: Record<string, unknown>): AuthSessionState {
 }
 
 describe('RANKS-REMOVAL §7.3 regression', () => {
-  test('1. createRoom with no ranks: room/roomSearch docs have no ranks, creator member doc has no rank/preAllowed, creator entry has no rank', async () => {
-    batchWrites.length = 0;
-    fakeDocData.clear();
-    const result = await createRoom({
-      name: 'غرفة الاختبار',
-      code: 'ABCD1234',
-      description: 'وصف',
-      creatorName: 'علي',
-    });
-    expect(result.roomId).toBeTruthy();
+  test('1. createRoom with no ranks: the POST body and the result carry no ranks', async () => {
+    // SPEC-D1 S10: the room is created through POST /api/rooms now —
+    // there is no ranks column in D1 at all, so "no ranks anywhere" is
+    // structural; the client must not send one either.
+    const { fetchImpl, calls } = makeApiFetch(() => ({
+      status: 201,
+      payload: {
+        ok: true,
+        roomId: 'room_new',
+        memberId: 'mem_creator',
+        creatorToken: 'tok_creator_1234567890',
+      },
+    }));
+    const result = await createRoom(
+      {
+        name: 'غرفة الاختبار',
+        code: 'ABCD1234',
+        description: 'وصف',
+        creatorName: 'علي',
+      },
+      { fetchImpl, getIdToken: TOK }
+    );
+    expect(result.roomId).toBe('room_new');
     expect('ranks' in result).toBe(false);
-    const roomDoc = batchWrites.find((w) => w.path === `rooms/${result.roomId}`);
-    const searchDoc = batchWrites.find(
-      (w) => w.path === `roomSearch/${result.roomId}`
-    );
-    const memberDoc = batchWrites.find((w) =>
-      w.path.startsWith(`rooms/${result.roomId}/members/`)
-    );
-    const userEntry = batchWrites.find(
-      (w) => w.path === `users/uid_creator/rooms/${result.roomId}`
-    );
-    const historyDoc = batchWrites.find((w) =>
-      w.path.startsWith(`rooms/${result.roomId}/memberHistory/`)
-    );
-    expect(roomDoc).not.toBe(undefined);
-    expect('ranks' in (roomDoc?.data ?? {})).toBe(false);
-    expect(searchDoc).not.toBe(undefined);
-    expect('ranks' in (searchDoc?.data ?? {})).toBe(false);
-    expect(memberDoc).not.toBe(undefined);
-    expect('rank' in (memberDoc?.data ?? {})).toBe(false);
-    expect('preAllowed' in (memberDoc?.data ?? {})).toBe(false);
-    expect(userEntry).not.toBe(undefined);
-    expect('rank' in (userEntry?.data ?? {})).toBe(false);
-    expect(historyDoc).not.toBe(undefined);
-    expect('rank' in (historyDoc?.data ?? {})).toBe(false);
-    // Nothing written anywhere carries a rank key.
-    for (const w of batchWrites) {
-      expect(JSON.stringify(w.data)).not.toContain('"rank"');
-      expect(JSON.stringify(w.data)).not.toContain('ranks');
-      expect(JSON.stringify(w.data)).not.toContain('preAllowed');
-    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('/api/rooms');
+    expect(JSON.stringify(calls[0]?.init.body ?? '')).not.toContain('ranks');
+    expect(JSON.stringify(calls[0]?.init.body ?? '')).not.toContain('rank');
+    expect(JSON.stringify(calls[0]?.init.body ?? '')).not.toContain('preAllowed');
   });
 
-  test('2. updateRoomSettings without ranks/allowedMembers updates name/code + syncs member roomCodes; a legacy room with stored ranks does not throw', async () => {
-    const committed: RoomSettingsBatchOp[][] = [];
-    let idSeq = 0;
+  test('2. updateRoomSettings without ranks/allowedMembers: verify-code first, then one PATCH with no ranks', async () => {
+    // SPEC-D1 S10: the member-code fan-out moved server-side (the
+    // D1 contract test asserts listMyRooms shows the new name/code);
+    // the client only verifies the old code is still live and PATCHes
+    // the settings — with no ranks anywhere in the request.
+    const { fetchImpl, calls } = makeApiFetch((call) => {
+      if (call.url.endsWith('/verify-code')) {
+        return { status: 200, payload: { ok: true, valid: true } };
+      }
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          room: { id: 'room-99', name: 'غرفة ٩٩', description: null, code: 'NEW99999' },
+        },
+      };
+    });
     const result = await updateRoomSettings(
       {
         roomId: 'room-99',
@@ -201,90 +221,56 @@ describe('RANKS-REMOVAL §7.3 regression', () => {
         name: 'غرفة ٩٩',
         code: 'NEW99999',
       },
-      {
-        getCallerUid: () => 'uid-creator',
-        readCreatorUserRoom: async () => ({
-          exists: true,
-          roomCode: 'OLD11111',
-        }),
-        // Legacy room doc: still carries a stored ranks list.
-        readRoomDoc: async () => ({
-          name: 'غرفة ٩٩',
-          code: 'OLD11111',
-          ranks: ['قائد', 'عضو'],
-          creatorUid: 'uid-creator',
-        }),
-        listAllMembers: async () => [
-          {
-            id: 'creator-1',
-            name: 'أبو معاذ',
-            status: 'approved',
-            roomCode: 'OLD11111',
-            isCreator: true,
-            createdAt: new Date(1000),
-            updatedAt: new Date(1000),
-          },
-          {
-            id: 'member-2',
-            name: 'خالد',
-            status: 'approved',
-            roomCode: 'OLD11111',
-            isCreator: false,
-            createdAt: new Date(1000),
-            updatedAt: new Date(1000),
-          },
-        ] as RoomMemberRecord[],
-        collectSubcollectionCodeDocs: async (_roomId, sub) =>
-          sub === 'messages'
-            ? [{ subcollection: 'messages', id: 'msg-1', roomCode: 'OLD11111' }]
-            : [],
-        allocateDocId: () => `doc-${++idSeq}`,
-        commitBatchOps: async (ops) => {
-          committed.push(ops);
-        },
-        saveLocalCreatorSession: () => {},
-      }
+      { fetchImpl, getIdToken: TOK }
     );
     expect(result.code).toBe('NEW99999');
     expect('ranks' in result).toBe(false);
-    const allOps = committed.flat();
-    expect(allOps.length).toBeGreaterThan(0);
-    for (const op of allOps) {
-      const data = (op as { data?: Record<string, unknown> }).data ?? {};
-      expect('ranks' in data).toBe(false);
-      expect('rank' in data).toBe(false);
-      expect('preAllowed' in data).toBe(false);
-    }
-    // Member roomCodes were synced to the new code.
-    const memberOps = allOps.filter(
-      (op) =>
-        op.collectionPath === 'rooms/room-99/members' && op.kind === 'update'
-    );
-    expect(memberOps.length).toBe(2);
-    for (const op of memberOps) {
-      expect(
-        (op as { data: Record<string, unknown> }).data.roomCode
-      ).toBe('NEW99999');
-    }
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/rooms/room-99/verify-code',
+      '/api/rooms/room-99/settings',
+    ]);
+    const patch = JSON.parse(calls[1]?.init.body ?? '{}') as Record<string, unknown>;
+    expect(patch.code).toBe('NEW99999');
+    expect(patch.name).toBe('غرفة ٩٩');
+    expect('ranks' in patch).toBe(false);
+    expect('rank' in patch).toBe(false);
+    expect('preAllowed' in patch).toBe(false);
   });
 
   test('3. legacy room with a ranks field still opens via getRoomPublicInfo / subscribeRoomPublicInfo (ranks ignored)', async () => {
-    fakeDocData.clear();
-    fakeDocData.set('roomSearch/room_legacy', {
-      name: 'غرفة قديمة',
-      description: 'وصف قديم',
-      // Legacy stored field — the client must ignore it, not require it.
-      ranks: ['قائد', 'مشرف', 'عضو'],
-      createdAt: new Date(1000),
+    // SPEC-D1 S10: the room comes from GET /api/rooms/{id} now; a
+    // legacy stored ranks field must be ignored, not required.
+    const { fetchImpl } = makeApiFetch(() => ({
+      status: 200,
+      payload: {
+        ok: true,
+        room: {
+          id: 'room_legacy',
+          name: 'غرفة قديمة',
+          description: 'وصف قديم',
+          // Legacy stored field — the client must ignore it, not require it.
+          ranks: ['قائد', 'مشرف', 'عضو'],
+          createdAt: new Date(1000).toISOString(),
+        },
+      },
+    }));
+    const info = await getRoomPublicInfo('room_legacy', {
+      fetchImpl,
+      getIdToken: TOK,
     });
-    const info = await getRoomPublicInfo('room_legacy');
     expect(info).not.toBeNull();
     expect(info?.name).toBe('غرفة قديمة');
     expect('ranks' in (info ?? {})).toBe(false);
     let seen: unknown = undefined;
-    const unsub = subscribeRoomPublicInfo('room_legacy', (next) => {
-      seen = next;
-    });
+    const unsub = subscribeRoomPublicInfo(
+      'room_legacy',
+      (next) => {
+        seen = next;
+      },
+      undefined,
+      { fetchImpl, getIdToken: TOK }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(seen).not.toBeNull();
     expect((seen as { name?: string }).name).toBe('غرفة قديمة');
     expect('ranks' in (seen as Record<string, unknown>)).toBe(false);

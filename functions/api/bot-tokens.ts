@@ -3,18 +3,12 @@
 // create new), DELETE revokes it on both docs. The full token text is
 // returned exactly once and never stored — only its SHA-256 hash lives
 // in botTokens/{hash} (server-only; rules deny all client access).
-import {
-  FirestoreRestError,
-  firestoreRestCreate,
-  firestoreRestGetDoc,
-  firestoreRestList,
-  firestoreRestPatch,
-  type FirestoreRestDeps,
-} from './_lib/firestore-rest.ts';
+import { asStore, isStoreError, type ChatStore } from './_lib/chat-store.ts';
+import type { FirestoreRestDeps } from './_lib/firestore-rest.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
   isChatApiFlagEnabled,
-  resolveRestDeps,
+  resolveChatStore,
   sha256Hex,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -72,12 +66,12 @@ export async function createBotToken(
   if (!uid) {
     return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
   }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   try {
-    if (!(await isChatApiFlagEnabled(rest, 'readApiEnabled'))) {
+    if (!(await isChatApiFlagEnabled(store, 'readApiEnabled'))) {
       return { status: 503, payload: { ok: false, error: 'واجهة القراءة متوقفة حالياً.' } };
     }
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -94,14 +88,14 @@ export async function createBotToken(
     // (SPEC-FIX2: the room creator counts — the helper checks creatorUid
     // on the room doc before falling back to the member-doc query).
     for (const roomId of rooms) {
-      if (!(await isApprovedMemberOrCreator(rest, roomId, uid))) {
+      if (!(await isApprovedMemberOrCreator(store, roomId, uid))) {
         return {
           status: 400,
           payload: { ok: false, error: 'إحدى الغرف غير موجودة أو لست عضواً فيها.' },
         };
       }
     }
-    const existing = await firestoreRestList(rest, `users/${uid}/botTokens`);
+    const existing = await store.listUserBotTokens(uid);
     const active = existing.filter((d) => d.data.revoked !== true);
     if (active.length >= MAX_ACTIVE_BOT_TOKENS) {
       return {
@@ -117,23 +111,15 @@ export async function createBotToken(
         ? crypto.randomUUID()
         : `tok_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
     const createdAt = new Date(nowMs);
-    const okHash = await firestoreRestCreate(rest, 'botTokens', hash, {
-      uid,
+    // SPEC-D1 D10 — both rows in one batch() on D1 (the Firestore
+    // reference store keeps the two sequential creates).
+    const ok = await store.createBotTokenPair(
+      hash,
+      { uid, tokenId, rooms, revoked: false, createdAt, lastUsedAt: null },
       tokenId,
-      rooms,
-      revoked: false,
-      createdAt,
-      lastUsedAt: null,
-    });
-    const okUser = await firestoreRestCreate(rest, `users/${uid}/botTokens`, tokenId, {
-      name,
-      rooms,
-      tokenHash: hash,
-      createdAt,
-      lastUsedAt: null,
-      revoked: false,
-    });
-    if (!okHash || !okUser) {
+      { name, rooms, tokenHash: hash, createdAt, lastUsedAt: null, revoked: false }
+    );
+    if (!ok) {
       return { status: 503, payload: { ok: false, error: 'تعذر إنشاء الرمز حالياً.' } };
     }
     return {
@@ -141,10 +127,10 @@ export async function createBotToken(
       payload: { ok: true, token, tokenId, name, rooms },
     };
   } catch (e) {
-    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // SPEC-FIX4 defect 6 — a failed backend read is a 500,
     // never a wrong 404/403 or a silently skipped step. Only
     // the backend failure is caught; anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إنشاء الرمز حالياً.' },
@@ -161,32 +147,27 @@ export async function createBotToken(
 // same two-doc patch; revokeBotToken below keeps the owner behaviour
 // exactly (same statuses, same messages).
 export async function revokeBotTokenFor(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   ownerUid: string,
   tokenId: string
 ): Promise<BotTokenResult> {
   try {
-    const userDoc = await firestoreRestGetDoc(rest, `users/${ownerUid}/botTokens/${tokenId}`);
-    if (!userDoc) {
+    const store = asStore(storeOrRest);
+    // REVIEW-FIX4 N2 — a failed revoke must not answer 200
+    // `revoked: true` for a token that was never revoked.
+    const result = await store.revokeBotToken(ownerUid, tokenId);
+    if (result === 'not-found') {
       return { status: 404, payload: { ok: false, error: 'الرمز غير موجود.' } };
     }
-    // REVIEW-FIX4 N2 — a failed revoke patch must not answer 200
-    // `revoked: true` for a token that was never revoked.
-    const okUser = await firestoreRestPatch(rest, `users/${ownerUid}/botTokens/${tokenId}`, { revoked: true });
-    const hash = typeof userDoc.data.tokenHash === 'string' ? userDoc.data.tokenHash : null;
-    let okHash = true;
-    if (hash) {
-      okHash = await firestoreRestPatch(rest, `botTokens/${hash}`, { revoked: true });
-    }
-    if (!okUser || !okHash) {
+    if (result === 'failed') {
       return { status: 503, payload: { ok: false, error: 'تعذر إبطال الرمز حالياً.' } };
     }
     return { status: 200, payload: { ok: true, tokenId, revoked: true } };
   } catch (e) {
-    // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
+    // SPEC-FIX4 defect 6 — a failed backend read is a 500,
     // never a wrong 404/403 or a silently skipped step. Only
     // the backend failure is caught; anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إبطال الرمز حالياً.' },
@@ -206,15 +187,30 @@ export async function revokeBotToken(
   if (!uid) {
     return { status: 401, payload: { ok: false, error: 'يلزم تسجيل الدخول أولاً.' } };
   }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   const tokenId = typeof body?.tokenId === 'string' ? body.tokenId.trim() : '';
   if (!tokenId) {
     return { status: 400, payload: { ok: false, error: 'معرّف الرمز غير صالح.' } };
   }
-  return revokeBotTokenFor(rest, uid, tokenId);
+  return revokeBotTokenFor(store, uid, tokenId);
+}
+
+export async function onRequestGet(context: any): Promise<Response> {
+  let result;
+  try {
+    const { listMyBotTokens } = await import('./_lib/rooms-api.ts');
+    result = await listMyBotTokens(
+      context?.env,
+      context?.request?.headers?.get('authorization'),
+      { kv: context?.env?.VISITS_KV }
+    );
+  } catch {
+    return jsonResponse({ ok: false, error: 'تعذر تحميل الرموز حالياً.' }, 500);
+  }
+  return jsonResponse(result.payload, result.status);
 }
 
 export async function onRequestPost(context: any): Promise<Response> {

@@ -1,0 +1,370 @@
+// SPEC-D1-1.0.0 §6 — the chat data seam.
+//
+// Every server handler reads/writes chat data ONLY through a ChatStore.
+// Two implementations exist:
+//   - FirestoreChatStore (firestore-store.ts): the reference
+//     implementation over the service-account REST API. Kept until
+//     cutover so the §11 contract tests can compare D1 against it.
+//   - D1ChatStore (d1-store.ts): SQL over a D1DatabaseLike binding
+//     (production: env.CHAT_DB; local/tests: the bun:sqlite shim).
+//
+// Docs are Firestore-shaped: { id, data } where timestamps are Date
+// objects, arrays are arrays and booleans are booleans — the D1
+// implementation maps rows to this shape at the boundary (D2/D3), so
+// no handler logic changes when the backend changes. A store method
+// throws D1Error / FirestoreRestError on backend failure (D19 —
+// fail closed, never a silent empty answer); a genuinely-missing row
+// returns null / false, exactly like the REST helpers.
+//
+// Compatibility: functions that historically took a FirestoreRestDeps
+// accept `ChatStore | FirestoreRestDeps`; asStore() wraps a rest deps
+// object in a FirestoreChatStore, so existing tests keep passing
+// untouched while handlers move to the store.
+import {
+  FirestoreRestError,
+  type FirestoreDoc,
+  type FirestoreRestDeps,
+} from './firestore-rest.ts';
+import { D1Error } from './d1.ts';
+import { FirestoreChatStore } from './firestore-store.ts';
+
+export type { FirestoreDoc };
+
+export function isStoreError(e: unknown): boolean {
+  return e instanceof FirestoreRestError || e instanceof D1Error;
+}
+
+// --- keyset pagination cursors (S3, spec §6.3) --------------------------
+// A page cursor is an opaque base64url JSON object {t, id}: t is the
+// sort timestamp in ms (createdAt for users/rooms, ts for logs), id is
+// the row id tiebreak. Lists sort by (t DESC, id DESC), so the next
+// page is "t < ct OR (t = ct AND id < cid)". Both stores honour the
+// same cursor, so a cursor minted from one backend works on the other.
+export interface PageCursor {
+  t: number;
+  id: string;
+}
+
+export function encodePageCursor(t: number, id: string): string {
+  const json = JSON.stringify({ t, id });
+  // base64url without padding; Buffer is available in Workers + Node.
+  return Buffer.from(json, 'utf-8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+export function decodePageCursor(cursor: string): PageCursor | null {
+  try {
+    const b64 = cursor.replace(/-/g, '+').replace(/_/g, '/');
+    const json = Buffer.from(b64, 'base64').toString('utf-8');
+    const parsed: unknown = JSON.parse(json);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as any).t !== 'number' ||
+      !Number.isFinite((parsed as any).t) ||
+      typeof (parsed as any).id !== 'string' ||
+      (parsed as any).id.length === 0
+    ) {
+      return null;
+    }
+    return { t: (parsed as any).t, id: (parsed as any).id };
+  } catch {
+    return null;
+  }
+}
+
+/** ms value of a Firestore-shaped timestamp field (Date → ms, else 0). */
+export function docTsMs(doc: FirestoreDoc, field: string): number {
+  const v = doc.data[field];
+  return v instanceof Date ? v.getTime() : 0;
+}
+
+export function asStore(input: ChatStore | FirestoreRestDeps): ChatStore {
+  if (
+    input &&
+    typeof input === 'object' &&
+    'kind' in input &&
+    (input.kind === 'firestore' || input.kind === 'd1')
+  ) {
+    return input as ChatStore;
+  }
+  return new FirestoreChatStore(input as FirestoreRestDeps);
+}
+
+export interface MessagesPage {
+  docs: FirestoreDoc[];
+  hasMore: boolean;
+}
+
+export interface DeleteRoomCounts {
+  messages: number;
+  members: number;
+  joinRequests: number;
+  decisions: number;
+  memberHistory: number;
+  creatorProofs: number;
+  presence: number;
+  userRooms: number;
+}
+
+export interface ChatStore {
+  readonly kind: 'firestore' | 'd1';
+
+  // --- platform config -------------------------------------------------
+  getPlatformConfig(): Promise<FirestoreDoc | null>;
+  getDeveloperConfig(): Promise<FirestoreDoc | null>;
+  putPlatformConfig(
+    configId: string,
+    flags: Record<string, unknown>,
+    updatedAtMs: number
+  ): Promise<void>;
+  putDeveloperConfig(uid: string, updatedAtMs: number): Promise<void>;
+
+  // --- users + username claims ------------------------------------------
+  getUser(uid: string): Promise<FirestoreDoc | null>;
+  putUser(uid: string, data: Record<string, unknown>): Promise<void>;
+  patchUser(uid: string, patch: Record<string, unknown>): Promise<boolean>;
+  // Lists sort by (createdAt DESC, uid DESC); cursor is an opaque
+  // page cursor (see encodePageCursor).
+  listUsers(limit: number, cursor?: string): Promise<FirestoreDoc[]>;
+  getUsernameClaim(hash: string): Promise<FirestoreDoc | null>;
+  putUsernameClaim(
+    hash: string,
+    data: Record<string, unknown>
+  ): Promise<void>;
+  // Claim a username + create the profile row if missing, atomically
+  // on D1 (INSERT ... ON CONFLICT DO NOTHING for the users row — an
+  // existing profile is never wiped). Returns 'ok' | 'taken'.
+  // S8: only a UNIQUE-constraint failure returns 'taken'; any other
+  // store error THROWS (the caller maps it to a 500).
+  claimUsernameBundle(
+    hash: string,
+    claimData: Record<string, unknown>,
+    uid: string,
+    userData: Record<string, unknown>
+  ): Promise<'ok' | 'taken'>;
+
+  // --- rooms -------------------------------------------------------------
+  getRoom(roomId: string): Promise<FirestoreDoc | null>;
+  putRoom(roomId: string, data: Record<string, unknown>): Promise<void>;
+  listRoomsPublic(q: string | null, limit: number): Promise<FirestoreDoc[]>;
+  /** Developer admin list: full room rows (code, creatorUid) — never public.
+   *  Sorts by (createdAt DESC, room_id DESC); cursor is an opaque
+   *  page cursor (see encodePageCursor). */
+  listRoomsAdmin(limit: number, cursor?: string): Promise<FirestoreDoc[]>;
+  patchRoom(
+    roomId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean>;
+  bumpMembersVersion(roomId: string): Promise<void>;
+  // F-QA2-1: bumped on every message mutation (send/edit/delete) so
+  // the version endpoint can tell clients to re-fetch the full first
+  // page — the poll protocol carries no delete/edit signal.
+  // Mirrors bumpMembersVersion (D1: real counter; Firestore reference
+  // store: no-op, the version endpoint reads 0 there).
+  bumpMessagesVersion(roomId: string): Promise<void>;
+
+  // --- per-user room pointers --------------------------------------------
+  getUserRoomEntry(uid: string, roomId: string): Promise<FirestoreDoc | null>;
+  putUserRoomEntry(
+    uid: string,
+    roomId: string,
+    data: Record<string, unknown>
+  ): Promise<void>;
+  listUserRooms(uid: string): Promise<FirestoreDoc[]>;
+  listRoomUserEntries(roomId: string): Promise<FirestoreDoc[]>;
+  deleteUserRoomEntry(uid: string, roomId: string): Promise<boolean>;
+
+  // --- room members --------------------------------------------------------
+  getRoomMember(roomId: string, memberId: string): Promise<FirestoreDoc | null>;
+  putRoomMember(
+    roomId: string,
+    memberId: string,
+    data: Record<string, unknown>
+  ): Promise<void>;
+  listRoomMembers(roomId: string): Promise<FirestoreDoc[]>;
+  countRoomMembers(roomId: string): Promise<number>;
+  findRoomMemberByUser(
+    roomId: string,
+    uid: string
+  ): Promise<FirestoreDoc | null>;
+  patchRoomMember(
+    roomId: string,
+    memberId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean>;
+
+  // --- messages ------------------------------------------------------------
+  getMessage(roomId: string, messageId: string): Promise<FirestoreDoc | null>;
+  listMessagesAfter(
+    roomId: string,
+    afterId: string | null,
+    limit: number
+  ): Promise<MessagesPage>;
+  listRoomMessages(roomId: string, limit: number): Promise<FirestoreDoc[]>;
+  createMessage(
+    roomId: string,
+    messageId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  patchMessage(
+    roomId: string,
+    messageId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean>;
+  deleteMessage(roomId: string, messageId: string): Promise<boolean>;
+
+  // --- join requests / decisions / history / proofs -------------------------
+  getJoinRequest(roomId: string, requestId: string): Promise<FirestoreDoc | null>;
+  listJoinRequests(roomId: string): Promise<FirestoreDoc[]>;
+  createJoinRequest(
+    roomId: string,
+    requestId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  deleteJoinRequest(roomId: string, requestId: string): Promise<boolean>;
+  getDecision(roomId: string, requestId: string): Promise<FirestoreDoc | null>;
+  createDecision(
+    roomId: string,
+    requestId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  listDecisions(roomId: string): Promise<FirestoreDoc[]>;
+  createMemberHistory(
+    roomId: string,
+    historyId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  listMemberHistory(roomId: string): Promise<FirestoreDoc[]>;
+  createCreatorProof(
+    roomId: string,
+    proofId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+
+  // --- icon claims -----------------------------------------------------------
+  getIconClaim(roomId: string, iconId: string): Promise<FirestoreDoc | null>;
+  listIconClaims(roomId: string): Promise<FirestoreDoc[]>;
+  // O2: only a UNIQUE-constraint failure returns 'taken'; any other
+  // store error THROWS (the caller maps it to a 500). Same rule as
+  // claimUsernameBundle (S8).
+  claimIcon(
+    roomId: string,
+    iconId: string,
+    memberId: string,
+    userId: string,
+    createdAtMs: number
+  ): Promise<'ok' | 'taken'>;
+  releaseIconClaim(roomId: string, memberId: string): Promise<void>;
+
+  // --- presence ----------------------------------------------------------------
+  listPresence(roomId: string, sinceMs: number): Promise<FirestoreDoc[]>;
+  upsertPresence(
+    roomId: string,
+    memberId: string,
+    data: Record<string, unknown>
+  ): Promise<void>;
+
+  // --- bot tokens ---------------------------------------------------------------
+  getBotTokenByHash(hash: string): Promise<FirestoreDoc | null>;
+  listUserBotTokens(uid: string): Promise<FirestoreDoc[]>;
+  getUserBotToken(uid: string, tokenId: string): Promise<FirestoreDoc | null>;
+  createBotTokenPair(
+    hash: string,
+    hashData: Record<string, unknown>,
+    tokenId: string,
+    userData: Record<string, unknown>
+  ): Promise<boolean>;
+  revokeBotToken(
+    uid: string,
+    tokenId: string
+  ): Promise<'ok' | 'not-found' | 'failed'>;
+  touchBotTokenLastUsed(hash: string, at: Date): Promise<void>;
+
+  // --- webhooks --------------------------------------------------------------------
+  listUserWebhooks(uid: string): Promise<FirestoreDoc[]>;
+  getUserWebhook(uid: string, webhookId: string): Promise<FirestoreDoc | null>;
+  getWebhookSecret(webhookId: string): Promise<FirestoreDoc | null>;
+  createWebhookPair(
+    uid: string,
+    webhookId: string,
+    hookData: Record<string, unknown>,
+    secretData: Record<string, unknown>
+  ): Promise<boolean>;
+  deleteWebhookPair(uid: string, webhookId: string): Promise<boolean>;
+  patchWebhook(
+    uid: string,
+    webhookId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean>;
+
+  // --- developer logs ---------------------------------------------------------------
+  createDeveloperLog(
+    logId: string,
+    entry: Record<string, unknown>
+  ): Promise<void>;
+  // Lists sort by (ts DESC, log_id DESC); cursor is an opaque
+  // page cursor (see encodePageCursor).
+  listDeveloperLogs(limit: number, cursor?: string): Promise<FirestoreDoc[]>;
+
+  // --- developer room delete -----------------------------------------------------------
+  deleteRoomCascade(roomId: string): Promise<DeleteRoomCounts>;
+
+  // --- multi-row bundles (SPEC §6.3: ONE batch() on D1; the
+  // Firestore reference store performs the same writes sequentially) ---
+  createRoomBundle(
+    roomId: string,
+    roomData: Record<string, unknown>,
+    memberId: string,
+    memberData: Record<string, unknown>,
+    userRoomData: Record<string, unknown>,
+    historyId: string,
+    historyData: Record<string, unknown>
+  ): Promise<boolean>;
+  createJoinRequestBundle(
+    roomId: string,
+    requestId: string,
+    requestData: Record<string, unknown>,
+    uid: string,
+    userRoomData: Record<string, unknown>
+  ): Promise<boolean>;
+  approveJoinBundle(
+    roomId: string,
+    requestId: string,
+    memberId: string,
+    memberData: Record<string, unknown>,
+    uid: string,
+    userRoomData: Record<string, unknown>,
+    decisionData: Record<string, unknown>,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+  rejectJoinBundle(
+    roomId: string,
+    requestId: string,
+    decisionData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+  removeMemberBundle(
+    roomId: string,
+    memberId: string,
+    uid: string | null,
+    historyId: string,
+    historyData: Record<string, unknown>,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+  updateRoomSettingsBundle(
+    roomId: string,
+    roomPatch: Record<string, unknown>,
+    newName: string | null,
+    proofId: string,
+    proofData: Record<string, unknown>
+  ): Promise<boolean>;
+}

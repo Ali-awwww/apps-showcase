@@ -1,0 +1,11 @@
+# Cloudflare Pages config — D1 binding for the showcase chat (SPEC-D1-1.0.0, D18).
+# Database created 2026-12-10: apps-showcase-chat.
+# The same binding is also set in the Cloudflare dashboard; dashboard wins on disagreement.
+name = "apps-showcase"
+
+[[d1_databases]]
+binding = "CHAT_DB"
+database_name = "apps-showcase-chat"
+database_id = "8527f6eb-5921-4215-9997-618f60ef1f86"
+preview_database_id = "8527f6eb-5921-4215-9997-618f60ef1f86"
+migrations_dir = "migrations"

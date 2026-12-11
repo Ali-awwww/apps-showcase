@@ -2,11 +2,12 @@
 // resolve them to member uids (username first, display name fallback,
 // Q3), count unread mentions against lastReadAt, and drive the
 // composer @-picker. Pure except the room resolver, which reads the
-// public username claims (usernames/{sha256}) — the only place a
-// member's username is readable (user profiles are owner-only).
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../lib/firebase';
-import { usernameToHashId } from './auth';export interface MentionCandidate {
+// public username claims through GET /api/auth/resolve-username — the
+// only place a member's username is readable (user profiles are
+// owner-only). The old Firestore array-contains scan is deleted per
+// SPEC-D1 §7.2.7.
+import { apiFetch, type ApiFetchDeps } from './apiClient';
+import { fetchRoomMessagesPage } from './roomMessagesApi';export interface MentionCandidate {
   uid: string;
   username?: string;
   displayName?: string;
@@ -168,17 +169,33 @@ export interface RoomMemberForMentions {
 }
 
 export interface ResolveRoomMentionsDeps {
-  // Map a lowercased username to its uid via the public claim doc.
+  // Map a lowercased username to its uid via the public claim endpoint.
   readUsernameUid?: (usernameLower: string) => Promise<string | null>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
-async function defaultReadUsernameUid(usernameLower: string): Promise<string | null> {
+// Per-session cache (§7.2.7): a username is resolved at most once
+// per session — the picker and the resolver share it.
+const usernameUidCache = new Map<string, string | null>();
+
+async function defaultReadUsernameUid(
+  usernameLower: string,
+  deps?: ApiFetchDeps
+): Promise<string | null> {
+  const key = usernameLower.toLowerCase();
+  if (usernameUidCache.has(key)) return usernameUidCache.get(key) ?? null;
   try {
-    const hashId = await usernameToHashId(usernameLower);
-    const snap = await getDoc(doc(db, 'usernames', hashId));
-    if (!snap.exists()) return null;
-    const data = snap.data();
-    return typeof data.uid === 'string' ? data.uid : null;
+    const payload = await apiFetch(
+      `/api/auth/resolve-username?username=${encodeURIComponent(key)}`,
+      { auth: 'none', ...deps }
+    );
+    const uid =
+      payload.exists === true && typeof payload.uid === 'string'
+        ? payload.uid
+        : null;
+    usernameUidCache.set(key, uid);
+    return uid;
   } catch {
     return null;
   }
@@ -195,7 +212,8 @@ export async function resolveRoomMentions(
   deps?: ResolveRoomMentionsDeps
 ): Promise<string[]> {
   const tokens = extractMentionTokens(text);
-  const readUsernameUid = deps?.readUsernameUid ?? defaultReadUsernameUid;
+  const readUsernameUid =
+    deps?.readUsernameUid ?? ((u: string) => defaultReadUsernameUid(u, deps));
   const approved = members.filter((m) => m.status === 'approved');
   const out: string[] = [];
   for (const token of tokens) {
@@ -249,35 +267,24 @@ export interface UnreadMentionCountDeps {
   ) => Promise<MentionMessageLike[]>;
 }
 
+// Unread mention counts per room, for the RoomsPage «@» badge.
+// Reimplemented over the read API (§7.2.7): the newest 50 messages of
+// each room are scanned client-side. Exact for mentions inside the
+// last 50 messages; an older mention undercounts — the old Firestore
+// array-contains scan is gone with the SDK.
 async function defaultQueryMentions(
   roomId: string,
-  roomCode: string,
-  uid: string
+  _roomCode: string,
+  _uid: string
 ): Promise<MentionMessageLike[]> {
-  // Single-field array-contains query only (no composite index needed);
-  // roomCode + ts are filtered client-side below.
-  const q = query(
-    collection(db, 'rooms', roomId, 'messages'),
-    where('mentions', 'array-contains', uid)
-  );
-  const snap = await getDocs(q);
-  const out: MentionMessageLike[] = [];
-  for (const d of snap.docs) {
-    const data = d.data();
-    if (data.roomCode !== roomCode) continue;
-    const ts =
-      data.ts && typeof (data.ts as { toDate?: unknown }).toDate === 'function'
-        ? (data.ts as { toDate: () => Date }).toDate()
-        : null;
-    const mentions = Array.isArray(data.mentions)
-      ? (data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
-      : [];
-    out.push({ id: d.id, mentions, ts });
-  }
-  return out;
+  const page = await fetchRoomMessagesPage(roomId, { limit: 50 });
+  return page.messages.map((m) => ({
+    id: m.id,
+    mentions: Array.isArray(m.mentions) ? [...m.mentions] : [],
+    ts: m.ts ? new Date(m.ts) : null,
+  }));
 }
 
-// Unread mention counts per room, for the RoomsPage «@» badge.
 export async function fetchUnreadMentionCounts(
   uid: string,
   rooms: Array<{ roomId: string; roomCode: string; lastReadAt?: Date | null }>,

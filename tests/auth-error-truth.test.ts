@@ -6,7 +6,6 @@ import {
   AuthOperationError,
   deleteIncompleteAccount,
   describeConnectivityProbe,
-  isFirestoreReachableRejection,
   loginWithUsername,
   mapFirebaseAuthError,
   probeAuthConnectivity,
@@ -51,7 +50,7 @@ function failingProbeDeps(): ProbeAuthConnectivityDeps {
     fetchAuthServer: async () => {
       throw new Error('offline');
     },
-    fetchFirestoreDoc: async () => {
+    fetchApi: async () => {
       throw new Error('offline');
     },
     timeoutMs: 50,
@@ -242,7 +241,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
       fetchAuthServer: async () => {
         legsRun++;
       },
-      fetchFirestoreDoc: async () => {
+      fetchApi: async () => {
         legsRun++;
       },
       timeoutMs: 50,
@@ -278,38 +277,38 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
       expected: string;
     }> = [
       {
-        result: { internet: false, authServer: false, firestore: false },
+        result: { internet: false, authServer: false, api: false },
         expected: NO_INTERNET_LINE,
       },
       {
-        result: { internet: false, authServer: false, firestore: true },
+        result: { internet: false, authServer: false, api: true },
         expected: NO_INTERNET_LINE,
       },
       {
-        result: { internet: true, authServer: false, firestore: false },
+        result: { internet: true, authServer: false, api: false },
         expected: AUTH_SERVER_DOWN_LINE,
       },
       {
-        result: { internet: true, authServer: false, firestore: true },
+        result: { internet: true, authServer: false, api: true },
         expected: AUTH_SERVER_DOWN_LINE,
       },
       {
-        result: { internet: true, authServer: true, firestore: false },
+        result: { internet: true, authServer: true, api: false },
         expected: FIRESTORE_DOWN_LINE,
       },
       {
         // All true: fall back to the plain mapped message.
-        result: { internet: true, authServer: true, firestore: true },
+        result: { internet: true, authServer: true, api: true },
         expected: PLAIN_MESSAGES['auth/network-request-failed'],
       },
       {
         // Internet leg failed but the auth server answered (captive/weird
         // routing): the generic line, never an invented cause.
-        result: { internet: false, authServer: true, firestore: false },
+        result: { internet: false, authServer: true, api: false },
         expected: PLAIN_MESSAGES['auth/network-request-failed'],
       },
       {
-        result: { internet: false, authServer: true, firestore: true },
+        result: { internet: false, authServer: true, api: true },
         expected: PLAIN_MESSAGES['auth/network-request-failed'],
       },
     ];
@@ -319,7 +318,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
     // A caller-supplied fallback message is honoured for the all-true case.
     expect(
       describeConnectivityProbe(
-        { internet: true, authServer: true, firestore: true },
+        { internet: true, authServer: true, api: true },
         'رسالة احتياطية مخصصة'
       )
     ).toBe('رسالة احتياطية مخصصة');
@@ -331,7 +330,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
     const result = await probeAuthConnectivity({
       fetchOwnOrigin: async () => {},
       fetchAuthServer: never,
-      fetchFirestoreDoc: async () => {},
+      fetchApi: async () => {},
       timeoutMs: 100,
       totalBudgetMs: 500,
     });
@@ -339,7 +338,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
     expect(result).toEqual({
       internet: true,
       authServer: false,
-      firestore: true,
+      api: true,
     });
     expect(elapsed).toBeLessThan(1000);
   });
@@ -350,13 +349,13 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
     const result = await probeAuthConnectivity({
       fetchOwnOrigin: never,
       fetchAuthServer: never,
-      fetchFirestoreDoc: never,
+      fetchApi: never,
     });
     const elapsed = Date.now() - start;
     expect(result).toEqual({
       internet: false,
       authServer: false,
-      firestore: false,
+      api: false,
     });
     expect(elapsed).toBeLessThan(4100);
   });
@@ -380,7 +379,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
           probeDeps: {
             fetchOwnOrigin: never,
             fetchAuthServer: never,
-            fetchFirestoreDoc: never,
+            fetchApi: never,
             timeoutMs: 100,
             totalBudgetMs: 500,
           },
@@ -419,7 +418,7 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
     try {
       const result = await probeAuthConnectivity({
         fetchOwnOrigin: async () => {},
-        fetchFirestoreDoc: async () => {},
+        fetchApi: async () => {},
         timeoutMs: 500,
         totalBudgetMs: 1000,
       });
@@ -557,39 +556,57 @@ describe('Auth error truth (SPEC-AUTH-ERROR-TRUTH)', () => {
 });
 
 describe('Fix round 1 (REVIEW-AUTH-ERROR-TRUTH)', () => {
-  test('(fix-1) a rules denial proves Firestore answered: permission-denied / unauthenticated are reachable', () => {
-    // firestore.rules default-denies every read of test/connection, so a
-    // permission-denied rejection can only come from a Firestore server
-    // that received, evaluated and answered the request.
-    expect(isFirestoreReachableRejection(firebaseStyleError('permission-denied'))).toBe(true);
-    expect(isFirestoreReachableRejection(firebaseStyleError('unauthenticated'))).toBe(true);
+  test('(fix-1) the default API leg treats any HTTP status as reachable', async () => {
+    // SPEC-D1 S10: the third probe leg is GET /api/auth/resolve-username.
+    // Any HTTP response proves the API server answered — even a 404 for
+    // the unknown username. Only a network-style failure reads as
+    // unreachable.
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response('{}', { status: 404 })) as typeof fetch;
+    try {
+      const result = await probeAuthConnectivity({
+        fetchOwnOrigin: async () => {},
+        fetchAuthServer: async () => {},
+        timeoutMs: 500,
+        totalBudgetMs: 1000,
+      });
+      expect(result.api).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
-  test('(fix-1) network-style failures are still unreachable', () => {
-    expect(isFirestoreReachableRejection(firebaseStyleError('unavailable'))).toBe(false);
-    expect(isFirestoreReachableRejection(firebaseStyleError('deadline-exceeded'))).toBe(false);
-    expect(isFirestoreReachableRejection(firebaseStyleError('internal'))).toBe(false);
-    expect(isFirestoreReachableRejection(new Error('offline'))).toBe(false);
-    expect(isFirestoreReachableRejection(null)).toBe(false);
-    expect(isFirestoreReachableRejection(undefined)).toBe(false);
-    expect(isFirestoreReachableRejection({})).toBe(false);
+  test('(fix-1) the default API leg treats a network throw as unreachable', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error('offline');
+    }) as typeof fetch;
+    try {
+      const result = await probeAuthConnectivity({
+        fetchOwnOrigin: async () => {},
+        fetchAuthServer: async () => {},
+        timeoutMs: 500,
+        totalBudgetMs: 1000,
+      });
+      expect(result.api).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
-  test('(fix-1) the default Firestore leg uses the reachable-rejection mapping', () => {
-    // The mapping above is only live if defaultFetchFirestoreDoc actually
-    // calls it; pin the wiring (same source-assertion style as test (e)).
+  test('(fix-1) the default API leg calls the resolve-username endpoint', () => {
     const authSource = readFileSync(
       new URL('../src/services/auth.ts', import.meta.url),
       'utf8'
     );
-    const legStart = authSource.indexOf('async function defaultFetchFirestoreDoc');
+    const legStart = authSource.indexOf('async function defaultFetchApi');
     expect(legStart).toBeGreaterThan(-1);
     const legBody = authSource.slice(
       legStart,
       authSource.indexOf('export async function probeAuthConnectivity', legStart)
     );
-    expect(legBody).toContain('isFirestoreReachableRejection');
-    expect(legBody).toContain("getDocFromServer(doc(db, 'test', 'connection'))");
+    expect(legBody).toContain('/api/auth/resolve-username');
   });
 
   test('(fix-2) deleteIncompleteAccount requires-recent-login without credentials carries the code', async () => {

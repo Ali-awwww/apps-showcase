@@ -383,9 +383,13 @@ export function DeveloperPage({
           text: `تم حفظ إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل، لكن تعذرت مزامنة بعض سجلات الأعضاء (${failureSummary}).`,
         });
       } else {
+        // The API path does not audit-log settings changes
+        // (auditLogId null); only claim the log when one was written.
         setActionNotice({
           kind: 'success',
-          text: `تم حفظ تعديلات إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل.`,
+          text: result.auditLogId
+            ? `تم حفظ تعديلات إعدادات غرفة «${trimmedName}» وتسجيل الإجراء في السجل.`
+            : `تم حفظ تعديلات إعدادات غرفة «${trimmedName}».`,
         });
       }
       await loadDashboard();
@@ -611,6 +615,20 @@ export function DeveloperPage({
           <span>مفاتيح الوكلاء</span>
         </button>
       </div>
+
+      {/* N5 (fix round D1-1.0.2): the dashboard `truncated` flag used
+          to be computed but never shown — a partial list was silent.
+          The banner only ever appears past 6,000 rows per section
+          (20 pages × 300), far above real scale. */}
+      {data?.truncated && (
+        <div
+          role="status"
+          className="rounded-xl p-4 bg-amber-950/50 border border-amber-400/40 text-amber-100 text-sm"
+        >
+          القائمة المعروضة جزئية — توقّف التحميل عند الحد الأقصى (20 صفحة
+          لكل قسم)، وقد توجد غرف أو حسابات أو إجراءات أخرى غير ظاهرة هنا.
+        </div>
+      )}
 
       {isLoading && !data ? (
         <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">

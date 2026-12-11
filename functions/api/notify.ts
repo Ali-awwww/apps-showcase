@@ -10,13 +10,10 @@
 // so the gap is visible, not silent. A failed /api/notify call never
 // blocks the message itself (the client retries silently in the
 // background; the next poll reads the message from Firestore anyway).
-import {
-  FirestoreRestError,
-  firestoreRestGetDoc,
-} from './_lib/firestore-rest.ts';
+import { isStoreError } from './_lib/chat-store.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
-  resolveRestDeps,
+  resolveChatStore,
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './_lib/notify-guard.ts';
@@ -66,8 +63,8 @@ export async function handleNotify(
   if (!uid) {
     return { status: 401, payload: { ok: false, error: 'يلزم رمز هوية صالح.' } };
   }
-  const rest = await resolveRestDeps(env, deps);
-  if (!rest) {
+  const store = await resolveChatStore(env, deps);
+  if (!store) {
     return { status: 503, payload: { ok: false, error: 'الخدمة غير مهيأة حالياً.' } };
   }
   const roomId = typeof body?.roomId === 'string' ? body.roomId.trim() : '';
@@ -76,7 +73,7 @@ export async function handleNotify(
     return { status: 400, payload: { ok: false, error: 'معرّف الغرفة أو الرسالة غير صالح.' } };
   }
   try {
-    const message = await firestoreRestGetDoc(rest, `rooms/${roomId}/messages/${messageId}`);
+    const message = await store.getMessage(roomId, messageId);
     if (!message) {
       return { status: 404, payload: { ok: false, error: 'الرسالة غير موجودة.' } };
     }
@@ -84,7 +81,7 @@ export async function handleNotify(
     if (senderUid !== uid) {
       return { status: 403, payload: { ok: false, error: 'المنادي ليس كاتب الرسالة.' } };
     }
-    const room = await firestoreRestGetDoc(rest, `rooms/${roomId}`);
+    const room = await store.getRoom(roomId);
     if (!room) {
       return { status: 404, payload: { ok: false, error: 'الغرفة غير موجودة.' } };
     }
@@ -92,7 +89,7 @@ export async function handleNotify(
     // rejected plain members whose doc carries no userId (and creators
     // with no member doc at all). Use the shared helper — the room doc
     // is already fetched above, so this adds no extra read.
-    if (!(await isApprovedMemberOrCreator(rest, roomId, uid, room))) {
+    if (!(await isApprovedMemberOrCreator(store, roomId, uid, room))) {
       return { status: 403, payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' } };
     }
 
@@ -106,7 +103,7 @@ export async function handleNotify(
       ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
       : [];
     const after = await afterMessageWritten(
-      rest,
+      store,
       kv,
       roomId,
       typeof room.data.name === 'string' ? room.data.name : roomId,
@@ -143,7 +140,7 @@ export async function handleNotify(
     // SPEC-FIX4 defect 6 — a failed Firestore read is a 500,
     // never a wrong 404/403 or a silently skipped step. Only
     // the backend failure is caught; anything else propagates.
-    if (e instanceof FirestoreRestError) {
+    if (isStoreError(e)) {
       return {
         status: 500,
         payload: { ok: false, error: 'تعذر إرسال الإشعار حالياً.' },

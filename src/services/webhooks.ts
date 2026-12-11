@@ -2,13 +2,8 @@
 // registration: /api/webhooks (create/delete) + the Firestore SDK list
 // of the caller's own webhooks. The secret is returned by the server
 // exactly once at creation and is never stored locally.
-import {
-  collection,
-  getDocs,
-  orderBy,
-  query,
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { auth } from '../lib/firebase';
+import { apiFetch, isoToDateOrNull } from './apiClient';
 import { isPublicHttpsWebhookUrl } from '../../functions/api/_lib/webhook-deliver';
 
 export interface WebhookRecord {
@@ -107,6 +102,8 @@ export async function deleteWebhook(
 }
 
 export interface ListWebhooksDeps {
+  fetchImpl?: typeof fetch;
+  getIdToken?: () => Promise<string>;
   listWebhooks?: (uid: string) => Promise<WebhookRecord[]>;
 }
 
@@ -115,22 +112,26 @@ export async function listMyWebhooks(
   deps: ListWebhooksDeps = {}
 ): Promise<WebhookRecord[]> {
   if (deps.listWebhooks) return deps.listWebhooks(uid);
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'webhooks'), orderBy('createdAt', 'desc'))
-  );
-  return snap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      url: typeof data.url === 'string' ? data.url : '',
-      rooms: Array.isArray(data.rooms) ? data.rooms : [],
-      name: typeof data.name === 'string' ? data.name : 'ويبهوك',
-      enabled: data.enabled !== false,
-      status: data.status === 'paused' ? 'paused' : 'active',
-      consecutiveFailures:
-        typeof data.consecutiveFailures === 'number' ? data.consecutiveFailures : 0,
-      lastDeliveredAt: data.lastDeliveredAt?.toDate?.() ?? null,
-      createdAt: data.createdAt?.toDate?.() ?? null,
-    };
+  const payload = await apiFetch('/api/webhooks', {
+    method: 'GET',
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
   });
+  const list = Array.isArray(payload.webhooks)
+    ? (payload.webhooks as Record<string, unknown>[])
+    : [];
+  return list.map((w) => ({
+    id: typeof w.webhookId === 'string' ? w.webhookId : '',
+    url: typeof w.url === 'string' ? w.url : '',
+    rooms: Array.isArray(w.rooms)
+      ? (w.rooms as unknown[]).filter((r): r is string => typeof r === 'string')
+      : [],
+    name: typeof w.name === 'string' ? w.name : 'ويبهوك',
+    enabled: w.enabled !== false,
+    status: w.status === 'paused' ? 'paused' : 'active',
+    consecutiveFailures:
+      typeof w.consecutiveFailures === 'number' ? w.consecutiveFailures : 0,
+    lastDeliveredAt: isoToDateOrNull(w.lastDeliveredAt),
+    createdAt: isoToDateOrNull(w.createdAt),
+  }));
 }

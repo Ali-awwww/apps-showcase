@@ -428,7 +428,11 @@ describe('WRITEAPI cases 5–7 — validation', () => {
     expect(world.db.creates.length).toBe(1);
   });
 
-  test('6. media fields -> 400, nothing written', async () => {
+  // SPEC-D1 S10 (D-S10-3): the write API accepts media now — the
+  // client sends images/videos (Supabase URLs) through sendRoomMessage
+  // and the migration must not break a working feature. Valid media
+  // stores; anything else is 400 and nothing is written.
+  test('6. valid media -> 201 with media; bad media -> 400, nothing written', async () => {
     const world = await seedWorld();
     const res = await send(
       world,
@@ -441,9 +445,37 @@ describe('WRITEAPI cases 5–7 — validation', () => {
       `Bearer ${TOK1}`,
       NOW
     );
-    expect(res.status).toBe(400);
-    expect((res.payload as any).error).toBe('الوسائط غير مدعومة في هذه النسخة.');
-    expect(world.db.creates).toEqual([]);
+    expect(res.status).toBe(201);
+    expect((res.payload as any).message.media).toEqual({
+      mediaType: 'image',
+      mediaUrl: 'https://example.com/a.png',
+    });
+    expect(world.db.creates.length).toBe(1);
+    const badUrl = await send(
+      world,
+      {
+        roomId: 'room1',
+        text: 'صورة',
+        mediaType: 'image',
+        mediaUrl: 'http://example.com/a.png',
+      },
+      `Bearer ${TOK1}`,
+      NOW + 3000
+    );
+    expect(badUrl.status).toBe(400);
+    const badType = await send(
+      world,
+      {
+        roomId: 'room1',
+        text: 'صورة',
+        mediaType: 'audio',
+        mediaUrl: 'https://example.com/a.mp3',
+      },
+      `Bearer ${TOK1}`,
+      NOW + 6000
+    );
+    expect(badType.status).toBe(400);
+    expect(world.db.creates.length).toBe(1);
   });
 
   test('7. unknown reply -> 400; reply from another room -> 400', async () => {

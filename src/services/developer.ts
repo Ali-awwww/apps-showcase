@@ -1,17 +1,3 @@
-import {
-  collection,
-  doc,
-  getCountFromServer,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  Timestamp,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
   UserAccountStatus,
   UserProfileRecord,
@@ -26,6 +12,11 @@ import {
   updateRoomSettings,
   type RoomMessageRecord,
 } from './rooms';
+import {
+  apiFetch,
+  isoToDateOrNull,
+  type ApiFetchDeps,
+} from './apiClient';
 
 export type DeveloperLogAction =
   | 'delete_room'
@@ -89,17 +80,12 @@ export interface DeveloperDashboardData {
   rooms: DeveloperRoomSummary[];
   accounts: DeveloperUserSummary[];
   logs: DeveloperLogRecord[];
+  /** True when a section hit the 20-page follow cap and may be incomplete. */
+  truncated: boolean;
 }
 
-function toDateOrNull(value: unknown): Date | null {
-  if (value instanceof Timestamp) {
-    return value.toDate();
-  }
-  if (value && typeof (value as { toDate?: unknown }).toDate === 'function') {
-    return (value as { toDate: () => Date }).toDate();
-  }
-  return null;
-}
+// Dates leave the API as ISO strings (SPEC-D1 D2).
+const toDateOrNull = isoToDateOrNull;
 
 function truncateText(text: string, maxLength: number): string {
   const trimmed = text.trim();
@@ -164,199 +150,131 @@ export function computeDeveloperStats(
   };
 }
 
-export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardData> {
-  let usersSnap;
-  try {
-    usersSnap = await getDocs(query(collection(db, 'users'), limit(300)));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'users');
-  }
-
-  let roomsSnap;
-  try {
-    roomsSnap = await getDocs(query(collection(db, 'rooms'), limit(300)));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'rooms');
-  }
-
-  let logsSnap;
-  try {
-    logsSnap = await getDocs(
-      query(collection(db, 'developerLogs'), orderBy('ts', 'desc'), limit(200))
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'developerLogs');
-  }
-
-  const usersById = new Map<
-    string,
-    {
-      uid: string;
-      username: string;
-      usernameLower: string;
-      displayName: string;
-      isDeveloper: boolean;
-      status: UserAccountStatus;
-      createdAt: Date | null;
+export async function fetchDeveloperDashboardData(
+  deps?: ApiFetchDeps
+): Promise<DeveloperDashboardData> {
+  // SPEC-D1 S10: one GET /api/dev/dashboard replaces ~600 Firestore reads
+  // (users 300 + rooms 300 + logs 200 + per-room members 500 + per-user
+  // rooms 150). The server returns users/rooms/logs + per-room member
+  // counts; the client derives the display fields it used to compute
+  // locally. Known gaps vs the old shape (recorded in BUILD-D1-1.0.0):
+  // messageCount is 0 (the server does not count messages), per-user
+  // room links are [] (no per-user listing), creatorToken is '' (the
+  // server does not return it — the settings API does not need it), and
+  // log details are null (no details column on developer_logs).
+  //
+  // S3 (spec §6.3): the dashboard is paginated per section (maxima
+  // 300/300/200). The panel used to receive everything in one
+  // response, so follow each section's cursor here until it reports
+  // no more pages — capped at 20 pages per section so a runaway list
+  // cannot loop forever; `truncated` tells the panel the list stopped
+  // early. Sections that finish early are re-requested with limit=1
+  // (their rows are discarded) so a follow-up fetch stays small.
+  const MAX_DASHBOARD_PAGES = 20;
+  const users: unknown[] = [];
+  const roomsRaw: unknown[] = [];
+  const logsRaw: unknown[] = [];
+  let memberCounts: Record<string, number> = {};
+  let truncated = false;
+  const cursors: { users?: string; rooms?: string; logs?: string } = {};
+  const pagesFetched = { users: 0, rooms: 0, logs: 0 };
+  const pending = { users: true, rooms: true, logs: true };
+  while (pending.users || pending.rooms || pending.logs) {
+    const params = new URLSearchParams();
+    params.set('users_limit', pending.users ? '300' : '1');
+    params.set('rooms_limit', pending.rooms ? '300' : '1');
+    params.set('logs_limit', pending.logs ? '200' : '1');
+    if (cursors.users) params.set('users_cursor', cursors.users);
+    if (cursors.rooms) params.set('rooms_cursor', cursors.rooms);
+    if (cursors.logs) params.set('logs_cursor', cursors.logs);
+    const payload = await apiFetch(`/api/dev/dashboard?${params.toString()}`, {
+      ...deps,
+    });
+    if (pending.users && Array.isArray(payload.users)) users.push(...payload.users);
+    if (pending.rooms && Array.isArray(payload.rooms)) roomsRaw.push(...payload.rooms);
+    if (pending.logs && Array.isArray(payload.logs)) logsRaw.push(...payload.logs);
+    if (payload.memberCounts && typeof payload.memberCounts === 'object') {
+      memberCounts = { ...memberCounts, ...(payload.memberCounts as Record<string, number>) };
     }
-  >();
+    // A server without pagination (old build) reports no pages, so
+    // the loop ends after the first fetch.
+    const pagination = (payload.pagination ?? {}) as Record<
+      string,
+      { hasMore?: boolean; nextCursor?: string | null } | undefined
+    >;
+    for (const key of ['users', 'rooms', 'logs'] as const) {
+      if (!pending[key]) continue;
+      pagesFetched[key] += 1;
+      const page = pagination[key];
+      const next =
+        page?.hasMore === true && typeof page.nextCursor === 'string'
+          ? page.nextCursor
+          : null;
+      if (next) {
+        if (pagesFetched[key] >= MAX_DASHBOARD_PAGES) {
+          truncated = true;
+          pending[key] = false;
+        } else {
+          cursors[key] = next;
+        }
+      } else {
+        pending[key] = false;
+      }
+    }
+  }
 
-  for (const docSnap of usersSnap.docs) {
-    const data = docSnap.data();
-    const uid = typeof data.uid === 'string' ? data.uid : docSnap.id;
+  const usersById = new Map<string, DeveloperUserSummary>();
+  for (const u of users as Record<string, unknown>[]) {
+    const uid = typeof u.uid === 'string' ? u.uid : '';
+    const username = typeof u.username === 'string' ? u.username : '';
     usersById.set(uid, {
       uid,
-      username: typeof data.username === 'string' ? data.username : '',
-      usernameLower:
-        typeof data.usernameLower === 'string' ? data.usernameLower : '',
-      displayName: typeof data.displayName === 'string' ? data.displayName : '',
-      isDeveloper: data.isDeveloper === true,
-      status: data.status === 'suspended' ? 'suspended' : 'active',
-      createdAt: toDateOrNull(data.createdAt),
+      username,
+      usernameLower: username.toLowerCase(),
+      displayName: username,
+      isDeveloper: u.isDeveloper === true,
+      status: u.status === 'suspended' ? 'suspended' : 'active',
+      createdAt: toDateOrNull(u.createdAt),
+      rooms: [],
     });
   }
 
-  const existingRoomIds = new Set<string>(roomsSnap.docs.map((d) => d.id));
-  const roomNamesById = new Map<string, string>();
-  for (const d of roomsSnap.docs) {
-    const data = d.data();
-    roomNamesById.set(d.id, typeof data.name === 'string' ? data.name : d.id);
-  }
-
-  const rooms: DeveloperRoomSummary[] = await Promise.all(
-    roomsSnap.docs.map(async (roomDoc) => {
-      const data = roomDoc.data();
-      const roomId = roomDoc.id;
-      const creatorUid =
-        typeof data.creatorUid === 'string' && data.creatorUid.trim()
-          ? data.creatorUid
-          : null;
-      const creatorUser = creatorUid ? usersById.get(creatorUid) : undefined;
-
-      let membersSnap;
-      try {
-        membersSnap = await getDocs(
-          query(collection(db, 'rooms', roomId, 'members'), limit(500))
-        );
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          `rooms/${roomId}/members`
-        );
-      }
-
-      let messageCount = 0;
-      try {
-        const countSnap = await getCountFromServer(
-          collection(db, 'rooms', roomId, 'messages')
-        );
-        messageCount = countSnap.data().count;
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          `rooms/${roomId}/messages`
-        );
-      }
-
-      let creatorMemberName: string | null = null;
-      let approvedCount = 0;
-
-      for (const mDoc of membersSnap.docs) {
-        const m = mDoc.data();
-        const isCreator = m.isCreator === true;
-        const status = m.status === 'removed' ? 'removed' : 'approved';
-        const mName = typeof m.name === 'string' ? m.name : '';
-
-        if (isCreator && mName) {
-          creatorMemberName = mName;
-        }
-        if (status === 'approved') {
-          approvedCount += 1;
-        }
-      }
-
-      const creatorName =
-        creatorUser?.displayName ||
-        creatorMemberName ||
-        creatorUser?.username ||
-        'منشئ غير معروف';
-
-      return {
-        roomId,
-        name: typeof data.name === 'string' ? data.name : roomId,
-        description:
-          typeof data.description === 'string' && data.description.length > 0
-            ? data.description
-            : null,
-        code: typeof data.code === 'string' ? data.code : '',
-        creatorToken:
-          typeof data.creatorToken === 'string' ? data.creatorToken : '',
-        creatorUid,
-        creatorName,
-        creatorUsername: creatorUser?.username ?? null,
-        memberCount: approvedCount,
-        totalMemberRecords: membersSnap.size,
-        messageCount,
-        createdAt: toDateOrNull(data.createdAt),
-      };
-    })
-  );
-
+  const rooms: DeveloperRoomSummary[] = (
+    roomsRaw as Record<string, unknown>[]
+  ).map((r) => {
+    const roomId = typeof r.id === 'string' ? r.id : '';
+    const creatorUid =
+      typeof r.creatorUid === 'string' && r.creatorUid.trim()
+        ? r.creatorUid
+        : null;
+    const creatorUser = creatorUid ? usersById.get(creatorUid) : undefined;
+    const count =
+      typeof memberCounts[roomId] === 'number' ? memberCounts[roomId] : 0;
+    return {
+      roomId,
+      name: typeof r.name === 'string' ? r.name : roomId,
+      description:
+        typeof r.description === 'string' && r.description.length > 0
+          ? r.description
+          : null,
+      code: typeof r.code === 'string' ? r.code : '',
+      creatorToken: '',
+      creatorUid,
+      creatorName: creatorUser?.username || 'منشئ غير معروف',
+      creatorUsername: creatorUser?.username ?? null,
+      memberCount: count,
+      totalMemberRecords: count,
+      messageCount: 0,
+      createdAt: toDateOrNull(r.createdAt),
+    };
+  });
   rooms.sort((a, b) => {
     const ta = a.createdAt ? a.createdAt.getTime() : 0;
     const tb = b.createdAt ? b.createdAt.getTime() : 0;
     return tb - ta;
   });
 
-  const accounts: DeveloperUserSummary[] = await Promise.all(
-    Array.from(usersById.values()).map(async (user) => {
-      let userRoomsSnap;
-      try {
-        userRoomsSnap = await getDocs(
-          query(collection(db, 'users', user.uid, 'rooms'), limit(150))
-        );
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.LIST,
-          `users/${user.uid}/rooms`
-        );
-      }
-
-      const userRoomLinks: DeveloperUserRoomLink[] = [];
-      for (const rDoc of userRoomsSnap.docs) {
-        const d = rDoc.data();
-        const rId = typeof d.roomId === 'string' ? d.roomId : rDoc.id;
-        if (!existingRoomIds.has(rId)) {
-          continue;
-        }
-        const roleRaw = d.role;
-        const role: UserRoomRole =
-          roleRaw === 'creator' ||
-          roleRaw === 'member' ||
-          roleRaw === 'pending' ||
-          roleRaw === 'rejected' ||
-          roleRaw === 'removed'
-            ? roleRaw
-            : 'member';
-        userRoomLinks.push({
-          roomId: rId,
-          roomName:
-            roomNamesById.get(rId) ||
-            (typeof d.roomName === 'string' ? d.roomName : rId),
-          role,
-        });
-      }
-
-      return {
-        ...user,
-        rooms: userRoomLinks,
-      };
-    })
-  );
-
+  const accounts = Array.from(usersById.values());
   accounts.sort((a, b) => {
     if (a.isDeveloper !== b.isDeveloper) return a.isDeveloper ? -1 : 1;
     const ta = a.createdAt ? a.createdAt.getTime() : 0;
@@ -364,42 +282,46 @@ export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardD
     return tb - ta;
   });
 
-  const logs: DeveloperLogRecord[] = logsSnap.docs.map((d) => {
-    const data = d.data();
-    const rawAction = data.action;
-    const action: DeveloperLogAction =
-      rawAction === 'delete_room' ||
-      rawAction === 'delete_message' ||
-      rawAction === 'suspend_user' ||
-      rawAction === 'reactivate_user' ||
-      rawAction === 'update_room_settings'
-        ? rawAction
-        : 'update_room_settings';
-    const rawTargetType = data.targetType;
+  const mapAction = (raw: unknown): DeveloperLogAction => {
+    switch (raw) {
+      case 'dev-room-deleted':
+      case 'delete_room': // legacy Firestore-era action, same meaning
+        return 'delete_room';
+      case 'dev-message-deleted':
+      case 'delete_message':
+        return 'delete_message';
+      case 'dev-user-suspended':
+      case 'suspend_user':
+        return 'suspend_user';
+      case 'dev-user-active':
+      case 'reactivate_user':
+        return 'reactivate_user';
+      default:
+        return 'update_room_settings';
+    }
+  };
+  const logs: DeveloperLogRecord[] = (
+    logsRaw as Record<string, unknown>[]
+  ).map((d) => {
+    const rawTargetType = d.targetType;
     const targetType: 'room' | 'message' | 'user' =
       rawTargetType === 'room' ||
       rawTargetType === 'message' ||
       rawTargetType === 'user'
         ? rawTargetType
         : 'room';
-
     return {
-      id: d.id,
+      id: typeof d.id === 'string' ? d.id : '',
       developerUid:
-        typeof data.developerUid === 'string' ? data.developerUid : '',
+        typeof d.developerUid === 'string' ? d.developerUid : '',
       developerUsername:
-        typeof data.developerUsername === 'string'
-          ? data.developerUsername
-          : '',
-      action,
+        typeof d.developerUsername === 'string' ? d.developerUsername : '',
+      action: mapAction(d.action),
       targetType,
-      targetId: typeof data.targetId === 'string' ? data.targetId : '',
-      targetLabel: typeof data.targetLabel === 'string' ? data.targetLabel : '',
-      details:
-        typeof data.details === 'string' && data.details.length > 0
-          ? data.details
-          : null,
-      ts: toDateOrNull(data.ts),
+      targetId: typeof d.targetId === 'string' ? d.targetId : '',
+      targetLabel: typeof d.targetLabel === 'string' ? d.targetLabel : '',
+      details: null,
+      ts: toDateOrNull(d.ts),
     };
   });
 
@@ -408,78 +330,61 @@ export async function fetchDeveloperDashboardData(): Promise<DeveloperDashboardD
     rooms,
     accounts,
     logs,
+    truncated,
   };
 }
 
 export async function fetchDeveloperRoomMessages(
-  roomId: string
+  roomId: string,
+  deps?: ApiFetchDeps
 ): Promise<RoomMessageRecord[]> {
-  const path = `rooms/${roomId}/messages`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(1000)));
-    const list: RoomMessageRecord[] = snap.docs.map((docSnap) => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        senderName: typeof data.senderName === 'string' ? data.senderName : '',
-        memberId: typeof data.memberId === 'string' ? data.memberId : null,
-        text: typeof data.text === 'string' ? data.text : '',
-        ...extractMessageMediaFields(data),
-        ts: toDateOrNull(data.ts),
-      };
-    });
-    return sortMessagesChronologically(list);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  const payload = await apiFetch(
+    `/api/dev/rooms/${encodeURIComponent(roomId)}/messages?limit=1000`,
+    { ...deps }
+  );
+  const rows = Array.isArray(payload.messages) ? payload.messages : [];
+  const list: RoomMessageRecord[] = (
+    rows as Record<string, unknown>[]
+  ).map((m) => {
+    // publicMessage nests media under `media`; flatten it for the
+    // shared media extractor (which also sanitises the URL).
+    const media =
+      m.media && typeof m.media === 'object'
+        ? (m.media as Record<string, unknown>)
+        : {};
+    return {
+      id: typeof m.id === 'string' ? m.id : '',
+      senderName: typeof m.senderName === 'string' ? m.senderName : '',
+      memberId: typeof m.memberId === 'string' ? m.memberId : null,
+      text: typeof m.text === 'string' ? m.text : '',
+      ...extractMessageMediaFields({
+        mediaType: media.mediaType,
+        mediaUrl: media.mediaUrl,
+        mediaThumbUrl: media.mediaThumbUrl,
+      }),
+      ts: toDateOrNull(m.ts),
+    };
+  });
+  return sortMessagesChronologically(list);
 }
 
-export async function developerDeleteMessage(input: {
-  roomId: string;
-  roomName: string;
-  message: RoomMessageRecord;
-  developer: UserProfileRecord;
-}): Promise<void> {
-  const { roomId, roomName, message, developer } = input;
-  const path = `rooms/${roomId}/messages/${message.id}`;
-
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.delete(doc(db, 'rooms', roomId, 'messages', message.id));
-
-    const mediaSummary =
-      message.mediaType === 'video'
-        ? '[مقطع فيديو]'
-        : message.mediaType === 'image'
-          ? '[صورة]'
-          : '';
-    const detailBody = message.text
-      ? message.mediaType
-        ? `${mediaSummary} ${message.text}`
-        : message.text
-      : mediaSummary;
-
-    const logRef = doc(collection(db, 'developerLogs'));
-    batch.set(logRef, {
-      developerUid: developer.uid,
-      developerUsername: developer.username,
-      action: 'delete_message',
-      targetType: 'message',
-      targetId: message.id,
-      targetLabel: truncateText(
-        `${message.senderName || 'مرسل'} في ${roomName}`,
-        160
-      ),
-      details: truncateText(`نص الرسالة المحذوفة: ${detailBody}`, 400),
-      ts,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+export async function developerDeleteMessage(
+  input: {
+    roomId: string;
+    roomName: string;
+    message: RoomMessageRecord;
+    developer: UserProfileRecord;
+  },
+  deps?: ApiFetchDeps
+): Promise<void> {
+  // SPEC-D1 S10: POST /api/dev/messages/delete — the server deletes the
+  // message and writes the audit log (its logId is returned but the
+  // client keeps the void contract; the dashboard reload shows it).
+  await apiFetch('/api/dev/messages/delete', {
+    method: 'POST',
+    body: { roomId: input.roomId, messageId: input.message.id },
+    ...deps,
+  });
 }
 
 export type DeveloperRoomSubcollection =
@@ -531,6 +436,8 @@ export interface DeveloperDeleteRoomResult {
 export interface DeveloperDeleteRoomDeps {
   allocateDocId?: (collectionPath: string) => string;
   commitBatchOps?: (ops: DeveloperBatchOp[]) => Promise<void>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
   countSubcollection?: (
     roomId: string,
     subcollection: DeveloperRoomSubcollection
@@ -558,6 +465,8 @@ export interface DeveloperUpdateRoomSettingsDeps {
   allocateDocId?: (collectionPath: string) => string;
   commitBatchOps?: (ops: DeveloperBatchOp[]) => Promise<void>;
   userRoomExists?: (uid: string, roomId: string) => Promise<boolean>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 const DEVELOPER_DELETE_SUBCOLLECTIONS: readonly DeveloperRoomSubcollection[] = [
@@ -573,40 +482,6 @@ const DEVELOPER_DELETE_SUBCOLLECTIONS: readonly DeveloperRoomSubcollection[] = [
 const DEVELOPER_DELETE_PAGE_SIZE = 400;
 const DEVELOPER_SYNC_FIRST_CHUNK_SIZE = 399;
 const DEVELOPER_SYNC_CHUNK_SIZE = 400;
-
-function resolveDeveloperBatchData(
-  data: Record<string, unknown>
-): Record<string, unknown> {
-  const resolved: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
-    resolved[key] = value === '__SERVER_TIMESTAMP__' ? serverTimestamp() : value;
-  }
-  return resolved;
-}
-
-function makeDefaultDeveloperBatcher(): {
-  allocateDocId: (collectionPath: string) => string;
-  commitBatchOps: (ops: DeveloperBatchOp[]) => Promise<void>;
-} {
-  return {
-    allocateDocId: (collectionPath) => doc(collection(db, collectionPath)).id,
-    commitBatchOps: async (ops) => {
-      if (ops.length === 0) return;
-      const batch = writeBatch(db);
-      for (const op of ops) {
-        const ref = doc(db, op.collectionPath, op.docId);
-        if (op.kind === 'set') {
-          batch.set(ref, resolveDeveloperBatchData(op.data));
-        } else if (op.kind === 'update') {
-          batch.update(ref, resolveDeveloperBatchData(op.data));
-        } else {
-          batch.delete(ref);
-        }
-      }
-      await batch.commit();
-    },
-  };
-}
 
 function extractErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) {
@@ -624,43 +499,64 @@ export async function developerDeleteRoom(
   deps?: DeveloperDeleteRoomDeps
 ): Promise<DeveloperDeleteRoomResult> {
   const { room, accounts, developer } = input;
+
+  // SPEC-D1 S10: without injected batch seams the delete runs through
+  // POST /api/dev/rooms/delete — the server cascades every subcollection
+  // + user_rooms in one call and returns the counts and the audit log
+  // id. The partial-failure shape collapses: the server either deletes
+  // the room or fails the request outright.
+  if (!deps?.commitBatchOps) {
+    const payload = await apiFetch('/api/dev/rooms/delete', {
+      method: 'POST',
+      body: { roomId: room.roomId },
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
+    removeCreatorRoomSession(room.roomId);
+    clearVisitorSessionForRoom(room.roomId);
+    const counts =
+      payload.counts && typeof payload.counts === 'object'
+        ? (payload.counts as Record<string, unknown>)
+        : {};
+    const deletedCounts: Record<string, number> = {};
+    for (const sub of [...DEVELOPER_DELETE_SUBCOLLECTIONS, 'userRooms']) {
+      deletedCounts[sub] =
+        typeof counts[sub] === 'number' ? (counts[sub] as number) : 0;
+    }
+    const totalDeleted = Object.values(deletedCounts).reduce(
+      (sum, n) => sum + n,
+      0
+    );
+    return {
+      status: 'completed',
+      roomId: room.roomId,
+      auditLogId:
+        typeof payload.logId === 'string' ? payload.logId : '',
+      partialAuditLogId: null,
+      deletedCounts,
+      expectedCounts: { ...deletedCounts },
+      remainingCounts: Object.fromEntries(
+        Object.keys(deletedCounts).map((k) => [k, 0])
+      ),
+      totalDeleted,
+      failures: [],
+    };
+  }
+
+  // Seam path (tests): the injected batcher drives the old multi-batch
+  // delete with its partial-failure accounting.
   const path = `rooms/${room.roomId}`;
-
-  const defaultBatcher = makeDefaultDeveloperBatcher();
-  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
-  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
-
-  const countSubcollection =
-    deps?.countSubcollection ??
-    (async (roomId: string, sub: DeveloperRoomSubcollection) => {
-      const snap = await getCountFromServer(
-        collection(db, 'rooms', roomId, sub)
-      );
-      return snap.data().count;
-    });
-
-  const listSubcollectionPage =
-    deps?.listSubcollectionPage ??
-    (async (
-      roomId: string,
-      sub: DeveloperRoomSubcollection,
-      pageSize: number
-    ) => {
-      const snap = await getDocs(
-        query(collection(db, 'rooms', roomId, sub), limit(pageSize))
-      );
-      return snap.docs.map((d) => d.id);
-    });
-
-  const userRoomExists =
-    deps?.userRoomExists ??
-    (async (uid: string, roomId: string) => {
-      const snap = await getDoc(doc(db, 'users', uid, 'rooms', roomId));
-      return snap.exists();
-    });
+  const allocateDocId = deps.allocateDocId ?? (() => `log_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`);
+  const commitBatchOps = deps.commitBatchOps;
+  const countSubcollection = deps.countSubcollection;
+  const listSubcollectionPage = deps.listSubcollectionPage;
+  const userRoomExists = deps.userRoomExists;
+  if (!countSubcollection || !listSubcollectionPage || !userRoomExists) {
+    throw new Error('تعذر حذف الغرفة: نواقص في أدوات الحذف.');
+  }
 
   const clearLocalCaches =
-    deps?.clearLocalRoomCaches ??
+    deps.clearLocalRoomCaches ??
     ((roomId: string) => {
       removeCreatorRoomSession(roomId);
       clearVisitorSessionForRoom(roomId);
@@ -701,7 +597,9 @@ export async function developerDeleteRoom(
       },
     ]);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    // Seam path: the first (atomic) batch failed — nothing was
+    // modified yet, so the error propagates unchanged.
+    throw error;
   }
 
   clearLocalCaches(room.roomId);
@@ -920,48 +818,25 @@ export async function developerDeleteRoom(
   };
 }
 
-export async function developerSetAccountStatus(input: {
-  targetUser: DeveloperUserSummary;
-  nextStatus: UserAccountStatus;
-  developer: UserProfileRecord;
-}): Promise<void> {
-  const { targetUser, nextStatus, developer } = input;
-  if (targetUser.uid === developer.uid || targetUser.isDeveloper) {
+export async function developerSetAccountStatus(
+  input: {
+    targetUser: DeveloperUserSummary;
+    nextStatus: UserAccountStatus;
+    developer: UserProfileRecord;
+  },
+  deps?: ApiFetchDeps
+): Promise<void> {
+  const { targetUser, nextStatus } = input;
+  if (targetUser.uid === input.developer.uid || targetUser.isDeveloper) {
     throw new Error('لا يمكن إيقاف حساب المطور نفسه.');
   }
-
-  const path = `users/${targetUser.uid}`;
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.update(doc(db, 'users', targetUser.uid), {
-      status: nextStatus,
-      updatedAt: ts,
-    });
-
-    const logRef = doc(collection(db, 'developerLogs'));
-    batch.set(logRef, {
-      developerUid: developer.uid,
-      developerUsername: developer.username,
-      action: nextStatus === 'suspended' ? 'suspend_user' : 'reactivate_user',
-      targetType: 'user',
-      targetId: targetUser.uid,
-      targetLabel: truncateText(
-        `${targetUser.displayName || targetUser.username} (@${targetUser.username})`,
-        160
-      ),
-      details:
-        nextStatus === 'suspended'
-          ? 'تم إيقاف الحساب ومنعه من الدخول واستخدام الغرف.'
-          : 'تمت إعادة تفعيل الحساب والسماح له بالدخول.',
-      ts,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  // POST /api/dev/users/status — the server patches the status and
+  // writes the audit log (action dev-user-<status>).
+  await apiFetch('/api/dev/users/status', {
+    method: 'POST',
+    body: { uid: targetUser.uid, status: nextStatus },
+    ...deps,
+  });
 }
 
 export async function developerUpdateRoomSettings(
@@ -989,26 +864,46 @@ export async function developerUpdateRoomSettings(
   const trimmedName = name.trim();
 
   const runUpdate = deps?.runUpdateRoomSettings ?? updateRoomSettings;
-  await runUpdate({
-    roomId: room.roomId,
-    oldCode: normalizedOldCode,
-    creatorToken: room.creatorToken,
-    name,
-    description,
-    code: normalizedCode,
-    creatorUidOverride: room.creatorUid,
-    skipCallerRoomSync: true,
-  });
+  await runUpdate(
+    {
+      roomId: room.roomId,
+      oldCode: normalizedOldCode,
+      creatorToken: room.creatorToken,
+      name,
+      description,
+      code: normalizedCode,
+      creatorUidOverride: room.creatorUid,
+      skipCallerRoomSync: true,
+    },
+    {
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    }
+  );
 
-  const defaultBatcher = makeDefaultDeveloperBatcher();
-  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
-  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
-  const userRoomExists =
-    deps?.userRoomExists ??
-    (async (uid: string, roomId: string) => {
-      const snap = await getDoc(doc(db, 'users', uid, 'rooms', roomId));
-      return snap.exists();
-    });
+  // SPEC-D1 S10: without injected batch seams the server owns the
+  // fan-out (updateRoomSettingsBundle syncs every user_rooms row) and
+  // settings changes are not audit-logged server-side, so the client
+  // has no audit log id and no client-side sync count to report.
+  if (!deps?.commitBatchOps) {
+    return {
+      status: 'completed',
+      roomId: room.roomId,
+      auditLogId: null,
+      partialAuditLogId: null,
+      syncedUserRoomCount: 0,
+      failures: [],
+    };
+  }
+
+  // Seam path (tests): the injected batcher writes the audit log in the
+  // same batch as the first sync chunk.
+  const allocateDocId = deps.allocateDocId ?? (() => `log_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`);
+  const commitBatchOps = deps.commitBatchOps;
+  const userRoomExists = deps.userRoomExists;
+  if (!userRoomExists) {
+    throw new Error('تعذر مزامنة إعدادات الغرفة: نواقص في أدوات المزامنة.');
+  }
 
   const changes: string[] = [];
   if (trimmedName !== room.name) {

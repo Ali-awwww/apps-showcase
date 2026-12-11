@@ -3,11 +3,15 @@
 // (JWKS) or the static bot token (SHA-256 lookup), the coarse KV rate
 // limit (§3.3: no per-request KV write), and the platformConfig/chatapi
 // kill-switches (start false, fail closed).
-import {
-  firestoreRestGetDoc,
-  type FirestoreRestDeps,
-} from './firestore-rest.ts';
+import type { FirestoreRestDeps } from './firestore-rest.ts';
 import { getServiceAccountAccessToken, parseServiceAccount } from './service-account.ts';
+// SPEC-D1-1.0.0 §6 — the chat data seam. Handlers resolve a ChatStore
+// (D1 when env.CHAT_DB is bound, else the Firestore reference store);
+// the old rest-based helpers below accept either shape via asStore().
+import { asStore, type ChatStore } from './chat-store.ts';
+import { D1ChatStore } from './d1-store.ts';
+import { FirestoreChatStore } from './firestore-store.ts';
+import { getD1Binding, type D1DatabaseLike } from './d1.ts';
 
 export interface CallerIdentity {
   uid: string;
@@ -29,6 +33,11 @@ export interface GuardDeps {
   // Test seam: pre-resolved access token (skips the service-account exchange).
   accessToken?: string;
   kv?: any;
+  // SPEC-D1: test seam / explicit override — a ready ChatStore wins
+  // over every other resolution step.
+  store?: ChatStore;
+  // SPEC-D1: a D1 binding supplied directly (tests / local dev shim).
+  d1?: D1DatabaseLike;
 }
 
 function base64UrlDecode(input: string): Uint8Array {
@@ -186,12 +195,40 @@ export async function resolveRestDeps(
   };
 }
 
+// SPEC-D1-1.0.0 §6 — resolve the chat data store for a request.
+// Precedence: an injected store (tests) -> an explicit / bound D1
+// database (production env.CHAT_DB, local sqlite shim) -> null (the
+// handler answers 503, same fail-closed rule as before).
+// B3 (fix round D1-1.0.1, spec D13/D17): the Firestore fallback that
+// used to sit here is GONE from the default path — a missing binding
+// used to silently serve Firestore (stale archive after cutover),
+// masking exactly the cutover's biggest risk (D-S0-1). The fallback
+// survives ONLY behind the explicit, temporary env flag
+// CHAT_ALLOW_FIRESTORE_FALLBACK=1, so the contract tests can still
+// drive the Firestore reference store. The cutover checklist requires
+// the flag OFF/absent in every deployed environment; a missing
+// binding with the flag off is a loud 503.
+export async function resolveChatStore(
+  env: any,
+  deps: GuardDeps
+): Promise<ChatStore | null> {
+  if (deps.store) return deps.store;
+  const d1 = deps.d1 ?? getD1Binding(env);
+  if (d1) return new D1ChatStore(d1);
+  if (env?.CHAT_ALLOW_FIRESTORE_FALLBACK === '1') {
+    const rest = await resolveRestDeps(env, deps);
+    if (!rest) return null;
+    return new FirestoreChatStore(rest);
+  }
+  return null;
+}
+
 export async function verifyBotToken(
   token: string,
-  rest: FirestoreRestDeps
+  storeOrRest: ChatStore | FirestoreRestDeps
 ): Promise<BotTokenRecord | null> {
   const hash = await sha256Hex(token);
-  const doc = await firestoreRestGetDoc(rest, `botTokens/${hash}`);
+  const doc = await asStore(storeOrRest).getBotTokenByHash(hash);
   if (!doc) return null;
   const data = doc.data;
   if (data.revoked === true) return null;
@@ -220,9 +257,9 @@ export async function verifyCaller(
   const token = header.slice(7).trim();
   if (!token) return null;
   if (token.startsWith('chat_')) {
-    const rest = await resolveRestDeps(env, deps);
-    if (!rest) return null;
-    const record = await verifyBotToken(token, rest);
+    const store = await resolveChatStore(env, deps);
+    if (!store) return null;
+    const record = await verifyBotToken(token, store);
     if (!record) return null;
     return {
       uid: record.uid,
@@ -273,10 +310,10 @@ export async function checkCoarseRateLimit(
 // missing flag = OFF (fail closed). `flag` is 'readApiEnabled',
 // 'webhooksEnabled' or 'writeApiEnabled' (SPEC-WRITEAPI §10).
 export async function isChatApiFlagEnabled(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   flag: 'readApiEnabled' | 'webhooksEnabled' | 'writeApiEnabled'
 ): Promise<boolean> {
-  const doc = await firestoreRestGetDoc(rest, 'platformConfig/chatapi');
+  const doc = await asStore(storeOrRest).getPlatformConfig();
   if (!doc) return false;
   return doc.data[flag] === true;
 }

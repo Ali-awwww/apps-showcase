@@ -101,6 +101,7 @@ import {
   getRoomMemberById,
   getVisitorSessionForRoom,
   healCreatorDuplicateMembers,
+  listRoomMembers,
   markRoomAsRead,
   markRoomPresenceOffline,
   MESSAGE_CONSTRAINTS,
@@ -740,6 +741,62 @@ export function RoomPage({
     setMessagesLoading(true);
     setMessagesError(null);
 
+    // Own-member updates (room code change, removal) arrive from the
+    // own-member subscription AND from the version tick below — one
+    // handler for both, so a removed viewer is expelled either way.
+    const handleOwnMemberUpdate = (updated: RoomMemberRecord | null) => {
+      if (!updated) return;
+      const nextCode = updated.roomCode || verifiedCode;
+      if (nextCode !== verifiedCode) {
+        setVerifiedCode(nextCode);
+      }
+      if (updated.status === 'removed' && !updated.isCreator) {
+        saveVisitorSessionForRoom({
+          roomId,
+          code: nextCode,
+          memberId: updated.id,
+          memberName: updated.name,
+          status: 'removed',
+        });
+        void upsertUserRoomEntry(uid, {
+          roomId,
+          roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+          role: 'removed',
+          roomCode: nextCode,
+          memberId: updated.id,
+          memberName: updated.name,
+        });
+        setActiveMember(updated);
+        setGateStep('removed');
+      } else {
+        if (!updated.isCreator) {
+          saveVisitorSessionForRoom({
+            roomId,
+            code: nextCode,
+            memberId: updated.id,
+            memberName: updated.name,
+            status: 'approved',
+          });
+          if (nextCode !== verifiedCode) {
+            void upsertUserRoomEntry(uid, {
+              roomId,
+              roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
+              role: 'member',
+              roomCode: nextCode,
+              memberId: updated.id,
+              memberName: updated.name,
+            });
+          }
+        }
+        setActiveMember(updated);
+      }
+    };
+
+    // B2 (§7.1): the member list is re-fetched ONLY when
+    // membersVersion changes. The first version tick only establishes
+    // the baseline — the one-shot subscribeRoomMembers load below
+    // already fetched the list.
+    let lastMembersVersion: number | null = null;
     const unsubMessages = subscribeRoomMessages(
       roomId,
       verifiedCode,
@@ -751,6 +808,32 @@ export function RoomPage({
       () => {
         setMessagesLoading(false);
         setMessagesError('تعذر تحديث سجل الرسائل تلقائياً. حاول تحديث الصفحة.');
+      },
+      {
+        onVersion: (version) => {
+          if (lastMembersVersion === null) {
+            lastMembersVersion = version.membersVersion;
+            return;
+          }
+          if (version.membersVersion === lastMembersVersion) return;
+          lastMembersVersion = version.membersVersion;
+          void listRoomMembers(roomId)
+            .then((list) => {
+              setMembers(list);
+              // A removal of the viewer lands here too: the own-member
+              // subscription only loads on entry/focus, so the version
+              // tick is what expels a removed member from the UI.
+              if (activeMember && !activeMember.isCreator) {
+                const mine = list.find((m) => m.id === activeMember.id);
+                if (!mine || mine.status === 'removed') {
+                  handleOwnMemberUpdate(
+                    mine ?? { ...activeMember, status: 'removed' as const }
+                  );
+                }
+              }
+            })
+            .catch(() => undefined);
+        },
       }
     );
 
@@ -770,53 +853,7 @@ export function RoomPage({
       unsubOwnMember = subscribeRoomMember(
         roomId,
         activeMember.id,
-        (updated) => {
-          if (!updated) return;
-          const nextCode = updated.roomCode || verifiedCode;
-          if (nextCode !== verifiedCode) {
-            setVerifiedCode(nextCode);
-          }
-          if (updated.status === 'removed' && !updated.isCreator) {
-            saveVisitorSessionForRoom({
-              roomId,
-              code: nextCode,
-              memberId: updated.id,
-              memberName: updated.name,
-              status: 'removed',
-            });
-            void upsertUserRoomEntry(uid, {
-              roomId,
-              roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
-              role: 'removed',
-              roomCode: nextCode,
-              memberId: updated.id,
-              memberName: updated.name,
-            });
-            setActiveMember(updated);
-            setGateStep('removed');
-          } else {
-            if (!updated.isCreator) {
-              saveVisitorSessionForRoom({
-                roomId,
-                code: nextCode,
-                memberId: updated.id,
-                memberName: updated.name,
-                status: 'approved',
-              });
-              if (nextCode !== verifiedCode) {
-                void upsertUserRoomEntry(uid, {
-                  roomId,
-                  roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
-                  role: 'member',
-                  roomCode: nextCode,
-                  memberId: updated.id,
-                  memberName: updated.name,
-                });
-              }
-            }
-            setActiveMember(updated);
-          }
-        }
+        handleOwnMemberUpdate
       );
     }
 

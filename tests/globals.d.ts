@@ -5,7 +5,8 @@
 // Keep it to the matchers the tests actually use.
 declare function test(
   name: string,
-  fn: () => void | Promise<void>
+  fn: () => void | Promise<void>,
+  timeout?: number
 ): void;
 declare function describe(name: string, fn: () => void): void;
 declare function afterEach(fn: () => void | Promise<void>): void;
@@ -25,7 +26,8 @@ declare module 'bun:test' {
   };
   export function test(
     name: string,
-    fn: () => void | Promise<void>
+    fn: () => void | Promise<void>,
+    timeout?: number
   ): void;
   export function describe(name: string, fn: () => void): void;
   export function beforeEach(fn: () => void | Promise<void>): void;
@@ -57,6 +59,23 @@ declare function expect(actual: unknown): ExpectMatchers & {
   not: ExpectMatchers;
   rejects: ExpectMatchers;
 };
+
+// SPEC-D1 D17 — the bun:sqlite D1 shim (functions/api/_lib/
+// d1-sqlite-shim.ts) is dev/test-only. Bun provides the runtime; this
+// minimal ambient declaration lets `tsc --noEmit` check the import,
+// same pattern as 'bun:test' above.
+declare module 'bun:sqlite' {
+  export class Database {
+    constructor(path?: string);
+    exec(sql: string): void;
+    query(sql: string): {
+      all(...params: unknown[]): unknown[];
+      get(...params: unknown[]): unknown;
+      run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
+    };
+    close(): void;
+  }
+}
 
 // Query-suffixed RoomPage import used by tests/room-page-layout.test.ts
 // (Bun-only cache-busting so that file gets its own RoomPage instance;

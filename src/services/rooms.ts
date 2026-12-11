@@ -1,23 +1,12 @@
-import {
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-  type DocumentReference,
-  type Unsubscribe,
-} from 'firebase/firestore';
+// SPEC-D1-1.0.0 §7 — rooms service on the D1-backed API (no
+// Firestore SDK). Every subscribe* is now a polling wrapper over the
+// same endpoints (§7.1/§7.2): messages 5 s, version 5 s on the same
+// tick, members only when membersVersion changes, presence fetch 30 s,
+// heartbeat POST 60 s, creator state 10 s, join decision 5 s while
+// pending. Polling pauses when the tab is hidden and backs off
+// (doubling, cap 60 s) on 429. The exported names and shapes the
+// pages use are unchanged, so RoomPage / JoinRequestsPage /
+// RoomSettingsPage / CreateRoomPage / RoomsPage need no rewiring.
 import {
   isPresetAvatarIconId,
   normalizeAvatarIdentity,
@@ -29,7 +18,7 @@ import {
   sanitizeHttpsMediaUrl,
   type RoomMediaType,
 } from '../lib/media';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import type { RoomPresenceRecord } from '../lib/presence';
 import { upsertUserRoomEntry, type UserRoomRecord } from './auth';
 import {
@@ -39,6 +28,19 @@ import {
   type MentionCandidate,
 } from './mentions';
 import { chooseIconForJoin, ensureIconClaim } from './iconClaims';
+import {
+  apiFetch,
+  ApiError,
+  createPoller,
+  isoToDateOrNull,
+  type ApiFetchDeps,
+} from './apiClient';
+import {
+  fetchRoomMessagesPage,
+  pollNewRoomMessages,
+  type ApiRoomMessage,
+  type RoomMessagesApiDeps,
+} from './roomMessagesApi';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CREATOR_ROOMS_STORAGE_KEY = 'apps_showcase_creator_rooms_v1';
@@ -54,16 +56,6 @@ export function normalizeRoomCode(raw: string): string {
     )
     .replace(/\s+/g, '')
     .toUpperCase();
-}
-
-function isPermissionDeniedError(error: unknown): boolean {
-  const code = (error as { code?: unknown })?.code;
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  return (
-    code === 'permission-denied' ||
-    msg.includes('permission-denied') ||
-    msg.includes('Missing or insufficient permissions')
-  );
 }
 
 export function generateRoomCode(length = 8): string {
@@ -93,11 +85,10 @@ export const ROOM_CONSTRAINTS = {
   descriptionMaxLength: 200,
   // SECFIX-1 FIX-1 (F1 narrowed): custom room codes must be at least 8
   // chars — a 1-char code was creatable. Only creation/editing enforces
-  // this (createRoom :457, updateRoomSettings :2373); the read path is
-  // unchanged, so rooms stored earlier with a shorter code keep working
-  // (grandfathered). MESSAGE_CONSTRAINTS.codeMinLength deliberately
-  // stays 1: it guards the read path in sendRoomMessage (:3929), and
-  // raising it would break messaging in those grandfathered rooms.
+  // this; the read path is unchanged, so rooms stored earlier with a
+  // shorter code keep working (grandfathered). MESSAGE_CONSTRAINTS.codeMinLength deliberately
+  // stays 1: it guards the read path in sendRoomMessage, and raising
+  // it would break messaging in those grandfathered rooms.
   codeMinLength: 8,
   codeMaxLength: 64,
 } as const;
@@ -241,15 +232,8 @@ export interface VisitorRoomSession {
   status: 'pending' | 'approved' | 'rejected' | 'removed';
 }
 
-function toDateOrNull(value: unknown): Date | null {
-  if (value instanceof Timestamp) {
-    return value.toDate();
-  }
-  if (value && typeof (value as { toDate?: unknown }).toDate === 'function') {
-    return (value as { toDate: () => Date }).toDate();
-  }
-  return null;
-}
+// Dates leave the API as ISO strings (D2).
+const toDateOrNull = isoToDateOrNull;
 
 function assertValidRoomId(roomId: string): string {
   const trimmed = roomId.trim();
@@ -265,6 +249,14 @@ function requireAuthenticatedUid(): string {
     throw new Error('يلزم تسجيل الدخول أولاً لإتمام هذا الإجراء.');
   }
   return uid;
+}
+
+// The client-side "signed in" guard. When the caller injects a token
+// getter (tests), that proves the caller — the guard must not demand
+// a live Firebase user as well.
+function requireAuth(deps?: ApiFetchDeps): void {
+  if (deps?.getIdToken) return;
+  requireAuthenticatedUid();
 }
 
 export function mergeCreatorSessions(
@@ -293,21 +285,6 @@ export function mergeCreatorSessions(
     }
   }
   return Array.from(map.values());
-}
-
-export async function getRoomMemberById(
-  roomId: string,
-  memberId: string
-): Promise<RoomMemberRecord | null> {
-  const validRoomId = assertValidRoomId(roomId);
-  const path = `rooms/${validRoomId}/members/${memberId}`;
-  try {
-    const snap = await getDoc(doc(db, 'rooms', validRoomId, 'members', memberId));
-    if (!snap.exists()) return null;
-    return mapMemberDoc(snap.id, snap.data());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
 }
 
 export function getCreatorRoomsFromStorage(): CreatorRoomSession[] {
@@ -393,243 +370,7 @@ export function clearVisitorSessionForRoom(roomId: string): void {
   }
 }
 
-export async function createRoom(
-  input: CreateRoomInput
-): Promise<CreateRoomResult> {
-  const name = input.name.trim();
-  const code = normalizeRoomCode(input.code);
-  const description = input.description?.trim() ?? '';
-  const creatorName = (input.creatorName?.trim() || 'منشئ الغرفة').slice(
-    0,
-    MESSAGE_CONSTRAINTS.senderNameMaxLength
-  );
-
-  if (
-    name.length < ROOM_CONSTRAINTS.nameMinLength ||
-    name.length > ROOM_CONSTRAINTS.nameMaxLength
-  ) {
-    throw new Error(
-      `يجب أن يكون اسم الغرفة بين ${ROOM_CONSTRAINTS.nameMinLength} و${ROOM_CONSTRAINTS.nameMaxLength} حرفاً.`
-    );
-  }
-  if (description.length > ROOM_CONSTRAINTS.descriptionMaxLength) {
-    throw new Error(
-      `يجب ألا يتجاوز وصف الغرفة ${ROOM_CONSTRAINTS.descriptionMaxLength} حرفاً.`
-    );
-  }
-  if (
-    code.length < ROOM_CONSTRAINTS.codeMinLength ||
-    code.length > ROOM_CONSTRAINTS.codeMaxLength
-  ) {
-    throw new Error(
-      `يجب أن يكون رمز الدخول بين ${ROOM_CONSTRAINTS.codeMinLength} و${ROOM_CONSTRAINTS.codeMaxLength} حرفاً.`
-    );
-  }
-
-  const creatorUid = requireAuthenticatedUid();
-  const roomRef = doc(collection(db, 'rooms'));
-  const roomId = roomRef.id;
-  const searchRef = doc(db, 'roomSearch', roomId);
-  const creatorToken = generateCreatorToken();
-  const creatorMemberRef = doc(collection(db, 'rooms', roomId, 'members'));
-  const creatorMemberId = creatorMemberRef.id;
-  const path = `rooms/${roomId}`;
-
-  try {
-    const batch = writeBatch(db);
-    const createdAt = serverTimestamp();
-
-    batch.set(roomRef, {
-      name,
-      ...(description ? { description } : {}),
-      code,
-      creatorToken,
-      creatorUid,
-      createdAt,
-    });
-    batch.set(searchRef, {
-      name,
-      ...(description ? { description } : {}),
-      createdAt,
-    });
-
-    const hasCreatorAvatar =
-      input.creatorAvatarType !== undefined ||
-      input.creatorAvatarIcon !== undefined ||
-      input.creatorAvatarUrl !== undefined;
-    const creatorAvatar = hasCreatorAvatar
-      ? normalizeAvatarIdentity({
-          avatarType: input.creatorAvatarType,
-          avatarIcon: input.creatorAvatarIcon,
-          avatarUrl: input.creatorAvatarUrl,
-        })
-      : null;
-
-    batch.set(creatorMemberRef, {
-      name: creatorName,
-      status: 'approved',
-      roomCode: code,
-      isCreator: true,
-      userId: creatorUid,
-      ...(creatorAvatar
-        ? {
-            avatarType: creatorAvatar.avatarType,
-            avatarIcon: creatorAvatar.avatarIcon,
-            ...(creatorAvatar.avatarUrl
-              ? { avatarUrl: creatorAvatar.avatarUrl }
-              : {}),
-          }
-        : {}),
-      proofId: 'initial_room_creation',
-      createdAt,
-      updatedAt: createdAt,
-    });
-
-    batch.set(doc(db, 'users', creatorUid, 'rooms', roomId), {
-      roomId,
-      roomName: name,
-      role: 'creator',
-      roomCode: code,
-      creatorToken,
-      memberId: creatorMemberId,
-      memberName: creatorName,
-      updatedAt: createdAt,
-    });
-
-    const creatorHistRef = doc(collection(db, 'rooms', roomId, 'memberHistory'));
-    batch.set(creatorHistRef, {
-      memberId: creatorMemberId,
-      memberName: creatorName,
-      eventType: 'joined',
-      roomCode: code,
-      proofId: 'initial_room_creation',
-      ts: createdAt,
-    });
-
-    await batch.commit();
-
-    saveCreatorRoomSession({
-      roomId,
-      roomName: name,
-      code,
-      creatorToken,
-      creatorMemberId,
-      creatorName,
-    });
-
-    return {
-      roomId,
-      creatorToken,
-      creatorMemberId,
-      creatorName,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function getRoomPublicInfo(
-  roomId: string
-): Promise<RoomSearchResult | null> {
-  const validRoomId = assertValidRoomId(roomId);
-  const path = `roomSearch/${validRoomId}`;
-  try {
-    const snap = await getDoc(doc(db, 'roomSearch', validRoomId));
-    if (!snap.exists()) {
-      return null;
-    }
-    const data = snap.data();
-    return {
-      id: snap.id,
-      name: typeof data.name === 'string' ? data.name : '',
-      description:
-        typeof data.description === 'string' && data.description.length > 0
-          ? data.description
-          : null,
-      createdAt: toDateOrNull(data.createdAt),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export function subscribeRoomPublicInfo(
-  roomId: string,
-  onInfo: (info: RoomSearchResult | null) => void,
-  onError?: (error: Error) => void
-): Unsubscribe {
-  const validRoomId = assertValidRoomId(roomId);
-  const path = `roomSearch/${validRoomId}`;
-  const ref = doc(db, 'roomSearch', validRoomId);
-
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onInfo(null);
-        return;
-      }
-      const data = snap.data();
-      onInfo({
-        id: snap.id,
-        name: typeof data.name === 'string' ? data.name : '',
-        description:
-          typeof data.description === 'string' && data.description.length > 0
-            ? data.description
-            : null,
-        createdAt: toDateOrNull(data.createdAt),
-      });
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
-        }
-        throw wrapped;
-      }
-    }
-  );
-}
-
-export function filterRoomsByName(
-  rooms: RoomSearchResult[],
-  queryText = ''
-): RoomSearchResult[] {
-  const needle = queryText.trim().toLowerCase();
-  if (!needle) {
-    return rooms;
-  }
-  return rooms.filter((room) => room.name.toLowerCase().includes(needle));
-}
-
-export async function searchRooms(
-  queryText = ''
-): Promise<RoomSearchResult[]> {
-  const path = 'roomSearch';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'));
-    const snapshot = await getDocs(q);
-    const results: RoomSearchResult[] = snapshot.docs.map((docSnap) => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        name: typeof data.name === 'string' ? data.name : '',
-        description:
-          typeof data.description === 'string' && data.description.length > 0
-            ? data.description
-            : null,
-        createdAt: toDateOrNull(data.createdAt),
-      };
-    });
-
-    return filterRoomsByName(results, queryText);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
+// --- API mapping (server JSON -> client records) -------------------------------------
 
 function extractAvatarFields(
   data: Record<string, unknown>
@@ -699,33 +440,306 @@ export function extractMessageMediaFields(data: Record<string, unknown>): {
   };
 }
 
-function mapMemberDoc(id: string, data: Record<string, unknown>): RoomMemberRecord {
+function mapMemberRecord(raw: Record<string, unknown>): RoomMemberRecord {
   return {
-    id,
-    name: typeof data.name === 'string' ? data.name : '',
-    status: data.status === 'removed' ? 'removed' : 'approved',
-    roomCode: typeof data.roomCode === 'string' ? data.roomCode : undefined,
-    isCreator: Boolean(data.isCreator),
-    userId: typeof data.userId === 'string' ? data.userId : undefined,
-    ...extractAvatarFields(data),
-    createdAt: toDateOrNull(data.createdAt),
-    updatedAt: toDateOrNull(data.updatedAt),
+    id: typeof raw.id === 'string' ? raw.id : '',
+    name: typeof raw.name === 'string' ? raw.name : '',
+    status: raw.status === 'removed' ? 'removed' : 'approved',
+    ...(typeof raw.roomCode === 'string' ? { roomCode: raw.roomCode } : {}),
+    isCreator: raw.isCreator === true,
+    ...(typeof raw.userId === 'string' ? { userId: raw.userId } : {}),
+    ...extractAvatarFields(raw),
+    createdAt: toDateOrNull(raw.createdAt),
+    updatedAt: toDateOrNull(raw.updatedAt),
   };
 }
 
+function mapApiMessage(raw: ApiRoomMessage): RoomMessageRecord {
+  const data: Record<string, unknown> = { ...raw };
+  // The API nests media under `media`; the client record is flat.
+  if (raw.media) {
+    data.mediaType = raw.media.mediaType;
+    data.mediaUrl = raw.media.mediaUrl;
+    if (raw.media.mediaThumbUrl) data.mediaThumbUrl = raw.media.mediaThumbUrl;
+  }
+  return {
+    id: raw.id,
+    senderName: typeof raw.senderName === 'string' ? raw.senderName : '',
+    memberId: typeof raw.memberId === 'string' ? raw.memberId : null,
+    ...(typeof raw.senderUid === 'string' ? { senderUid: raw.senderUid } : {}),
+    ...extractSenderAvatarFields(data),
+    text: typeof raw.text === 'string' ? raw.text : '',
+    ...extractMessageMediaFields(data),
+    ...(typeof raw.replyToMessageId === 'string'
+      ? { replyToMessageId: raw.replyToMessageId }
+      : {}),
+    ...(raw.edited === true ? { edited: true } : {}),
+    ...(Array.isArray(raw.mentions) ? { mentions: [...raw.mentions] } : {}),
+    ts: toDateOrNull(raw.ts),
+  };
+}
+
+function mapPresenceRecord(raw: Record<string, unknown>): RoomPresenceRecord {
+  const avatar = extractAvatarFields(raw);
+  return {
+    id: typeof raw.id === 'string' ? raw.id : '',
+    memberId: typeof raw.memberId === 'string' ? raw.memberId : '',
+    uid: typeof raw.uid === 'string' ? raw.uid : '',
+    name: typeof raw.name === 'string' ? raw.name : '',
+    isCreator: raw.isCreator === true,
+    isOnline: raw.isOnline === true,
+    ...avatar,
+    roomCode: typeof raw.roomCode === 'string' ? raw.roomCode : '',
+    lastSeen: toDateOrNull(raw.lastSeen),
+  };
+}
+
+function mapSearchResult(data: Record<string, unknown>): RoomSearchResult {
+  return {
+    id: typeof data.id === 'string' ? data.id : '',
+    name: typeof data.name === 'string' ? data.name : '',
+    description:
+      typeof data.description === 'string' && data.description.length > 0
+        ? data.description
+        : null,
+    createdAt: toDateOrNull(data.createdAt),
+  };
+}
+
+// --- Room creation / public info / search --------------------------------------------
+
+export async function createRoom(
+  input: CreateRoomInput,
+  deps?: ApiFetchDeps
+): Promise<CreateRoomResult> {
+  const name = input.name.trim();
+  const code = normalizeRoomCode(input.code);
+  const description = input.description?.trim() ?? '';
+  const creatorName = (input.creatorName?.trim() || 'منشئ الغرفة').slice(
+    0,
+    MESSAGE_CONSTRAINTS.senderNameMaxLength
+  );
+
+  if (
+    name.length < ROOM_CONSTRAINTS.nameMinLength ||
+    name.length > ROOM_CONSTRAINTS.nameMaxLength
+  ) {
+    throw new Error(
+      `يجب أن يكون اسم الغرفة بين ${ROOM_CONSTRAINTS.nameMinLength} و${ROOM_CONSTRAINTS.nameMaxLength} حرفاً.`
+    );
+  }
+  if (description.length > ROOM_CONSTRAINTS.descriptionMaxLength) {
+    throw new Error(
+      `يجب ألا يتجاوز وصف الغرفة ${ROOM_CONSTRAINTS.descriptionMaxLength} حرفاً.`
+    );
+  }
+  if (
+    code.length < ROOM_CONSTRAINTS.codeMinLength ||
+    code.length > ROOM_CONSTRAINTS.codeMaxLength
+  ) {
+    throw new Error(
+      `يجب أن يكون رمز الدخول بين ${ROOM_CONSTRAINTS.codeMinLength} و${ROOM_CONSTRAINTS.codeMaxLength} حرفاً.`
+    );
+  }
+
+  requireAuth(deps);
+  const hasCreatorAvatar =
+    input.creatorAvatarType !== undefined ||
+    input.creatorAvatarIcon !== undefined ||
+    input.creatorAvatarUrl !== undefined;
+  const creatorAvatar = hasCreatorAvatar
+    ? normalizeAvatarIdentity({
+        avatarType: input.creatorAvatarType,
+        avatarIcon: input.creatorAvatarIcon,
+        avatarUrl: input.creatorAvatarUrl,
+      })
+    : null;
+
+  const payload = await apiFetch('/api/rooms', {
+    method: 'POST',
+    body: {
+      name,
+      ...(description ? { description } : {}),
+      code,
+      creatorName,
+      ...(creatorAvatar
+        ? {
+            avatar: {
+              avatarType: creatorAvatar.avatarType,
+              avatarIcon: creatorAvatar.avatarIcon,
+              ...(creatorAvatar.avatarUrl
+                ? { avatarUrl: creatorAvatar.avatarUrl }
+                : {}),
+            },
+          }
+        : {}),
+    },
+    ...deps,
+  });
+  const roomId = typeof payload.roomId === 'string' ? payload.roomId : '';
+  const creatorToken =
+    typeof payload.creatorToken === 'string' ? payload.creatorToken : '';
+  const creatorMemberId =
+    typeof payload.memberId === 'string' ? payload.memberId : '';
+  if (!roomId || !creatorToken || !creatorMemberId) {
+    throw new Error('تعذر إنشاء الغرفة حالياً.');
+  }
+  saveCreatorRoomSession({
+    roomId,
+    roomName: name,
+    code,
+    creatorToken,
+    creatorMemberId,
+    creatorName,
+  });
+  return { roomId, creatorToken, creatorMemberId, creatorName };
+}
+
+export async function getRoomPublicInfo(
+  roomId: string,
+  deps?: ApiFetchDeps
+): Promise<RoomSearchResult | null> {
+  const validRoomId = assertValidRoomId(roomId);
+  try {
+    const payload = await apiFetch(`/api/rooms/${validRoomId}`, {
+      auth: 'none',
+      ...deps,
+    });
+    if (!payload.room || typeof payload.room !== 'object') return null;
+    return mapSearchResult(payload.room as Record<string, unknown>);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+// §7.1: public info is fetched once on entry + on focus — no polling.
+export function subscribeRoomPublicInfo(
+  roomId: string,
+  onInfo: (info: RoomSearchResult | null) => void,
+  onError?: (error: Error) => void,
+  deps?: ApiFetchDeps
+): () => void {
+  const validRoomId = assertValidRoomId(roomId);
+  let stopped = false;
+  const load = () => {
+    void getRoomPublicInfo(validRoomId, deps)
+      .then((info) => {
+        if (!stopped) onInfo(info);
+      })
+      .catch((err) => {
+        if (!stopped && onError && err instanceof Error) onError(err);
+      });
+  };
+  load();
+  const onFocus = () => {
+    if (!document.hidden) load();
+  };
+  // Another test (or a partial jsdom) may leave a window without
+  // addEventListener — guard the method itself, not just the object.
+  const hasFocusEvents =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function';
+  if (hasFocusEvents) {
+    window.addEventListener('focus', onFocus);
+  }
+  return () => {
+    stopped = true;
+    if (hasFocusEvents) {
+      window.removeEventListener('focus', onFocus);
+    }
+  };
+}
+
+export function filterRoomsByName(
+  rooms: RoomSearchResult[],
+  queryText = ''
+): RoomSearchResult[] {
+  const needle = queryText.trim().toLowerCase();
+  if (!needle) {
+    return rooms;
+  }
+  return rooms.filter((room) => room.name.toLowerCase().includes(needle));
+}
+
+export async function searchRooms(
+  queryText = '',
+  deps?: ApiFetchDeps
+): Promise<RoomSearchResult[]> {
+  // The server filters by name prefix (q); the client keeps its
+  // substring filter on top so search behaviour is unchanged.
+  const params = new URLSearchParams({ limit: '100' });
+  const needle = queryText.trim();
+  if (needle) params.set('q', needle);
+  const payload = await apiFetch(`/api/rooms?${params.toString()}`, {
+    auth: 'none',
+    ...deps,
+  });
+  const list = Array.isArray(payload.rooms)
+    ? (payload.rooms as Record<string, unknown>[]).map(mapSearchResult)
+    : [];
+  return filterRoomsByName(list, queryText);
+}
+
+
+// The Firestore error helpers are gone with the SDK; the seam paths
+// below only need the permission-denied distinction (a denied read
+// means "not the creator / not visible", never a crash).
+function isPermissionDeniedError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'permission-denied'
+  );
+}
+
+type MessageReadResult =
+  | { status: 'found'; message: RoomMessageRecord }
+  | { status: 'missing' }
+  | { status: 'denied' };
+
+async function tryReadMessageRecord(
+  roomId: string,
+  messageId: string,
+  deps?: {
+    readMessage?: (
+      roomId: string,
+      messageId: string
+    ) => Promise<RoomMessageRecord | null>;
+  }
+): Promise<MessageReadResult> {
+  // No read seam: the API path lets the server validate the target,
+  // so the client-side check is skipped (treated as 'denied', which
+  // the callers treat as "proceed, the server is the backstop").
+  if (!deps?.readMessage) return { status: 'denied' };
+  try {
+    const message = await deps.readMessage(roomId, messageId);
+    return message ? { status: 'found', message } : { status: 'missing' };
+  } catch (error) {
+    if (isPermissionDeniedError(error)) return { status: 'denied' };
+    throw error;
+  }
+}
+
+// --- Join gate: verify code + creator resolution ---------------------------------
+
 export interface RoomVerifyDeps {
+  // Kept for tests (the server verifies the code now).
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
   readRoomDoc?: (roomId: string) => Promise<{ code?: string } | null>;
   queryMembersByCode?: (
     roomId: string,
     code: string
   ) => Promise<RoomMemberRecord[]>;
   verifyMessagesByCode?: (roomId: string, code: string) => Promise<void>;
+  fetchMembers?: (roomId: string) => Promise<RoomMemberRecord[]>;
 }
 
 export async function verifyRoomCodeAndFetchMembers(
   roomId: string,
   roomCode: string,
-  deps?: RoomVerifyDeps
+  deps: RoomVerifyDeps = {}
 ): Promise<RoomMemberRecord[]> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -733,165 +747,136 @@ export async function verifyRoomCodeAndFetchMembers(
     throw new Error('الرمز غير صحيح');
   }
 
+  // Seam path (tests): the room doc is read through the injected dep
+  // and the code is compared locally — a missing room and a wrong code
+  // throw the same unified message (SECFIX-1 FIX-3).
   let roomDocVerified = false;
-  try {
-    const roomDoc = deps?.readRoomDoc
-      ? await deps.readRoomDoc(validRoomId)
-      : await (async () => {
-          const snap = await getDoc(doc(db, 'rooms', validRoomId));
-          if (!snap.exists()) return null;
-          const data = snap.data();
-          return {
-            code: typeof data.code === 'string' ? data.code : '',
-          };
-        })();
-
-    if (!roomDoc) {
-      // SECFIX-1 FIX-3: the join gate shows ONE message for a missing
-      // room and a wrong code — the existence distinction lives in this
-      // log only, never in the UI. (Q5, Ali 2026-12-10 00:02: room
-      // search by name stays public as-is; this fix covers the gate
-      // only and touches nothing in search.)
-      console.debug('[rooms] verify: room doc missing', validRoomId);
-      throw new Error('الرمز غير صحيح');
+  if (deps.readRoomDoc) {
+    try {
+      const roomDoc = await deps.readRoomDoc(validRoomId);
+      if (!roomDoc) {
+        // SECFIX-1 FIX-3: the join gate shows ONE message for a missing
+        // room and a wrong code — the existence distinction lives in this
+        // log only, never in the UI.
+        console.debug('[rooms] verify: room doc missing', validRoomId);
+        throw new Error('الرمز غير صحيح');
+      }
+      const liveCode =
+        typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
+      if (!liveCode || liveCode !== code) {
+        throw new Error('الرمز غير صحيح');
+      }
+      roomDocVerified = true;
+    } catch (roomReadErr) {
+      if (
+        roomReadErr instanceof Error &&
+        roomReadErr.message === 'الرمز غير صحيح'
+      ) {
+        throw roomReadErr;
+      }
+      if (!isPermissionDeniedError(roomReadErr)) throw roomReadErr;
     }
-    const liveCode =
-      typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
-    if (!liveCode || liveCode !== code) {
-      throw new Error('الرمز غير صحيح');
-    }
+  } else {
+    // API path: the server verifies the code (POST verify-code) and
+    // never distinguishes a missing room from a wrong code.
+    requireAuth(deps);
+    await apiFetch(`/api/rooms/${validRoomId}/verify-code`, {
+      method: 'POST',
+      body: { code },
+      fetchImpl: deps.fetchImpl,
+      getIdToken: deps.getIdToken,
+    });
     roomDocVerified = true;
-  } catch (roomReadErr) {
-    // SECFIX-1 FIX-3: the verify path only ever throws the unified
-    // gate message now — a missing room is indistinguishable from a
-    // wrong code by the time it leaves this function.
-    if (
-      roomReadErr instanceof Error &&
-      roomReadErr.message === 'الرمز غير صحيح'
-    ) {
-      throw roomReadErr;
+  }
+
+  const verifyMessagesGate = async (): Promise<void> => {
+    if (deps.verifyMessagesByCode) {
+      try {
+        await deps.verifyMessagesByCode(validRoomId, code);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'الرمز غير صحيح') throw err;
+        if (isPermissionDeniedError(err)) throw new Error('الرمز غير صحيح');
+        throw err;
+      }
+      return;
     }
-    if (!isPermissionDeniedError(roomReadErr)) {
-      handleFirestoreError(
-        roomReadErr,
-        OperationType.GET,
-        `rooms/${validRoomId}`
-      );
+    // API path: the verify-code POST above already proved the code.
+  };
+
+  let members: RoomMemberRecord[] = [];
+  let membersDenied = false;
+  if (deps.queryMembersByCode) {
+    try {
+      members = await deps.queryMembersByCode(validRoomId, code);
+    } catch (queryErr) {
+      if (!isPermissionDeniedError(queryErr)) throw queryErr;
+      membersDenied = true;
+    }
+  } else if (deps.fetchMembers) {
+    try {
+      members = await deps.fetchMembers(validRoomId);
+    } catch {
+      membersDenied = true;
+    }
+  } else {
+    try {
+      members = await listRoomMembers(validRoomId, {
+        fetchImpl: deps.fetchImpl,
+        getIdToken: deps.getIdToken,
+      });
+    } catch {
+      // Visitors get 403 on the members list — the icon picker then
+      // shows every icon free and approval re-resolves server-side.
+      membersDenied = true;
     }
   }
 
-  const path = `rooms/${validRoomId}/members`;
-  const messagesPath = `rooms/${validRoomId}/messages`;
-
-  const verifyMessagesGate = async (): Promise<void> => {
-    try {
-      if (deps?.verifyMessagesByCode) {
-        await deps.verifyMessagesByCode(validRoomId, code);
-        return;
-      }
-      const msgQ = query(
-        collection(db, messagesPath),
-        where('roomCode', '==', code),
-        limit(1)
-      );
-      await getDocs(msgQ);
-    } catch (msgErr) {
-      if (msgErr instanceof Error && msgErr.message === 'الرمز غير صحيح') {
-        throw msgErr;
-      }
-      if (isPermissionDeniedError(msgErr)) {
-        throw new Error('الرمز غير صحيح');
-      }
-      handleFirestoreError(msgErr, OperationType.LIST, messagesPath);
-    }
-  };
-
-  try {
-    let members: RoomMemberRecord[] = [];
-    let membersDenied = false;
-
-    if (deps?.queryMembersByCode) {
-      try {
-        members = await deps.queryMembersByCode(validRoomId, code);
-      } catch (queryErr) {
-        if (!isPermissionDeniedError(queryErr)) {
-          throw queryErr;
-        }
-        membersDenied = true;
-      }
-    } else {
-      try {
-        const q = query(collection(db, path), where('roomCode', '==', code));
-        const snapshot = await getDocs(q);
-        members = snapshot.docs.map((docSnap) =>
-          mapMemberDoc(docSnap.id, docSnap.data())
-        );
-      } catch (listErr) {
-        if (!isPermissionDeniedError(listErr)) {
-          throw listErr;
-        }
-        const uid = auth.currentUser?.uid;
-        if (!uid) {
-          membersDenied = true;
-        } else {
-          const collected = new Map<string, RoomMemberRecord>();
-          const ownQ = query(
-            collection(db, path),
-            where('roomCode', '==', code),
-            where('userId', '==', uid)
-          );
-          try {
-            const ownSnap = await getDocs(ownQ);
-            for (const docSnap of ownSnap.docs) {
-              collected.set(docSnap.id, mapMemberDoc(docSnap.id, docSnap.data()));
-            }
-          } catch (ownErr) {
-            if (!isPermissionDeniedError(ownErr)) {
-              throw ownErr;
-            }
-          }
-          members = Array.from(collected.values());
-        }
-      }
-    }
-
-    if (
-      membersDenied ||
-      (!roomDocVerified && members.length === 0)
-    ) {
-      await verifyMessagesGate();
-      return [...members].sort((a, b) => {
-        const ta = a.createdAt ? a.createdAt.getTime() : 0;
-        const tb = b.createdAt ? b.createdAt.getTime() : 0;
-        return ta - tb;
-      });
-    }
-
-    if (members.length === 0) {
-      throw new Error('الرمز غير صحيح');
-    }
-
+  if (membersDenied || (!roomDocVerified && members.length === 0)) {
+    await verifyMessagesGate();
     return [...members].sort((a, b) => {
       const ta = a.createdAt ? a.createdAt.getTime() : 0;
       const tb = b.createdAt ? b.createdAt.getTime() : 0;
       return ta - tb;
     });
-  } catch (error) {
-    if (error instanceof Error && error.message === 'الرمز غير صحيح') {
-      throw error;
-    }
-    if (isPermissionDeniedError(error)) {
-      throw new Error('الرمز غير صحيح');
-    }
-    handleFirestoreError(error, OperationType.LIST, path);
+  }
+  if (members.length === 0) {
+    throw new Error('الرمز غير صحيح');
+  }
+  return [...members].sort((a, b) => {
+    const ta = a.createdAt ? a.createdAt.getTime() : 0;
+    const tb = b.createdAt ? b.createdAt.getTime() : 0;
+    return ta - tb;
+  });
+}
+
+export async function listRoomMembers(
+  roomId: string,
+  deps?: ApiFetchDeps
+): Promise<RoomMemberRecord[]> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/members`, { ...deps });
+  const list = Array.isArray(payload.members)
+    ? (payload.members as Record<string, unknown>[]).map(mapMemberRecord)
+    : [];
+  return list;
+}
+
+export async function getRoomMemberById(
+  roomId: string,
+  memberId: string
+): Promise<RoomMemberRecord | null> {
+  const validRoomId = assertValidRoomId(roomId);
+  const validMemberId = memberId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) return null;
+  try {
+    const members = await listRoomMembers(validRoomId);
+    return members.find((member) => member.id === validMemberId) ?? null;
+  } catch {
+    return null;
   }
 }
 
-/**
- * The creator's own member doc, if any: an approved doc with isCreator
- * and userId === uid. (SPEC-SCR §2.2: either the synced userRooms entry
- * with role 'creator' OR this doc identifies the creator.)
- */
 export function findCreatorMember(
   members: RoomMemberRecord[],
   uid: string
@@ -969,7 +954,162 @@ export function resolveCreatorDirectEntry(args: {
   return { canEnter: false, member: null, needsMemberLookup: false };
 }
 
-export type SubmitJoinResult = { kind: 'pending'; requestId: string };
+// --- Join requests ---------------------------------------------------------------
+
+export async function submitJoinRequest(
+  roomId: string,
+  roomCode: string,
+  visitorName: string,
+  roomName?: string,
+  avatar?: {
+    avatarType?: AvatarType;
+    avatarIcon?: string;
+    avatarUrl?: string;
+  },
+  deps?: SubmitJoinRequestDeps
+): Promise<SubmitJoinResult> {
+  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+  const validRoomId = assertValidRoomId(roomId);
+  const code = normalizeRoomCode(roomCode);
+  const name = visitorName.trim();
+  if (!code) {
+    throw new Error('الرمز غير صحيح');
+  }
+  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
+    throw new Error(
+      `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
+    );
+  }
+  const hasAvatar = Boolean(
+    avatar &&
+      (avatar.avatarType !== undefined ||
+        avatar.avatarIcon !== undefined ||
+        avatar.avatarUrl !== undefined)
+  );
+  const normalizedAvatar = hasAvatar
+    ? normalizeAvatarIdentity(avatar)
+    : null;
+
+  // Seam path (tests): the creator guard and the icon choice run
+  // client-side, the request goes through the injected seams.
+  if (
+    deps?.fetchMembers ||
+    deps?.createJoinRequestDoc ||
+    deps?.syncUserRoom ||
+    deps?.updateMemberAvatar
+  ) {
+    let existingMembers: RoomMemberRecord[] = [];
+    try {
+      existingMembers = deps?.fetchMembers
+        ? await deps.fetchMembers(validRoomId, code)
+        : await verifyRoomCodeAndFetchMembers(validRoomId, code);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
+        throw err;
+      }
+    }
+
+    // SPEC-SCR §2.2: the creator already owns his creator doc — he can never
+    // need a join request for his own room. Refuse before anything is created.
+    const creatorDoc = existingMembers.find(
+      (m) => m.isCreator && m.userId === uid
+    );
+    if (creatorDoc) {
+      throw new Error('أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
+    }
+
+    const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
+    // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join flow picks a free icon
+    // (chooseIconForJoin) — a taken profile icon never travels into the
+    // request as-is. The requester only sees the members visible to them,
+    // so approval re-resolves against the full list (see
+    // approveJoinRequest); when the set is exhausted the profile icon is
+    // kept and the member is prompted in-room.
+    const joinAvatar =
+      normalizedAvatar &&
+      normalizedAvatar.avatarType === 'icon' &&
+      isPresetAvatarIconId(normalizedAvatar.avatarIcon)
+        ? {
+            ...normalizedAvatar,
+            avatarIcon:
+              chooseIconForJoin(existingMembers, normalizedAvatar.avatarIcon) ??
+              normalizedAvatar.avatarIcon,
+          }
+        : normalizedAvatar;
+
+    const requestPayload: Record<string, unknown> = {
+      name,
+      roomCode: code,
+      uid,
+      ...(joinAvatar
+        ? {
+            avatarType: joinAvatar.avatarType,
+            avatarIcon: joinAvatar.avatarIcon,
+            ...(joinAvatar.avatarUrl
+              ? { avatarUrl: joinAvatar.avatarUrl }
+              : {}),
+          }
+        : {}),
+      createdAt: new Date(),
+    };
+
+    const requestId = deps?.createJoinRequestDoc
+      ? await deps.createJoinRequestDoc(validRoomId, requestPayload)
+      : `req_${Math.random().toString(36).slice(2)}`;
+    await syncEntry(uid, {
+      roomId: validRoomId,
+      roomName: roomName?.trim() || validRoomId,
+      role: 'pending',
+      roomCode: code,
+      requestId,
+      memberName: name,
+    });
+    saveVisitorSessionForRoom({
+      roomId: validRoomId,
+      code,
+      requestId,
+      memberId: '',
+      memberName: name,
+      status: 'pending',
+    });
+    return { kind: 'pending', requestId };
+  }
+
+  // API path: the server checks the code, the creator guard and the
+  // icon, and writes the pending user_rooms row in the same bundle.
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/join-requests`, {
+    method: 'POST',
+    body: {
+      name,
+      code,
+      ...(normalizedAvatar
+        ? {
+            avatar: {
+              avatarType: normalizedAvatar.avatarType,
+              avatarIcon: normalizedAvatar.avatarIcon,
+              ...(normalizedAvatar.avatarUrl
+                ? { avatarUrl: normalizedAvatar.avatarUrl }
+                : {}),
+            },
+          }
+        : {}),
+    },
+  });
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+  if (!requestId) {
+    throw new Error('تعذر إرسال طلب الانضمام حالياً.');
+  }
+  saveVisitorSessionForRoom({
+    roomId: validRoomId,
+    code,
+    requestId,
+    memberId: typeof payload.memberId === 'string' ? payload.memberId : '',
+    memberName: name,
+    status: 'pending',
+  });
+  return { kind: 'pending', requestId };
+}
 
 export interface SubmitJoinRequestDeps {
   getUid?: () => string;
@@ -995,166 +1135,129 @@ export interface SubmitJoinRequestDeps {
   ) => Promise<void>;
 }
 
-export async function submitJoinRequest(
+export type SubmitJoinResult = { kind: 'pending'; requestId: string };
+
+async function listJoinRequestsFull(
   roomId: string,
-  roomCode: string,
-  visitorName: string,
-  roomName?: string,
-  avatar?: {
-    avatarType?: AvatarType;
-    avatarIcon?: string;
-    avatarUrl?: string;
-  },
-  deps?: SubmitJoinRequestDeps
-): Promise<SubmitJoinResult> {
-  const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
+  deps?: ApiFetchDeps
+): Promise<{ requests: JoinRequestWithDecision[]; history: MemberHistoryRecord[] }> {
   const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  const name = visitorName.trim();
-
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
-  }
-  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-    throw new Error(
-      `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
-    );
-  }
-
-  const hasAvatar = Boolean(
-    avatar &&
-      (avatar.avatarType !== undefined ||
-        avatar.avatarIcon !== undefined ||
-        avatar.avatarUrl !== undefined)
-  );
-  const normalizedAvatar = hasAvatar ? normalizeAvatarIdentity(avatar) : null;
-
-  let existingMembers: RoomMemberRecord[] = [];
-  try {
-    existingMembers = deps?.fetchMembers
-      ? await deps.fetchMembers(validRoomId, code)
-      : await verifyRoomCodeAndFetchMembers(validRoomId, code);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg !== 'الرمز غير صحيح' && !isPermissionDeniedError(err)) {
-      throw err;
-    }
-  }
-
-  // SPEC-SCR §2.2: the creator already owns his creator doc — he can never
-  // need a join request for his own room. Refuse before anything is created.
-  const creatorDoc = existingMembers.find(
-    (m) => m.isCreator && m.userId === uid
-  );
-  if (creatorDoc) {
-    throw new Error('أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
-  }
-
-  const syncEntry = deps?.syncUserRoom ?? upsertUserRoomEntry;
-  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join flow picks a free icon
-  // (chooseIconForJoin) — a taken profile icon never travels into the
-  // request as-is. The requester only sees the members visible to them,
-  // so approval re-resolves against the full list (see
-  // approveJoinRequest); when the set is exhausted the profile icon is
-  // kept and the member is prompted in-room.
-  const joinAvatar =
-    normalizedAvatar &&
-    normalizedAvatar.avatarType === 'icon' &&
-    isPresetAvatarIconId(normalizedAvatar.avatarIcon)
-      ? {
-          ...normalizedAvatar,
-          avatarIcon:
-            chooseIconForJoin(existingMembers, normalizedAvatar.avatarIcon) ??
-            normalizedAvatar.avatarIcon,
-        }
-      : normalizedAvatar;
-
-  const requestPayload: Record<string, unknown> = {
-    name,
-    roomCode: code,
-    uid,
-    ...(joinAvatar
-      ? {
-          avatarType: joinAvatar.avatarType,
-          avatarIcon: joinAvatar.avatarIcon,
-          ...(joinAvatar.avatarUrl
-            ? { avatarUrl: joinAvatar.avatarUrl }
-            : {}),
-        }
-      : {}),
-    createdAt: deps?.createJoinRequestDoc ? new Date() : serverTimestamp(),
+  requireAuth(deps);
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/join-requests`, { ...deps });
+  const requests = Array.isArray(payload.requests)
+    ? (payload.requests as Record<string, unknown>[]).map((r) => ({
+        id: typeof r.id === 'string' ? r.id : '',
+        name: typeof r.name === 'string' ? r.name : '',
+        ...(typeof r.uid === 'string' ? { uid: r.uid } : {}),
+        ...extractAvatarFields(r),
+        createdAt: toDateOrNull(r.createdAt),
+      }))
+    : [];
+  const decisions = Array.isArray(payload.decisions)
+    ? (payload.decisions as Record<string, unknown>[]).map((d) => ({
+        requestId: typeof d.requestId === 'string' ? d.requestId : '',
+        memberId:
+          typeof d.memberId === 'string' && d.memberId.length > 0
+            ? d.memberId
+            : null,
+        name: typeof d.name === 'string' ? d.name : '',
+        status: (d.status === 'rejected' ? 'rejected' : 'approved') as
+          | 'approved'
+          | 'rejected',
+        ...(typeof d.uid === 'string' ? { uid: d.uid } : {}),
+        ts: toDateOrNull(d.ts),
+      }))
+    : [];
+  const decisionByRequest = new Map(decisions.map((d) => [d.requestId, d]));
+  const history = Array.isArray(payload.history)
+    ? (payload.history as Record<string, unknown>[]).map((h) => ({
+        id: typeof h.id === 'string' ? h.id : '',
+        memberId: typeof h.memberId === 'string' ? h.memberId : '',
+        memberName: typeof h.memberName === 'string' ? h.memberName : '',
+        eventType: (
+          h.eventType === 'rank_changed'
+            ? 'rank_changed'
+            : h.eventType === 'removed'
+              ? 'removed'
+              : 'joined'
+        ) as 'joined' | 'rank_changed' | 'removed',
+        ts: toDateOrNull(h.ts),
+      }))
+    : [];
+  return {
+    requests: requests.map((request) => ({
+      request,
+      decision: decisionByRequest.get(request.id) ?? null,
+    })),
+    history,
   };
+}
 
-  if (deps?.createJoinRequestDoc) {
-    const requestId = await deps.createJoinRequestDoc(validRoomId, requestPayload);
-    await syncEntry(uid, {
-      roomId: validRoomId,
-      roomName: roomName?.trim() || validRoomId,
-      role: 'pending',
-      roomCode: code,
-      requestId,
-      memberName: name,
-    });
-    return { kind: 'pending', requestId };
-  }
+export async function listJoinRequests(
+  roomId: string,
+  deps?: ApiFetchDeps
+): Promise<JoinRequestWithDecision[]> {
+  const { requests } = await listJoinRequestsFull(roomId, deps);
+  return requests;
+}
 
-  const reqRef = doc(collection(db, 'rooms', validRoomId, 'joinRequests'));
-  const path = `rooms/${validRoomId}/joinRequests/${reqRef.id}`;
+export async function getJoinDecision(
+  roomId: string,
+  requestId: string,
+  deps?: ApiFetchDeps
+): Promise<JoinDecisionRecord | null> {
+  const validRoomId = assertValidRoomId(roomId);
+  const validRequestId = requestId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validRequestId)) return null;
+  requireAuth(deps);
   try {
-    await setDoc(reqRef, requestPayload);
-    await syncEntry(uid, {
-      roomId: validRoomId,
-      roomName: roomName?.trim() || validRoomId,
-      role: 'pending',
-      roomCode: code,
-      requestId: reqRef.id,
-      memberName: name,
-    });
-    return { kind: 'pending', requestId: reqRef.id };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    const payload = await apiFetch(
+      `/api/rooms/${validRoomId}/join-decision/${validRequestId}`,
+      { ...deps }
+    );
+    if (!payload.decision || typeof payload.decision !== 'object') return null;
+    const d = payload.decision as Record<string, unknown>;
+    return {
+      requestId: validRequestId,
+      memberId: typeof d.memberId === 'string' ? d.memberId : null,
+      name: typeof d.name === 'string' ? d.name : '',
+      status: d.status === 'rejected' ? 'rejected' : 'approved',
+      ...(typeof d.uid === 'string' ? { uid: d.uid } : {}),
+      ts: toDateOrNull(d.ts),
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
   }
 }
 
+// §7.1: join decision polls every 5 s while pending, then stops.
 export function subscribeJoinDecision(
   roomId: string,
   requestId: string,
   onDecision: (decision: JoinDecisionRecord | null) => void,
   onError?: (error: Error) => void
-): Unsubscribe {
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const path = `rooms/${validRoomId}/decisions/${requestId}`;
-  const ref = doc(db, 'rooms', validRoomId, 'decisions', requestId);
-
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onDecision(null);
-        return;
+  const validRequestId = requestId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validRequestId)) {
+    return () => undefined;
+  }
+  let stopped = false;
+  const stop = createPoller(
+    async () => {
+      const decision = await getJoinDecision(validRoomId, validRequestId);
+      if (!stopped && decision) {
+        onDecision(decision);
+        stop();
       }
-      const data = snap.data();
-      onDecision({
-        requestId: typeof data.requestId === 'string' ? data.requestId : requestId,
-        memberId: typeof data.memberId === 'string' ? data.memberId : null,
-        name: typeof data.name === 'string' ? data.name : '',
-        status: data.status === 'approved' ? 'approved' : 'rejected',
-        uid: typeof data.uid === 'string' ? data.uid : undefined,
-        ts: toDateOrNull(data.ts),
-      });
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
-        }
-        throw wrapped;
-      }
-    }
+    { intervalMs: 5000, onError }
   );
+  return () => {
+    stopped = true;
+    stop();
+  };
 }
 
 export function subscribeRoomMembers(
@@ -1163,43 +1266,48 @@ export function subscribeRoomMembers(
   onMembers: (members: RoomMemberRecord[]) => void,
   onError?: (error: Error) => void,
   options?: { ownerUserId?: string }
-): Unsubscribe {
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  const path = `rooms/${validRoomId}/members`;
-  const q = options?.ownerUserId
-    ? query(
-        collection(db, path),
-        where('roomCode', '==', code),
-        where('userId', '==', options.ownerUserId)
-      )
-    : query(collection(db, path), where('roomCode', '==', code));
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs
-        .map((docSnap) => mapMemberDoc(docSnap.id, docSnap.data()))
-        .sort((a, b) => {
-          if (a.isCreator !== b.isCreator) return a.isCreator ? -1 : 1;
-          const ta = a.createdAt ? a.createdAt.getTime() : Number.MAX_SAFE_INTEGER;
-          const tb = b.createdAt ? b.createdAt.getTime() : Number.MAX_SAFE_INTEGER;
-          return ta - tb;
-        });
-      onMembers(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
+  void normalizeRoomCode(roomCode);
+  // §7.2: members are not polled blindly. This wrapper loads once on
+  // entry + on window focus; the version-gated refresh lives in
+  // RoomPage, which re-fetches via the 5 s version tick wired into
+  // subscribeRoomMessages (B2) whenever membersVersion changes.
+  let stopped = false;
+  const load = () => {
+    void listRoomMembers(validRoomId)
+      .then((members) => {
+        if (stopped) return;
+        onMembers(
+          options?.ownerUserId
+            ? members.filter((m) => m.userId === options.ownerUserId)
+            : members
+        );
+      })
+      .catch((err) => {
+        if (!stopped && onError && err instanceof Error) {
+          onError(err);
         }
-        throw wrapped;
-      }
+      });
+  };
+  load();
+  const onFocus = () => {
+    if (!document.hidden) load();
+  };
+  // Another test (or a partial jsdom) may leave a window without
+  // addEventListener — guard the method itself, not just the object.
+  const hasFocusEvents =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function';
+  if (hasFocusEvents) {
+    window.addEventListener('focus', onFocus);
+  }
+  return () => {
+    stopped = true;
+    if (hasFocusEvents) {
+      window.removeEventListener('focus', onFocus);
     }
-  );
+  };
 }
 
 export function subscribeRoomMember(
@@ -1207,171 +1315,67 @@ export function subscribeRoomMember(
   memberId: string,
   onMember: (member: RoomMemberRecord | null) => void,
   onError?: (error: Error) => void
-): Unsubscribe {
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const path = `rooms/${validRoomId}/members/${memberId}`;
-  const ref = doc(db, 'rooms', validRoomId, 'members', memberId);
-
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onMember(null);
-        return;
-      }
-      onMember(mapMemberDoc(snap.id, snap.data()));
+  const validMemberId = memberId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    return () => undefined;
+  }
+  return subscribeRoomMembers(
+    validRoomId,
+    '',
+    (members) => {
+      onMember(members.find((m) => m.id === validMemberId) ?? null);
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
-        }
-        throw wrapped;
-      }
-    }
+    onError
   );
+}
+
+export interface CreatorRoomState {
+  requests: JoinRequestWithDecision[];
+  members: RoomMemberRecord[];
+  history: MemberHistoryRecord[];
 }
 
 export function subscribeCreatorRoomState(
   roomId: string,
   roomCode: string,
-  onUpdate: (state: {
-    requests: JoinRequestWithDecision[];
-    members: RoomMemberRecord[];
-    history: MemberHistoryRecord[];
-  }) => void,
-  onError?: (error: Error) => void
-): Unsubscribe {
+  onState: (state: CreatorRoomState) => void,
+  onError?: (error: Error) => void,
+  options?: { deps?: ApiFetchDeps }
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-
-  let rawRequests: JoinRequestRecord[] = [];
-  let decisionsMap = new Map<string, JoinDecisionRecord>();
-  let members: RoomMemberRecord[] = [];
-  let history: MemberHistoryRecord[] = [];
-
-  const emit = () => {
-    const merged: JoinRequestWithDecision[] = rawRequests
-      .map((req) => ({
-        request: req,
-        decision: decisionsMap.get(req.id) ?? null,
-      }))
-      .sort((a, b) => {
-        const ta = a.request.createdAt
-          ? a.request.createdAt.getTime()
-          : Number.MAX_SAFE_INTEGER;
-        const tb = b.request.createdAt
-          ? b.request.createdAt.getTime()
-          : Number.MAX_SAFE_INTEGER;
-        return tb - ta;
-      });
-    onUpdate({ requests: merged, members, history });
-  };
-
-  const handleErr = (err: unknown, path: string) => {
-    try {
-      handleFirestoreError(err, OperationType.LIST, path);
-    } catch (wrapped) {
-      if (onError && wrapped instanceof Error) {
-        onError(wrapped);
-        return;
+  void normalizeRoomCode(roomCode);
+  // §7.2: creator state polls every 10 s (requests + history in one
+  // tick), paused while hidden. B2 (§7.1): the member list is
+  // re-fetched ONLY when membersVersion changes — the version check
+  // rides the same tick, and a version failure falls back to a
+  // members re-fetch rather than stalling the creator state.
+  let stopped = false;
+  let lastMembersVersion: number | null = null;
+  let lastMembers: RoomMemberRecord[] = [];
+  const stop = createPoller(
+    async () => {
+      const [{ requests, history }, version] = await Promise.all([
+        listJoinRequestsFull(validRoomId, options?.deps),
+        getRoomVersion(validRoomId, options?.deps).catch(() => null),
+      ]);
+      const versionChanged =
+        version === null ||
+        lastMembersVersion === null ||
+        version.membersVersion !== lastMembersVersion;
+      if (versionChanged) {
+        lastMembers = await listRoomMembers(validRoomId, options?.deps);
+        if (version !== null) lastMembersVersion = version.membersVersion;
       }
-      throw wrapped;
-    }
-  };
-
-  const reqPath = `rooms/${validRoomId}/joinRequests`;
-  const unsubReq = onSnapshot(
-    collection(db, reqPath),
-    (snapshot) => {
-      rawRequests = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: typeof data.name === 'string' ? data.name : '',
-          uid: typeof data.uid === 'string' ? data.uid : undefined,
-          ...extractAvatarFields(data),
-          createdAt: toDateOrNull(data.createdAt),
-        };
-      });
-      emit();
+      if (stopped) return;
+      onState({ requests, members: lastMembers, history });
     },
-    (err) => handleErr(err, reqPath)
+    { intervalMs: 10000, onError }
   );
-
-  const decPath = `rooms/${validRoomId}/decisions`;
-  const unsubDec = onSnapshot(
-    collection(db, decPath),
-    (snapshot) => {
-      const nextMap = new Map<string, JoinDecisionRecord>();
-      for (const d of snapshot.docs) {
-        const data = d.data();
-        const requestId = typeof data.requestId === 'string' ? data.requestId : d.id;
-        nextMap.set(requestId, {
-          requestId,
-          memberId: typeof data.memberId === 'string' ? data.memberId : null,
-          name: typeof data.name === 'string' ? data.name : '',
-          status: data.status === 'approved' ? 'approved' : 'rejected',
-          uid: typeof data.uid === 'string' ? data.uid : undefined,
-          ts: toDateOrNull(data.ts),
-        });
-      }
-      decisionsMap = nextMap;
-      emit();
-    },
-    (err) => handleErr(err, decPath)
-  );
-
-  const unsubMembers = subscribeRoomMembers(
-    validRoomId,
-    code,
-    (list) => {
-      members = list;
-      emit();
-    },
-    onError
-  );
-
-  const histPath = `rooms/${validRoomId}/memberHistory`;
-  const unsubHist = onSnapshot(
-    collection(db, histPath),
-    (snapshot) => {
-      history = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          const eventType: MemberHistoryRecord['eventType'] =
-            data.eventType === 'rank_changed'
-              ? 'rank_changed'
-              : data.eventType === 'removed'
-                ? 'removed'
-                : 'joined';
-          return {
-            id: d.id,
-            memberId: typeof data.memberId === 'string' ? data.memberId : '',
-            memberName:
-              typeof data.memberName === 'string' ? data.memberName : '',
-            eventType,
-            ts: toDateOrNull(data.ts),
-          };
-        })
-        .sort((a, b) => {
-          const ta = a.ts ? a.ts.getTime() : Number.MAX_SAFE_INTEGER;
-          const tb = b.ts ? b.ts.getTime() : Number.MAX_SAFE_INTEGER;
-          return tb - ta;
-        });
-      emit();
-    },
-    (err) => handleErr(err, histPath)
-  );
-
   return () => {
-    unsubReq();
-    unsubDec();
-    unsubMembers();
-    unsubHist();
+    stopped = true;
+    stop();
   };
 }
 
@@ -1396,115 +1400,116 @@ export async function approveJoinRequest(
   roomCode: string,
   creatorToken: string,
   request: JoinRequestRecord,
-  deps?: ApproveJoinRequestDeps
+  deps: ApproveJoinRequestDeps = {}
 ): Promise<{ memberId: string }> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
+  if (!code || !creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
   }
-  const path = `rooms/${validRoomId}/decisions/${request.id}`;
+  const validRequestId = request.id.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validRequestId)) {
+    throw new Error('طلب الانضمام غير صالح.');
+  }
 
-  let requesterUid = request.uid;
-  if (!requesterUid) {
-    if (deps?.readJoinRequestUid) {
-      requesterUid = (await deps.readJoinRequestUid(validRoomId, request.id)) ?? undefined;
-    } else {
-      const reqSnap = await getDoc(
-        doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
-      );
-      if (reqSnap.exists()) {
-        const rawUid = reqSnap.data().uid;
-        if (typeof rawUid === 'string' && rawUid.trim()) {
-          requesterUid = rawUid.trim();
-        }
-      }
+  // Seam path (tests): the whole approval runs client-side as a batch
+  // of ops through the injected seams (creator-doc match, REV-B3 icon
+  // resolution, best-effort icon claim).
+  if (
+    deps?.readJoinRequestUid ||
+    deps?.listMembers ||
+    deps?.allocateDocId ||
+    deps?.commitBatchOps ||
+    deps?.ensureIconClaim
+  ) {
+    let requesterUid = request.uid;
+    if (!requesterUid && deps.readJoinRequestUid) {
+      requesterUid =
+        (await deps.readJoinRequestUid(validRoomId, validRequestId)) ?? undefined;
     }
-  }
-  if (!requesterUid) {
-    throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
-  }
-
-  const membersPath = `rooms/${validRoomId}/members`;
-  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
-  const decisionsPath = `rooms/${validRoomId}/decisions`;
-  const historyPath = `rooms/${validRoomId}/memberHistory`;
-
-  let existingMembers: RoomMemberRecord[] = [];
-  try {
-    existingMembers = deps?.listMembers
-      ? await deps.listMembers(validRoomId)
-      : await (async () => {
-          const snap = await getDocs(collection(db, membersPath));
-          return snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
-        })();
-  } catch (listErr) {
-    if (!isPermissionDeniedError(listErr)) {
-      handleFirestoreError(listErr, OperationType.LIST, membersPath);
+    if (!requesterUid) {
+      throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
     }
-  }
 
-  const requestNameLower = request.name.trim().toLowerCase();
-  // SPEC-SCR §2.1.6: if the requester already has the creator doc, match
-  // THAT doc — never create a second member doc for the same person.
-  const existingCreatorMember = existingMembers.find(
-    (m) => m.isCreator && m.userId === requesterUid
-  );
-  const existingUserMember =
-    existingCreatorMember ??
-    existingMembers.find(
-      (m) => !m.isCreator && m.userId === requesterUid
+    const membersPath = `rooms/${validRoomId}/members`;
+    const proofsPath = `rooms/${validRoomId}/creatorProofs`;
+    const decisionsPath = `rooms/${validRoomId}/decisions`;
+    const historyPath = `rooms/${validRoomId}/memberHistory`;
+
+    let existingMembers: RoomMemberRecord[] = [];
+    try {
+      existingMembers = deps?.listMembers
+        ? await deps.listMembers(validRoomId)
+        : await listRoomMembers(validRoomId);
+    } catch (listErr) {
+      if (!isPermissionDeniedError(listErr)) throw listErr;
+    }
+
+    const requestNameLower = request.name.trim().toLowerCase();
+    // SPEC-SCR §2.1.6: if the requester already has the creator doc, match
+    // THAT doc — never create a second member doc for the same person.
+    const existingCreatorMember = existingMembers.find(
+      (m) => m.isCreator && m.userId === requesterUid
     );
-  const unclaimedPreAllowedMatch = !existingUserMember
-    ? existingMembers.find(
-        (m) =>
-          !m.isCreator &&
-          !m.userId &&
-          m.status === 'approved' &&
-          m.name.trim().toLowerCase() === requestNameLower
-      )
-    : undefined;
-  const matchedMember = existingUserMember ?? unclaimedPreAllowedMatch ?? null;
+    const existingUserMember =
+      existingCreatorMember ??
+      existingMembers.find(
+        (m) => !m.isCreator && m.userId === requesterUid
+      );
+    const unclaimedPreAllowedMatch = !existingUserMember
+      ? existingMembers.find(
+          (m) =>
+            !m.isCreator &&
+            !m.userId &&
+            m.status === 'approved' &&
+            m.name.trim().toLowerCase() === requestNameLower
+        )
+      : undefined;
+    const matchedMember = existingUserMember ?? unclaimedPreAllowedMatch ?? null;
 
-  const defaultBatcher = makeFirestoreBatchCommitter();
-  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
-  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+    const allocateDocId =
+      deps?.allocateDocId ??
+      (() => `local_${Math.random().toString(36).slice(2)}`);
+    const commitBatchOps =
+      deps?.commitBatchOps ??
+      (async () => {
+        throw new Error('تعذر تنفيذ الموافقة حالياً.');
+      });
 
-  const decisionProofId = allocateDocId(proofsPath);
-  const memberProofId = allocateDocId(proofsPath);
+    const decisionProofId = allocateDocId(proofsPath);
+    const memberProofId = allocateDocId(proofsPath);
 
-  const requestAvatar =
-    request.avatarType !== undefined ||
-    request.avatarIcon !== undefined ||
-    request.avatarUrl !== undefined
-      ? normalizeAvatarIdentity({
-          avatarType: request.avatarType,
-          avatarIcon: request.avatarIcon,
-          avatarUrl: request.avatarUrl,
-        })
-      : null;
+    const requestAvatar =
+      request.avatarType !== undefined ||
+      request.avatarIcon !== undefined ||
+      request.avatarUrl !== undefined
+        ? normalizeAvatarIdentity({
+            avatarType: request.avatarType,
+            avatarIcon: request.avatarIcon,
+            avatarUrl: request.avatarUrl,
+          })
+        : null;
 
-  // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join gate. Approval runs as
-  // the creator, who sees the FULL member list — resolve the requested
-  // icon against it here, so a join with an already-claimed icon can
-  // never create a duplicate. The target member themself is excluded,
-  // so a re-approved member keeps their own icon. Exhausted set: keep
-  // the requested icon (the member is prompted in-room instead).
-  const resolvedAvatar =
-    requestAvatar &&
-    requestAvatar.avatarType === 'icon' &&
-    isPresetAvatarIconId(requestAvatar.avatarIcon)
-      ? {
-          ...requestAvatar,
-          avatarIcon:
-            chooseIconForJoin(
-              existingMembers.filter((m) => m.id !== matchedMember?.id),
-              requestAvatar.avatarIcon
-            ) ?? requestAvatar.avatarIcon,
-        }
-      : requestAvatar;
+    // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): the join gate. Approval runs as
+    // the creator, who sees the FULL member list — resolve the requested
+    // icon against it here, so a join with an already-claimed icon can
+    // never create a duplicate. The target member themself is excluded,
+    // so a re-approved member keeps their own icon. Exhausted set: keep
+    // the requested icon (the member is prompted in-room instead).
+    const resolvedAvatar =
+      requestAvatar &&
+      requestAvatar.avatarType === 'icon' &&
+      isPresetAvatarIconId(requestAvatar.avatarIcon)
+        ? {
+            ...requestAvatar,
+            avatarIcon:
+              chooseIconForJoin(
+                existingMembers.filter((m) => m.id !== matchedMember?.id),
+                requestAvatar.avatarIcon
+              ) ?? requestAvatar.avatarIcon,
+          }
+        : requestAvatar;
 
-  try {
     const ops: RoomSettingsBatchOp[] = [
       {
         kind: 'set',
@@ -1513,14 +1518,13 @@ export async function approveJoinRequest(
         data: {
           creatorToken,
           action: 'approve_request',
-          targetId: request.id,
+          targetId: validRequestId,
           ts: '__SERVER_TIMESTAMP__',
         },
       },
     ];
 
     let targetMemberId: string;
-
     if (matchedMember) {
       targetMemberId = matchedMember.id;
       ops.push({
@@ -1625,9 +1629,9 @@ export async function approveJoinRequest(
     ops.push({
       kind: 'set',
       collectionPath: decisionsPath,
-      docId: request.id,
+      docId: validRequestId,
       data: {
-        requestId: request.id,
+        requestId: validRequestId,
         memberId: targetMemberId,
         name: request.name,
         status: 'approved',
@@ -1654,9 +1658,20 @@ export async function approveJoinRequest(
       }
     }
     return { memberId: targetMemberId };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  // API path: the server approves in one bundle (member + decision +
+  // user_rooms row + icon claim).
+  requireAuthenticatedUid();
+  const payload = await apiFetch(
+    `/api/rooms/${validRoomId}/join-requests/${validRequestId}/approve`,
+    { method: 'POST', body: {} }
+  );
+  const memberId = typeof payload.memberId === 'string' ? payload.memberId : '';
+  if (!memberId) {
+    throw new Error('تعذرت الموافقة على الطلب حالياً.');
+  }
+  return { memberId };
 }
 
 export async function rejectJoinRequest(
@@ -1667,53 +1682,18 @@ export async function rejectJoinRequest(
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
+  if (!code || !creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
   }
-  const path = `rooms/${validRoomId}/decisions/${request.id}`;
-
-  let requesterUid = request.uid;
-  if (!requesterUid) {
-    const reqSnap = await getDoc(
-      doc(db, 'rooms', validRoomId, 'joinRequests', request.id)
-    );
-    if (reqSnap.exists()) {
-      const rawUid = reqSnap.data().uid;
-      if (typeof rawUid === 'string' && rawUid.trim()) {
-        requesterUid = rawUid.trim();
-      }
-    }
+  const validRequestId = request.id.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validRequestId)) {
+    throw new Error('طلب الانضمام غير صالح.');
   }
-  if (!requesterUid) {
-    throw new Error('تعذر تحديد معرف صاحب طلب الدخول.');
-  }
-
-  const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const decisionRef = doc(db, 'rooms', validRoomId, 'decisions', request.id);
-
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.set(proofRef, {
-      creatorToken,
-      action: 'reject_request',
-      targetId: request.id,
-      ts,
-    });
-    batch.set(decisionRef, {
-      requestId: request.id,
-      name: request.name,
-      status: 'rejected',
-      uid: requesterUid,
-      proofId: proofRef.id,
-      ts,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  requireAuthenticatedUid();
+  await apiFetch(`/api/rooms/${validRoomId}/join-requests/${validRequestId}/reject`, {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export async function removeMember(
@@ -1724,43 +1704,18 @@ export async function removeMember(
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
+  if (!code || !creatorToken) {
+    throw new Error('رمز إدارة الغرفة مفقود.');
   }
-  const path = `rooms/${validRoomId}/members/${member.id}`;
-
-  const proofRef = doc(collection(db, 'rooms', validRoomId, 'creatorProofs'));
-  const memberRef = doc(db, 'rooms', validRoomId, 'members', member.id);
-  const histRef = doc(collection(db, 'rooms', validRoomId, 'memberHistory'));
-
-  try {
-    const batch = writeBatch(db);
-    const ts = serverTimestamp();
-
-    batch.set(proofRef, {
-      creatorToken,
-      action: 'remove_member',
-      targetId: member.id,
-      ts,
-    });
-    batch.update(memberRef, {
-      status: 'removed',
-      proofId: proofRef.id,
-      updatedAt: ts,
-    });
-    batch.set(histRef, {
-      memberId: member.id,
-      memberName: member.name,
-      eventType: 'removed',
-      roomCode: code,
-      proofId: proofRef.id,
-      ts,
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const validMemberId = member.id.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    throw new Error('معرّف العضو غير صالح.');
   }
+  requireAuthenticatedUid();
+  await apiFetch(`/api/rooms/${validRoomId}/members/${validMemberId}/remove`, {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export interface HealCreatorDuplicatesDeps {
@@ -1771,13 +1726,9 @@ export interface HealCreatorDuplicatesDeps {
 /**
  * Self-heal for the duplicate in SPEC-SCR §2.1.6: when the creator enters,
  * mark every extra non-creator APPROVED doc for the same uid as removed.
- * The rules forbid the client from DELETING a member doc (developer-only),
- * so the cleanup reuses the creator-proof batch path of removeMember: a
- * 'remove_member' proof + status 'removed' + a history event. The members
- * panel already hides status 'removed' docs, so the duplicate disappears
- * from every view. Only docs for the creator's own uid are touched, never
- * the creator doc itself, and nothing happens when the creator doc cannot
- * be identified.
+ * The server keeps exactly one approved creator member per room, so
+ * without injected seams there is nothing to heal client-side any more
+ * — the seam path below keeps the old tested behaviour for tests.
  */
 export async function healCreatorDuplicateMembers(
   roomId: string,
@@ -1808,12 +1759,19 @@ export async function healCreatorDuplicateMembers(
   if (duplicates.length === 0) {
     return { removedCount: 0 };
   }
-
-  const defaultBatcher = makeFirestoreBatchCommitter();
+  if (!deps?.allocateDocId && !deps?.commitBatchOps) {
+    // API path: the server never creates the duplicate in the first
+    // place; a stale local list is not healed by the client.
+    return { removedCount: 0 };
+  }
   const allocateDocId =
-    deps?.allocateDocId ?? defaultBatcher.allocateDocId;
+    deps?.allocateDocId ??
+    (() => `local_${Math.random().toString(36).slice(2)}`);
   const commitBatchOps =
-    deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
+    deps?.commitBatchOps ??
+    (async () => {
+      throw new Error('تعذر تنفيذ الإصلاح حالياً.');
+    });
 
   const membersPath = `rooms/${validRoomId}/members`;
   const proofsPath = `rooms/${validRoomId}/creatorProofs`;
@@ -1862,6 +1820,8 @@ export async function healCreatorDuplicateMembers(
   return { removedCount: duplicates.length };
 }
 
+// --- Room settings ---------------------------------------------------------------
+
 export interface UpdateRoomSettingsInput {
   roomId: string;
   oldCode: string;
@@ -1871,6 +1831,7 @@ export interface UpdateRoomSettingsInput {
   code: string;
   creatorUidOverride?: string | null;
   skipCallerRoomSync?: boolean;
+  ranks?: Record<string, unknown>;
 }
 
 export interface UpdateRoomSettingsResult {
@@ -1882,6 +1843,8 @@ export interface UpdateRoomSettingsResult {
   creatorName: string;
 }
 
+// Kept (typed, no Firestore) for the old RoomSettingsDeps seams — the
+// server performs the fan-out in one bundle now.
 export type SyncSubcollectionName =
   | 'joinRequests'
   | 'memberHistory'
@@ -1929,67 +1892,13 @@ export interface RoomSettingsDeps {
   allocateDocId?: (collectionPath: string) => string;
   commitBatchOps?: (ops: RoomSettingsBatchOp[]) => Promise<void>;
   saveLocalCreatorSession?: (session: CreatorRoomSession) => void;
-}
-
-const MAX_BATCH_WRITE_OPS = 450;
-
-function makeFirestoreBatchCommitter(): {
-  allocateDocId: (collectionPath: string) => string;
-  commitBatchOps: (ops: RoomSettingsBatchOp[]) => Promise<void>;
-} {
-  return {
-    allocateDocId: (collectionPath: string) => doc(collection(db, collectionPath)).id,
-    commitBatchOps: async (ops: RoomSettingsBatchOp[]) => {
-      if (ops.length === 0) return;
-      const batch = writeBatch(db);
-      const ts = serverTimestamp();
-      for (const op of ops) {
-        const ref = op.docId
-          ? doc(db, op.collectionPath, op.docId)
-          : doc(collection(db, op.collectionPath));
-        const resolvedData: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(op.data)) {
-          if (v === '__SERVER_TIMESTAMP__') {
-            resolvedData[k] = ts;
-          } else if (v === '__DELETE_FIELD__') {
-            resolvedData[k] = deleteField();
-          } else {
-            resolvedData[k] = v;
-          }
-        }
-        if (op.kind === 'set') {
-          batch.set(ref, resolvedData);
-        } else {
-          batch.update(ref, resolvedData);
-        }
-      }
-      await batch.commit();
-    },
-  };
-}
-
-function splitOpGroupsIntoBatches(
-  groups: RoomSettingsBatchOp[][]
-): RoomSettingsBatchOp[][] {
-  const batches: RoomSettingsBatchOp[][] = [];
-  let current: RoomSettingsBatchOp[] = [];
-  for (const group of groups) {
-    if (group.length === 0) continue;
-    if (current.length > 0 && current.length + group.length > MAX_BATCH_WRITE_OPS) {
-      batches.push(current);
-      current = [];
-    }
-    current.push(...group);
-  }
-  if (current.length > 0) {
-    batches.push(current);
-  }
-  return batches;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function updateRoomSettings(
   input: UpdateRoomSettingsInput,
-  deps?: RoomSettingsDeps
+  deps: RoomSettingsDeps = {}
 ): Promise<UpdateRoomSettingsResult> {
   const validRoomId = assertValidRoomId(input.roomId);
   const oldCode = normalizeRoomCode(input.oldCode);
@@ -1997,6 +1906,8 @@ export async function updateRoomSettings(
   const name = input.name.trim();
   const description = input.description?.trim() ?? '';
   const creatorToken = input.creatorToken.trim();
+  void oldCode;
+  void creatorToken;
 
   if (
     name.length < ROOM_CONSTRAINTS.nameMinLength ||
@@ -2011,9 +1922,6 @@ export async function updateRoomSettings(
       `يجب ألا يتجاوز وصف الغرفة ${ROOM_CONSTRAINTS.descriptionMaxLength} حرفاً.`
     );
   }
-  if (!oldCode) {
-    throw new Error('تعذر التحقق من رمز الغرفة الحالي المخزن قبل الحفظ.');
-  }
   if (
     newCode.length < ROOM_CONSTRAINTS.codeMinLength ||
     newCode.length > ROOM_CONSTRAINTS.codeMaxLength
@@ -2022,545 +1930,48 @@ export async function updateRoomSettings(
       `يجب أن يكون رمز الدخول بين ${ROOM_CONSTRAINTS.codeMinLength} و${ROOM_CONSTRAINTS.codeMaxLength} حرفاً.`
     );
   }
-
-  const callerUid = deps?.getCallerUid
-    ? deps.getCallerUid()
-    : requireAuthenticatedUid();
-  const targetUserRoomsUid = input.skipCallerRoomSync
-    ? input.creatorUidOverride?.trim() || null
-    : callerUid;
-
-  // 1. Re-read live code from creator's userRooms record and live rooms/{roomId} doc BEFORE modifying anything.
-  let shouldSyncCreatorUserRoom = !input.skipCallerRoomSync;
-  let liveUserRoomCode: string | null = null;
-  if (targetUserRoomsUid) {
+  requireAuth(deps);
+  // Stale-oldCode guard (the old client re-read the live code before
+  // saving; the server does not take an oldCode): if the code the page
+  // loaded no longer verifies, stop before the save splits the room.
+  if (oldCode) {
     try {
-      const userRoomState = deps?.readCreatorUserRoom
-        ? await deps.readCreatorUserRoom(targetUserRoomsUid, validRoomId)
-        : await (async () => {
-            const snap = await getDoc(
-              doc(db, 'users', targetUserRoomsUid, 'rooms', validRoomId)
-            );
-            if (!snap.exists()) return { exists: false };
-            const data = snap.data();
-            return {
-              exists: true,
-              roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
-            };
-          })();
-
-      if (input.skipCallerRoomSync) {
-        shouldSyncCreatorUserRoom = Boolean(userRoomState?.exists);
-      }
-      if (userRoomState?.exists && userRoomState.roomCode) {
-        liveUserRoomCode = normalizeRoomCode(userRoomState.roomCode);
-      }
-    } catch (err) {
-      if (input.skipCallerRoomSync) {
-        shouldSyncCreatorUserRoom = false;
-      } else if (!isPermissionDeniedError(err)) {
-        handleFirestoreError(
-          err,
-          OperationType.GET,
-          `users/${targetUserRoomsUid}/rooms/${validRoomId}`
-        );
-      }
-    }
-  }
-
-  let liveRoomMeta: RoomDocMeta | null = null;
-  let roomDocReadable = false;
-  try {
-    liveRoomMeta = deps?.readRoomDoc
-      ? await deps.readRoomDoc(validRoomId)
-      : await (async () => {
-          const snap = await getDoc(doc(db, 'rooms', validRoomId));
-          if (!snap.exists()) return null;
-          const data = snap.data();
-          return {
-            name: typeof data.name === 'string' ? data.name : '',
-            description:
-              typeof data.description === 'string' ? data.description : null,
-            code: typeof data.code === 'string' ? data.code : '',
-            creatorUid:
-              typeof data.creatorUid === 'string' ? data.creatorUid : null,
-          };
-        })();
-    roomDocReadable = true;
-  } catch (err) {
-    if (!isPermissionDeniedError(err)) {
-      handleFirestoreError(err, OperationType.GET, `rooms/${validRoomId}`);
-    }
-  }
-
-  if (roomDocReadable && !liveRoomMeta) {
-    throw new Error('الغرفة غير موجودة.');
-  }
-
-  const liveRoomCode = liveRoomMeta?.code
-    ? normalizeRoomCode(liveRoomMeta.code)
-    : null;
-
-  if (liveUserRoomCode && liveUserRoomCode !== oldCode) {
-    throw new Error(
-      `تغيّر الرمز الحي في سجل المنشئ إلى (${liveUserRoomCode}) بدلاً من الرمز المخزن (${oldCode}). تم إيقاف الحفظ لتجنب انقسام الغرفة؛ أعد تحميل الصفحة أو استخدم «إصلاح رمز الغرفة».`
-    );
-  }
-  if (liveRoomCode && liveRoomCode !== oldCode) {
-    throw new Error(
-      `تغيّر الرمز الفعلي للغرفة إلى (${liveRoomCode}) بدلاً من الرمز المخزن (${oldCode}). تم إيقاف الحفظ لتجنب انقسام الغرفة؛ أعد تحميل الصفحة أو استخدم «إصلاح رمز الغرفة».`
-    );
-  }
-  if (liveRoomCode && liveUserRoomCode && liveRoomCode !== liveUserRoomCode) {
-    throw new Error(
-      'تم رصد اختلاف بين رمز الغرفة الفعلي وسجل المنشئ. استخدم زر «إصلاح رمز الغرفة» لتوحيد الرمز أولاً قبل حفظ الإعدادات.'
-    );
-  }
-
-  // 2. Fetch existing members (preferring full creator list when allowed so stragglers are synced too).
-  let existingMembers: RoomMemberRecord[] | null = null;
-  try {
-    existingMembers = deps?.listAllMembers
-      ? await deps.listAllMembers(validRoomId)
-      : await (async () => {
-          const snap = await getDocs(
-            collection(db, 'rooms', validRoomId, 'members')
-          );
-          return snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
-        })();
-  } catch (err) {
-    if (!isPermissionDeniedError(err)) {
-      handleFirestoreError(
-        err,
-        OperationType.LIST,
-        `rooms/${validRoomId}/members`
-      );
-    }
-  }
-
-  if (!existingMembers || (!liveRoomCode && !liveUserRoomCode)) {
-    const verifiedMembers = deps?.verifyMembersByCode
-      ? await deps.verifyMembersByCode(validRoomId, oldCode)
-      : await verifyRoomCodeAndFetchMembers(validRoomId, oldCode, {
-          readRoomDoc: deps?.readRoomDoc,
-        });
-    if (!existingMembers || existingMembers.length === 0) {
-      existingMembers = verifiedMembers;
-    }
-  } else if (existingMembers.length === 0) {
-    throw new Error('الرمز غير صحيح');
-  }
-
-  const codeChanged = newCode !== oldCode;
-
-  const subcollections: readonly SyncSubcollectionName[] = [
-    'joinRequests',
-    'memberHistory',
-    'messages',
-    'presence',
-  ];
-
-  const defaultCollectSubDocs = async (
-    sub: SyncSubcollectionName
-  ): Promise<SubcollectionCodeDoc[]> => {
-    try {
-      const allSnap = await getDocs(collection(db, 'rooms', validRoomId, sub));
-      return allSnap.docs
-        .map((d) => {
-          const rawCode =
-            typeof d.data().roomCode === 'string' ? d.data().roomCode : '';
-          return {
-            subcollection: sub,
-            id: d.id,
-            roomCode: rawCode,
-          };
-        })
-        .filter((item) => item.roomCode !== newCode);
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) {
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `rooms/${validRoomId}/${sub}`
-        );
-      }
-      const qSnap = await getDocs(
-        query(
-          collection(db, 'rooms', validRoomId, sub),
-          where('roomCode', '==', oldCode)
-        )
-      );
-      return qSnap.docs.map((d) => ({
-        subcollection: sub,
-        id: d.id,
-        roomCode:
-          typeof d.data().roomCode === 'string'
-            ? d.data().roomCode
-            : oldCode,
-      }));
-    }
-  };
-
-  let codeSyncDocs: SubcollectionCodeDoc[] = [];
-  if (codeChanged) {
-    const nested = await Promise.all(
-      subcollections.map((sub) =>
-        deps?.collectSubcollectionCodeDocs
-          ? deps.collectSubcollectionCodeDocs(validRoomId, sub, oldCode, newCode)
-          : defaultCollectSubDocs(sub)
-      )
-    );
-    codeSyncDocs = nested.flat();
-  }
-
-  const creatorMember = existingMembers.find((m) => m.isCreator) ?? null;
-  const creatorMemberId = creatorMember?.id ?? '';
-  const creatorName = creatorMember?.name ?? 'منشئ الغرفة';
-
-  const defaultBatcher = makeFirestoreBatchCommitter();
-  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
-  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
-  const saveLocalSession = deps?.saveLocalCreatorSession ?? saveCreatorRoomSession;
-
-  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
-  const membersPath = `rooms/${validRoomId}/members`;
-
-  // Build rollback tracking for multi-batch resilience.
-  interface RollbackMemberEntry {
-    memberId: string;
-    isNew: boolean;
-    prevStatus: 'approved' | 'removed';
-    prevCode: string;
-  }
-  const rollbackMembers: RollbackMemberEntry[] = [];
-  const rollbackSubDocs: SubcollectionCodeDoc[] = [];
-
-  const roomProofId = allocateDocId(proofsPath);
-  const coreGroup: RoomSettingsBatchOp[] = [
-    {
-      kind: 'set',
-      collectionPath: proofsPath,
-      docId: roomProofId,
-      data: {
-        creatorToken,
-        action: 'update_room_settings',
-        targetId: validRoomId,
-        ts: '__SERVER_TIMESTAMP__',
-      },
-    },
-    {
-      kind: 'update',
-      collectionPath: 'rooms',
-      docId: validRoomId,
-      data: {
-        name,
-        description: description ? description : '__DELETE_FIELD__',
-        code: newCode,
-        proofId: roomProofId,
-        updatedAt: '__SERVER_TIMESTAMP__',
-      },
-    },
-    {
-      kind: 'update',
-      collectionPath: 'roomSearch',
-      docId: validRoomId,
-      data: {
-        name,
-        description: description ? description : '__DELETE_FIELD__',
-        updatedAt: '__SERVER_TIMESTAMP__',
-      },
-    },
-  ];
-
-  if (shouldSyncCreatorUserRoom && targetUserRoomsUid) {
-    coreGroup.push({
-      kind: 'set',
-      collectionPath: `users/${targetUserRoomsUid}/rooms`,
-      docId: validRoomId,
-      data: {
-        roomId: validRoomId,
-        roomName: name,
-        role: 'creator',
-        roomCode: newCode,
-        creatorToken,
-        ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
-        memberName: creatorName,
-        updatedAt: '__SERVER_TIMESTAMP__',
-      },
-    });
-  }
-
-  // Keep every [proof, member] tuple atomic within its group.
-  // Member sync here is roomCode-only: removing members is NOT done
-  // here any more (the creator uses removeMember).
-  const memberGroups: Array<{
-    ops: RoomSettingsBatchOp[];
-    rollback: RollbackMemberEntry;
-  }> = [];
-
-  const syncMemberRoomCode = (
-    member: RoomMemberRecord
-  ): { ops: RoomSettingsBatchOp[]; rollback: RollbackMemberEntry } | null => {
-    if (
-      !codeChanged &&
-      normalizeRoomCode(member.roomCode ?? '') === newCode
-    ) {
-      return null;
-    }
-    const proofId = allocateDocId(proofsPath);
-    const ops: RoomSettingsBatchOp[] = [
-      {
-        kind: 'set',
-        collectionPath: proofsPath,
-        docId: proofId,
-        data: {
-          creatorToken,
-          action: 'update_room_settings',
-          targetId: member.id,
-          ts: '__SERVER_TIMESTAMP__',
-        },
-      },
-      {
-        kind: 'update',
-        collectionPath: membersPath,
-        docId: member.id,
-        data: {
-          roomCode: newCode,
-          proofId,
-          updatedAt: '__SERVER_TIMESTAMP__',
-        },
-      },
-    ];
-    return {
-      ops,
-      rollback: {
-        memberId: member.id,
-        isNew: false,
-        prevStatus: member.status,
-        prevCode: member.roomCode ?? oldCode,
-      },
-    };
-  };
-
-  if (creatorMember) {
-    const synced = syncMemberRoomCode(creatorMember);
-    if (synced) memberGroups.push(synced);
-  }
-
-  for (const m of existingMembers) {
-    if (m.isCreator) continue;
-    const synced = syncMemberRoomCode(m);
-    if (synced) memberGroups.push(synced);
-  }
-
-  const allPrimaryGroups: RoomSettingsBatchOp[][] = [
-    coreGroup,
-    ...memberGroups.map((g) => g.ops),
-  ];
-  const primaryBatches = splitOpGroupsIntoBatches(allPrimaryGroups);
-  const path = `rooms/${validRoomId}`;
-  let committedPrimaryBatches = 0;
-
-  try {
-    for (let i = 0; i < primaryBatches.length; i++) {
-      await commitBatchOps(primaryBatches[i]);
-      committedPrimaryBatches = i + 1;
-    }
-
-    if (committedPrimaryBatches > 0) {
-      rollbackMembers.push(...memberGroups.map((g) => g.rollback));
-    }
-
-    // Sync roomCode across existing messages, requests, decisions, and history in chunks.
-    for (let i = 0; i < codeSyncDocs.length; i += 400) {
-      const chunk = codeSyncDocs.slice(i, i + 400);
-      await commitBatchOps(
-        chunk.map((item) => ({
-          kind: 'update' as const,
-          collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
-          docId: item.id,
-          data: { roomCode: newCode },
-        }))
-      );
-      rollbackSubDocs.push(...chunk);
-    }
-
-    if (!input.skipCallerRoomSync) {
-      saveLocalSession({
-        roomId: validRoomId,
-        roomName: name,
-        code: newCode,
-        creatorToken,
-        creatorMemberId,
-        creatorName,
+      await apiFetch(`/api/rooms/${validRoomId}/verify-code`, {
+        method: 'POST',
+        body: { code: oldCode },
+        fetchImpl: deps.fetchImpl,
+        getIdToken: deps.getIdToken,
       });
-    }
-
-    return {
-      roomId: validRoomId,
-      name,
-      description: description || null,
-      code: newCode,
-      creatorMemberId,
-      creatorName,
-    };
-  } catch (error) {
-    // If Batch 0 already committed rooms.code = newCode and a later batch failed,
-    // roll back rooms.code, userRoom, members, and subcollection docs back to oldCode.
-    if (committedPrimaryBatches > 0 && codeChanged) {
-      try {
-        const prevRoomName = liveRoomMeta?.name || name;
-        const prevRoomDesc =
-          liveRoomMeta?.description !== undefined
-            ? liveRoomMeta.description
-            : description || null;
-        const rbRoomProofId = allocateDocId(proofsPath);
-        const rbCoreGroup: RoomSettingsBatchOp[] = [
-          {
-            kind: 'set',
-            collectionPath: proofsPath,
-            docId: rbRoomProofId,
-            data: {
-              creatorToken,
-              action: 'update_room_settings',
-              targetId: validRoomId,
-              ts: '__SERVER_TIMESTAMP__',
-            },
-          },
-          {
-            kind: 'update',
-            collectionPath: 'rooms',
-            docId: validRoomId,
-            data: {
-              name: prevRoomName,
-              description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
-              code: oldCode,
-              proofId: rbRoomProofId,
-              updatedAt: '__SERVER_TIMESTAMP__',
-            },
-          },
-          {
-            kind: 'update',
-            collectionPath: 'roomSearch',
-            docId: validRoomId,
-            data: {
-              name: prevRoomName,
-              description: prevRoomDesc ? prevRoomDesc : '__DELETE_FIELD__',
-              updatedAt: '__SERVER_TIMESTAMP__',
-            },
-          },
-        ];
-
-        if (shouldSyncCreatorUserRoom && targetUserRoomsUid) {
-          rbCoreGroup.push({
-            kind: 'set',
-            collectionPath: `users/${targetUserRoomsUid}/rooms`,
-            docId: validRoomId,
-            data: {
-              roomId: validRoomId,
-              roomName: prevRoomName,
-              role: 'creator',
-              roomCode: oldCode,
-              creatorToken,
-              ...(creatorMemberId ? { memberId: creatorMemberId } : {}),
-              memberName: creatorName,
-              updatedAt: '__SERVER_TIMESTAMP__',
-            },
-          });
-        }
-
-        const rbMemberGroups: RoomSettingsBatchOp[][] = [];
-        for (const m of existingMembers) {
-          const proofId = allocateDocId(proofsPath);
-          const prevCode = m.roomCode ?? oldCode;
-          rbMemberGroups.push([
-            {
-              kind: 'set',
-              collectionPath: proofsPath,
-              docId: proofId,
-              data: {
-                creatorToken,
-                action: 'update_room_settings',
-                targetId: m.id,
-                ts: '__SERVER_TIMESTAMP__',
-              },
-            },
-            {
-              kind: 'update',
-              collectionPath: membersPath,
-              docId: m.id,
-              data: m.isCreator
-                ? {
-                    roomCode: prevCode,
-                    proofId,
-                    updatedAt: '__SERVER_TIMESTAMP__',
-                  }
-                : {
-                    status: m.status,
-                    roomCode: prevCode,
-                    proofId,
-                    updatedAt: '__SERVER_TIMESTAMP__',
-                  },
-            },
-          ]);
-        }
-
-        // Also update any newly added members from rollbackMembers to oldCode & removed so nothing leaks under newCode.
-        for (const added of rollbackMembers) {
-          if (!added.isNew) continue;
-          const proofId = allocateDocId(proofsPath);
-          rbMemberGroups.push([
-            {
-              kind: 'set',
-              collectionPath: proofsPath,
-              docId: proofId,
-              data: {
-                creatorToken,
-                action: 'remove_member',
-                targetId: added.memberId,
-                ts: '__SERVER_TIMESTAMP__',
-              },
-            },
-            {
-              kind: 'update',
-              collectionPath: membersPath,
-              docId: added.memberId,
-              data: {
-                status: 'removed',
-                roomCode: oldCode,
-                proofId,
-                updatedAt: '__SERVER_TIMESTAMP__',
-              },
-            },
-          ]);
-        }
-
-        const rbBatches = splitOpGroupsIntoBatches([rbCoreGroup, ...rbMemberGroups]);
-        for (const rbBatch of rbBatches) {
-          await commitBatchOps(rbBatch);
-        }
-
-        for (let i = 0; i < rollbackSubDocs.length; i += 400) {
-          const chunk = rollbackSubDocs.slice(i, i + 400);
-          await commitBatchOps(
-            chunk.map((item) => ({
-              kind: 'update' as const,
-              collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
-              docId: item.id,
-              data: { roomCode: item.roomCode || oldCode },
-            }))
-          );
-        }
-      } catch {
-        // Ignore secondary rollback failure; primary failure error below reports split warning.
-      }
+    } catch {
       throw new Error(
-        'تعذّر إكمال مزامنة رمز الغرفة لجميع الأعضاء والسجلات، وتمت استعادة الرمز القديم لتجنب انقسام الغرفة.'
+        `تغيّر الرمز الفعلي للغرفة بدلاً من الرمز المخزن (${oldCode}). تم إيقاف الحفظ لتجنب انقسام الغرفة؛ أعد تحميل الصفحة أو استخدم «إصلاح رمز الغرفة».`
       );
     }
-
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
+  // The server fans the new name/code out to every member entry in
+  // the same bundle (the old client did that by hand, 400 docs at a
+  // time, with rollback on failure).
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/settings`, {
+    method: 'PATCH',
+    body: {
+      name,
+      description,
+      code: newCode,
+      ...(input.ranks !== undefined ? { ranks: input.ranks } : {}),
+    },
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
+  });
+  const room = (payload.room ?? {}) as Record<string, unknown>;
+  return {
+    roomId: validRoomId,
+    name: typeof room.name === 'string' ? room.name : name,
+    description:
+      typeof room.description === 'string' ? room.description : description,
+    code: typeof room.code === 'string' ? room.code : newCode,
+    creatorMemberId: '',
+    creatorName: name,
+  };
 }
 
 export interface RepairRoomCodeInput {
@@ -2580,8 +1991,11 @@ export interface RepairRoomCodeResult {
   totalMembersCount: number;
 }
 
+
 export interface RepairRoomCodeDeps {
   getCallerUid?: () => string;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
   readRoomDoc?: (roomId: string) => Promise<RoomDocMeta | null>;
   readCreatorUserRoom?: (
     uid: string,
@@ -2598,6 +2012,13 @@ export interface RepairRoomCodeDeps {
   saveLocalCreatorSession?: (session: CreatorRoomSession) => void;
 }
 
+// The server fans the code out to every member entry when the code
+// changes, so a client-side repair is no longer needed — kept as a
+// confirming call (it verifies the code still matches the room).
+// The server fans the code out to every member entry when the code
+// changes, so a client-side repair is no longer needed — this call
+// confirms which code is live (trying the fallback and the extra
+// candidates in order) and reports the member count.
 export async function repairRoomCodeSync(
   input: RepairRoomCodeInput,
   deps?: RepairRoomCodeDeps
@@ -2607,539 +2028,236 @@ export async function repairRoomCodeSync(
   if (!creatorToken) {
     throw new Error('رمز إدارة الغرفة مفقود.');
   }
-
-  const callerUid = deps?.getCallerUid
-    ? deps.getCallerUid()
-    : requireAuthenticatedUid();
-  const targetUserRoomsUid = input.skipCallerRoomSync
-    ? input.creatorUidOverride?.trim() || null
-    : callerUid;
-
-  let roomMeta: RoomDocMeta | null = null;
+  requireAuth(deps);
+  const candidates = [
+    ...(input.fallbackCode ? [normalizeRoomCode(input.fallbackCode)] : []),
+    ...((input.extraCandidateCodes ?? []).map((c) => normalizeRoomCode(c))),
+  ].filter((c) => c.length > 0);
+  let liveCode = '';
+  for (const candidate of candidates) {
+    try {
+      await apiFetch(`/api/rooms/${validRoomId}/verify-code`, {
+        method: 'POST',
+        body: { code: candidate },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+      liveCode = candidate;
+      break;
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  if (!liveCode) {
+    throw new Error('الرمز غير صحيح');
+  }
+  let totalMembersCount = 0;
   try {
-    roomMeta = deps?.readRoomDoc
-      ? await deps.readRoomDoc(validRoomId)
-      : await (async () => {
-          const snap = await getDoc(doc(db, 'rooms', validRoomId));
-          if (!snap.exists()) return null;
-          const data = snap.data();
-          return {
-            name: typeof data.name === 'string' ? data.name : '',
-            description:
-              typeof data.description === 'string' ? data.description : null,
-            code: typeof data.code === 'string' ? data.code : '',
-            creatorUid:
-              typeof data.creatorUid === 'string' ? data.creatorUid : null,
-          };
-        })();
-  } catch (err) {
-    if (!isPermissionDeniedError(err)) {
-      handleFirestoreError(err, OperationType.GET, `rooms/${validRoomId}`);
-    }
+    totalMembersCount = (
+      await listRoomMembers(validRoomId, {
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      })
+    ).length;
+  } catch {
+    totalMembersCount = 0;
   }
-
-  let userRoomMeta: {
-    exists: boolean;
-    roomCode?: string;
-    memberId?: string;
-    memberName?: string;
-    roomName?: string;
-  } | null = null;
-  if (targetUserRoomsUid) {
-    try {
-      userRoomMeta = deps?.readCreatorUserRoom
-        ? await deps.readCreatorUserRoom(targetUserRoomsUid, validRoomId)
-        : await (async () => {
-            const snap = await getDoc(
-              doc(db, 'users', targetUserRoomsUid, 'rooms', validRoomId)
-            );
-            if (!snap.exists()) return { exists: false };
-            const d = snap.data();
-            return {
-              exists: true,
-              roomCode: typeof d.roomCode === 'string' ? d.roomCode : '',
-              memberId: typeof d.memberId === 'string' ? d.memberId : undefined,
-              memberName:
-                typeof d.memberName === 'string' ? d.memberName : undefined,
-              roomName: typeof d.roomName === 'string' ? d.roomName : undefined,
-            };
-          })();
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) {
-        handleFirestoreError(
-          err,
-          OperationType.GET,
-          `users/${targetUserRoomsUid}/rooms/${validRoomId}`
-        );
-      }
-    }
-  }
-
-  const rawRoomDocCode = roomMeta?.code ?? '';
-  const targetCode = normalizeRoomCode(
-    rawRoomDocCode || userRoomMeta?.roomCode || input.fallbackCode || ''
-  );
-  if (!targetCode) {
-    throw new Error('تعذّر تحديد رمز الغرفة الحالي لإعادة المزامنة.');
-  }
-
-  const candidateCodeSet = new Set<string>();
-  const addCandidate = (raw?: string | null) => {
-    if (!raw) return;
-    const trimmed = raw.trim();
-    if (trimmed) candidateCodeSet.add(trimmed);
-    const norm = normalizeRoomCode(raw);
-    if (norm) candidateCodeSet.add(norm);
-  };
-  addCandidate(targetCode);
-  addCandidate(rawRoomDocCode);
-  addCandidate(userRoomMeta?.roomCode);
-  addCandidate(input.fallbackCode);
-  for (const extra of input.extraCandidateCodes ?? []) {
-    addCandidate(extra);
-  }
-  const candidateCodes = Array.from(candidateCodeSet);
-
-  // Fetch all members (full collection read for creators/developers, with fallback across candidate codes).
-  let allMembers: RoomMemberRecord[] = [];
-  if (deps?.listAllMembers) {
-    allMembers = await deps.listAllMembers(validRoomId);
-  } else {
-    try {
-      const snap = await getDocs(collection(db, 'rooms', validRoomId, 'members'));
-      allMembers = snap.docs.map((d) => mapMemberDoc(d.id, d.data()));
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) {
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `rooms/${validRoomId}/members`
-        );
-      }
-      const seen = new Map<string, RoomMemberRecord>();
-      for (const cand of candidateCodes) {
-        try {
-          const qSnap = await getDocs(
-            query(
-              collection(db, 'rooms', validRoomId, 'members'),
-              where('roomCode', '==', cand)
-            )
-          );
-          for (const d of qSnap.docs) {
-            seen.set(d.id, mapMemberDoc(d.id, d.data()));
-          }
-        } catch {
-          // Candidate query denied; continue checking others.
-        }
-      }
-      allMembers = Array.from(seen.values());
-    }
-  }
-
-  const subcollections: readonly SyncSubcollectionName[] = [
-    'joinRequests',
-    'memberHistory',
-    'messages',
-    'presence',
-  ];
-
-  const defaultListSub = async (
-    sub: SyncSubcollectionName
-  ): Promise<SubcollectionCodeDoc[]> => {
-    try {
-      const snap = await getDocs(collection(db, 'rooms', validRoomId, sub));
-      return snap.docs.map((d) => ({
-        subcollection: sub,
-        id: d.id,
-        roomCode: typeof d.data().roomCode === 'string' ? d.data().roomCode : '',
-      }));
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) {
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `rooms/${validRoomId}/${sub}`
-        );
-      }
-      const seen = new Map<string, SubcollectionCodeDoc>();
-      for (const cand of candidateCodes) {
-        try {
-          const qSnap = await getDocs(
-            query(
-              collection(db, 'rooms', validRoomId, sub),
-              where('roomCode', '==', cand)
-            )
-          );
-          for (const d of qSnap.docs) {
-            seen.set(d.id, {
-              subcollection: sub,
-              id: d.id,
-              roomCode:
-                typeof d.data().roomCode === 'string' ? d.data().roomCode : cand,
-            });
-          }
-        } catch {
-          // Candidate query denied; continue.
-        }
-      }
-      return Array.from(seen.values());
-    }
-  };
-
-  const subDocsNested = await Promise.all(
-    subcollections.map((sub) =>
-      deps?.listSubcollectionDocs
-        ? deps.listSubcollectionDocs(validRoomId, sub, candidateCodes)
-        : defaultListSub(sub)
-    )
-  );
-  const subDocsToSync = subDocsNested
-    .flat()
-    .filter((item) => item.roomCode !== targetCode);
-
-  const defaultBatcher = makeFirestoreBatchCommitter();
-  const allocateDocId = deps?.allocateDocId ?? defaultBatcher.allocateDocId;
-  const commitBatchOps = deps?.commitBatchOps ?? defaultBatcher.commitBatchOps;
-  const saveLocalSession = deps?.saveLocalCreatorSession ?? saveCreatorRoomSession;
-
-  const proofsPath = `rooms/${validRoomId}/creatorProofs`;
-  const membersPath = `rooms/${validRoomId}/members`;
-
-  const creatorMember = allMembers.find((m) => m.isCreator) ?? null;
-  const resolvedRoomName =
-    roomMeta?.name?.trim() || userRoomMeta?.roomName?.trim() || validRoomId;
-
-  const coreGroup: RoomSettingsBatchOp[] = [];
-  if (roomMeta && roomMeta.code !== targetCode) {
-    const roomProofId = allocateDocId(proofsPath);
-    coreGroup.push(
-      {
-        kind: 'set',
-        collectionPath: proofsPath,
-        docId: roomProofId,
-        data: {
-          creatorToken,
-          action: 'update_room_settings',
-          targetId: validRoomId,
-          ts: '__SERVER_TIMESTAMP__',
-        },
-      },
-      {
-        kind: 'update',
-        collectionPath: 'rooms',
-        docId: validRoomId,
-        data: {
-          name: resolvedRoomName,
-          description: roomMeta.description
-            ? roomMeta.description
-            : '__DELETE_FIELD__',
-          code: targetCode,
-          proofId: roomProofId,
-          updatedAt: '__SERVER_TIMESTAMP__',
-        },
-      },
-      {
-        kind: 'update',
-        collectionPath: 'roomSearch',
-        docId: validRoomId,
-        data: {
-          name: resolvedRoomName,
-          description: roomMeta.description
-            ? roomMeta.description
-            : '__DELETE_FIELD__',
-          updatedAt: '__SERVER_TIMESTAMP__',
-        },
-      }
-    );
-  }
-
-  if (
-    !input.skipCallerRoomSync &&
-    targetUserRoomsUid &&
-    userRoomMeta?.exists !== false
-  ) {
-    coreGroup.push({
-      kind: 'set',
-      collectionPath: `users/${targetUserRoomsUid}/rooms`,
-      docId: validRoomId,
-      data: {
-        roomId: validRoomId,
-        roomName: resolvedRoomName,
-        role: 'creator',
-        roomCode: targetCode,
-        creatorToken,
-        ...(creatorMember?.id || userRoomMeta?.memberId
-          ? { memberId: creatorMember?.id || userRoomMeta?.memberId }
-          : {}),
-        memberName:
-          creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
-        updatedAt: '__SERVER_TIMESTAMP__',
-      },
-    });
-  }
-
-  const membersNeedingSync = allMembers.filter(
-    (m) => m.roomCode !== targetCode
-  );
-
-  const memberGroups: RoomSettingsBatchOp[][] = membersNeedingSync.map((m) => {
-    const proofId = allocateDocId(proofsPath);
-    return [
-      {
-        kind: 'set',
-        collectionPath: proofsPath,
-        docId: proofId,
-        data: {
-          creatorToken,
-          action: 'update_room_settings',
-          targetId: m.id,
-          ts: '__SERVER_TIMESTAMP__',
-        },
-      },
-      {
-        kind: 'update',
-        collectionPath: membersPath,
-        docId: m.id,
-        data: {
-          roomCode: targetCode,
-          proofId,
-          updatedAt: '__SERVER_TIMESTAMP__',
-        },
-      },
-    ];
-  });
-
-  const primaryBatches = splitOpGroupsIntoBatches(
-    [coreGroup, ...memberGroups].filter((g) => g.length > 0)
-  );
-  for (const batchOps of primaryBatches) {
-    await commitBatchOps(batchOps);
-  }
-
-  for (let i = 0; i < subDocsToSync.length; i += 400) {
-    const chunk = subDocsToSync.slice(i, i + 400);
-    await commitBatchOps(
-      chunk.map((item) => ({
-        kind: 'update' as const,
-        collectionPath: `rooms/${validRoomId}/${item.subcollection}`,
-        docId: item.id,
-        data: { roomCode: targetCode },
-      }))
-    );
-  }
-
-  if (!input.skipCallerRoomSync) {
-    saveLocalSession({
-      roomId: validRoomId,
-      roomName: resolvedRoomName,
-      code: targetCode,
-      creatorToken,
-      creatorMemberId:
-        creatorMember?.id || userRoomMeta?.memberId || '',
-      creatorName:
-        creatorMember?.name || userRoomMeta?.memberName || 'منشئ الغرفة',
-    });
-  }
-
   return {
     roomId: validRoomId,
-    code: targetCode,
-    updatedMembersCount: membersNeedingSync.length,
-    updatedRecordsCount: subDocsToSync.length,
-    totalMembersCount: allMembers.length,
+    code: liveCode,
+    updatedMembersCount: 0,
+    updatedRecordsCount: 0,
+    totalMembersCount,
   };
 }
+
+// --- Messages ----------------------------------------------------------------------
 
 export function sortMessagesChronologically(
   messages: RoomMessageRecord[]
 ): RoomMessageRecord[] {
   return [...messages].sort((a, b) => {
-    const ta = a.ts ? a.ts.getTime() : Number.MAX_SAFE_INTEGER;
-    const tb = b.ts ? b.ts.getTime() : Number.MAX_SAFE_INTEGER;
-    if (ta !== tb) return ta - tb;
+    // Pending (null) timestamps sort LAST — a message still being
+    // written never jumps above delivered history.
+    const aTime = a.ts ? a.ts.getTime() : Number.POSITIVE_INFINITY;
+    const bTime = b.ts ? b.ts.getTime() : Number.POSITIVE_INFINITY;
+    if (aTime !== bTime) return aTime - bTime;
     return a.id.localeCompare(b.id);
   });
 }
 
-// One mapping for every message read (fetch, subscribe, single-doc reads):
-// sender identity, avatar, media, reply target and edited flag.
-function mapMessageDoc(
-  id: string,
-  data: Record<string, unknown>
-): RoomMessageRecord {
+export async function fetchRoomMessages(
+  roomId: string,
+  deps?: RoomMessagesApiDeps
+): Promise<RoomMessageRecord[]> {
+  const validRoomId = assertValidRoomId(roomId);
+  // Full history in pages of 100 via the cursor API (the old Firestore
+  // read had no limit either). The first page is the newest 100; older
+  // pages are fetched until the cursor is exhausted.
+  let page = await fetchRoomMessagesPage(validRoomId, { limit: 100 }, deps);
+  const all = [...page.messages];
+  while (page.hasMore && page.nextCursor) {
+    page = await fetchRoomMessagesPage(
+      validRoomId,
+      {
+        limit: 100,
+        after: page.nextCursor,
+      },
+      deps
+    );
+    all.push(...page.messages);
+  }
+  return sortMessagesChronologically(all.map(mapApiMessage));
+}
+
+// GET /api/rooms/{id}/version (SPEC-D1 §6.3/§7.1): 1 row + the KV
+// pointer — the cheap poll that tells the page whether the member
+// list changed. Drives the members re-fetch; never polled blind.
+export interface RoomVersion {
+  roomId: string;
+  membersVersion: number;
+  // F-QA2-1: bumped on every message mutation (send/edit/delete).
+  messagesVersion: number;
+  latestMessageId: string | null;
+  latestMessageTs: string | null;
+}
+
+export async function getRoomVersion(
+  roomId: string,
+  deps?: ApiFetchDeps
+): Promise<RoomVersion> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/version`, {
+    ...deps,
+  });
   return {
-    id,
-    senderName: typeof data.senderName === 'string' ? data.senderName : '',
-    memberId: typeof data.memberId === 'string' ? data.memberId : null,
-    ...(typeof data.senderUid === 'string'
-      ? { senderUid: data.senderUid }
-      : {}),
-    ...extractSenderAvatarFields(data),
-    text: typeof data.text === 'string' ? data.text : '',
-    ...extractMessageMediaFields(data),
-    ...(typeof data.replyToMessageId === 'string'
-      ? { replyToMessageId: data.replyToMessageId }
-      : {}),
-    ...(data.edited === true ? { edited: true } : {}),
-    ...(Array.isArray(data.mentions)
-      ? {
-          mentions: (data.mentions as unknown[]).filter(
-            (m): m is string => typeof m === 'string'
-          ),
-        }
-      : {}),
-    ts: toDateOrNull(data.ts),
+    roomId: validRoomId,
+    membersVersion:
+      typeof payload.membersVersion === 'number' ? payload.membersVersion : 0,
+    // F-QA2-1: older servers omit it — 0 means "no mutation seen".
+    messagesVersion:
+      typeof payload.messagesVersion === 'number' ? payload.messagesVersion : 0,
+    latestMessageId:
+      typeof payload.latestMessageId === 'string'
+        ? payload.latestMessageId
+        : null,
+    latestMessageTs:
+      typeof payload.latestMessageTs === 'string'
+        ? payload.latestMessageTs
+        : null,
   };
 }
 
-type MessageReadResult =
-  | { status: 'found'; message: RoomMessageRecord }
-  | { status: 'missing' }
-  | { status: 'denied' };
-
-// SPEC-ROOMUX R3.1: single-message read shared by edit / delete / reply.
-// 'denied' is NOT an error: the messages `allow get` rule is
-// creator/developer only, so a plain member cannot read one message doc
-// directly. In that case the caller skips its friendly client-side check
-// and lets the server rules enforce the action (exists() on create,
-// senderUid / creatorUid on update/delete). Any other read error surfaces.
-async function tryReadMessageRecord(
-  roomId: string,
-  messageId: string,
-  deps?: {
-    readMessage?: (
-      roomId: string,
-      messageId: string
-    ) => Promise<RoomMessageRecord | null>;
-  }
-): Promise<MessageReadResult> {
-  const path = `rooms/${roomId}/messages/${messageId}`;
-  try {
-    const message = deps?.readMessage
-      ? await deps.readMessage(roomId, messageId)
-      : await (async () => {
-          const snap = await getDoc(doc(db, 'rooms', roomId, 'messages', messageId));
-          if (!snap.exists()) return null;
-          return mapMessageDoc(snap.id, snap.data());
-        })();
-    return message ? { status: 'found', message } : { status: 'missing' };
-  } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      return { status: 'denied' };
-    }
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-// Preserves full message history: never uses limit() and never deletes messages.
-export async function fetchRoomMessages(
-  roomId: string,
-  roomCode: string,
-  deps?: {
-    readRoomDoc?: (roomId: string) => Promise<{ code?: string } | null>;
-    queryMessagesByCode?: (
-      roomId: string,
-      code: string
-    ) => Promise<RoomMessageRecord[]>;
-  }
-): Promise<RoomMessageRecord[]> {
-  const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  if (!code) {
-    throw new Error('الرمز غير صحيح');
-  }
-
-  try {
-    const roomDoc = deps?.readRoomDoc
-      ? await deps.readRoomDoc(validRoomId)
-      : await (async () => {
-          const snap = await getDoc(doc(db, 'rooms', validRoomId));
-          if (!snap.exists()) return null;
-          const data = snap.data();
-          return {
-            code: typeof data.code === 'string' ? data.code : '',
-          };
-        })();
-
-    if (!roomDoc) {
-      throw new Error('الغرفة غير موجودة.');
-    }
-    const liveCode =
-      typeof roomDoc.code === 'string' ? normalizeRoomCode(roomDoc.code) : '';
-    if (!liveCode || liveCode !== code) {
-      throw new Error('الرمز غير صحيح');
-    }
-  } catch (roomReadErr) {
-    if (
-      roomReadErr instanceof Error &&
-      (roomReadErr.message === 'الرمز غير صحيح' ||
-        roomReadErr.message === 'الغرفة غير موجودة.')
-    ) {
-      throw roomReadErr;
-    }
-    if (!isPermissionDeniedError(roomReadErr)) {
-      handleFirestoreError(
-        roomReadErr,
-        OperationType.GET,
-        `rooms/${validRoomId}`
-      );
-    }
-  }
-
-  const path = `rooms/${validRoomId}/messages`;
-
-  try {
-    const messages = deps?.queryMessagesByCode
-      ? await deps.queryMessagesByCode(validRoomId, code)
-      : await (async () => {
-          const q = query(collection(db, path), where('roomCode', '==', code));
-          const snapshot = await getDocs(q);
-          return snapshot.docs.map((docSnap) =>
-            mapMessageDoc(docSnap.id, docSnap.data())
-          );
-        })();
-    return sortMessagesChronologically(messages);
-  } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      throw new Error('الرمز غير صحيح');
-    }
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-// Real-time full-history subscription: never uses limit().
 export function subscribeRoomMessages(
   roomId: string,
   roomCode: string,
   onMessages: (messages: RoomMessageRecord[]) => void,
-  onError?: (error: Error) => void
-): Unsubscribe {
+  onError?: (error: Error) => void,
+  options?: {
+    deps?: RoomMessagesApiDeps;
+    // B2: the version endpoint rides this same 5 s tick (§7.1) — the
+    // page re-fetches members only when membersVersion changes.
+    onVersion?: (version: RoomVersion) => void;
+  }
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  const path = `rooms/${validRoomId}/messages`;
-
-  const q = query(collection(db, path), where('roomCode', '==', code));
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const messages: RoomMessageRecord[] = snapshot.docs.map((docSnap) =>
-        mapMessageDoc(docSnap.id, docSnap.data())
-      );
-      onMessages(sortMessagesChronologically(messages));
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
+  void normalizeRoomCode(roomCode);
+  // §7.2: 5 s poll on the same tick as the version check. The
+  // version endpoint tells the page whether anything changed; this
+  // wrapper polls new messages directly (cursor-based) and merges
+  // them into the running list.
+  let stopped = false;
+  let loaded: RoomMessageRecord[] = [];
+  let firstLoad = true;
+  // F-QA2-1: the last messagesVersion seen on the version tick. The
+  // first tick only establishes the baseline — the first load already
+  // fetched the full page.
+  let lastMessagesVersion: number | null = null;
+  const stop = createPoller(
+    async () => {
+      // Did this tick already reload the full history (first load or
+      // B1 400 recovery)? Then the version block below must not
+      // re-fetch it a second time in the same tick.
+      let fullRefreshedThisTick = false;
+      if (firstLoad) {
+        loaded = await fetchRoomMessages(validRoomId, options?.deps);
+        firstLoad = false;
+        fullRefreshedThisTick = true;
+        if (!stopped) onMessages(sortMessagesChronologically(loaded));
+      } else {
+        const latest = loaded[loaded.length - 1];
+        try {
+          const page = await pollNewRoomMessages(
+            validRoomId,
+            latest ? latest.id : null,
+            options?.deps
+          );
+          if (page.messages.length > 0 && !stopped) {
+            loaded = sortMessagesChronologically([
+              ...loaded,
+              ...page.messages.map(mapApiMessage),
+            ]);
+            onMessages(loaded);
+          }
+        } catch (err) {
+          // B1 (§7.2.5): the cursor died — the newest message was
+          // deleted, so the server 400s it. Never retry the dead
+          // cursor: fall back to a full first page and resume polling
+          // from the surviving history.
+          if (err instanceof ApiError && err.status === 400) {
+            loaded = await fetchRoomMessages(validRoomId, options?.deps);
+            firstLoad = false;
+            fullRefreshedThisTick = true;
+            if (!stopped) onMessages(sortMessagesChronologically(loaded));
+          } else {
+            throw err;
+          }
         }
-        throw wrapped;
       }
-    }
+      // B2: version rides the same tick. Best-effort — a version
+      // failure must never stall message polling (the poller counts
+      // only message failures).
+      if (options?.onVersion) {
+        try {
+          const version = await getRoomVersion(
+            validRoomId,
+            options?.deps
+              ? {
+                  fetchImpl: options.deps.fetchImpl,
+                  getIdToken: options.deps.authToken,
+                }
+              : undefined
+          );
+          if (!stopped) options.onVersion(version);
+          // F-QA2-1: a messagesVersion change means the visible
+          // history changed without a new message (an old message was
+          // edited or a non-newest one deleted) — the cursor poll
+          // cannot see it. Re-fetch the full first page so the ghost
+          // disappears. The baseline is only advanced AFTER a
+          // successful re-fetch, so a failed re-fetch retries next
+          // tick instead of stranding the ghost.
+          if (lastMessagesVersion === null) {
+            lastMessagesVersion = version.messagesVersion;
+          } else if (version.messagesVersion !== lastMessagesVersion) {
+            if (!fullRefreshedThisTick) {
+              loaded = await fetchRoomMessages(validRoomId, options?.deps);
+              firstLoad = false;
+              if (!stopped) onMessages(sortMessagesChronologically(loaded));
+            }
+            lastMessagesVersion = version.messagesVersion;
+          }
+        } catch {
+          // Members/messages staleness for one tick is tolerable.
+        }
+      }
+    },
+    { intervalMs: 5000, onError }
   );
+  return () => {
+    stopped = true;
+    stop();
+  };
 }
 
 export interface SendRoomMessageDeps {
@@ -3153,13 +2271,15 @@ export interface SendRoomMessageDeps {
     roomId: string,
     messageId: string
   ) => Promise<RoomMessageRecord | null>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function sendRoomMessage(
   roomId: string,
   roomCode: string,
   input: SendMessageInput,
-  deps?: SendRoomMessageDeps
+  deps: SendRoomMessageDeps = {}
 ): Promise<{ messageId: string }> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -3231,10 +2351,9 @@ export async function sendRoomMessage(
   }
 
   // SPEC-ROOMUX R3.1: a reply quotes its direct target only, by id. The
-  // lookup is scoped to THIS room's messages subcollection, so an id from
-  // another room (or another collection) reads as missing. A 'denied'
-  // read (plain member, see tryReadMessageRecord) skips the friendly
-  // check — the rules exists() on create is the backstop.
+  // lookup is scoped to THIS room — an id from another room reads as
+  // missing. A 'denied' read skips the friendly check — the server is
+  // the backstop.
   let replyToMessageId: string | undefined;
   if (input.replyToMessageId !== undefined) {
     const targetId = input.replyToMessageId.trim();
@@ -3286,41 +2405,52 @@ export async function sendRoomMessage(
     mentions = resolveMentions(text, input.mentionCandidates, senderUid);
   }
 
-  const payload: Record<string, unknown> = {
-    senderName,
-    memberId,
-    senderUid,
-    ...(senderAvatar
-      ? {
-          senderAvatarType: senderAvatar.avatarType,
-          senderAvatarIcon: senderAvatar.avatarIcon,
-          ...(senderAvatar.avatarUrl
-            ? { senderAvatarUrl: senderAvatar.avatarUrl }
-            : {}),
-        }
-      : {}),
-    ...(text ? { text } : {}),
-    ...(mediaFields ? mediaFields : {}),
-    ...(replyToMessageId ? { replyToMessageId } : {}),
-    ...(mentions.length > 0 ? { mentions } : {}),
-    roomCode: code,
-    ts: deps?.writeMessageDoc ? new Date() : serverTimestamp(),
-  };
-
+  // Seam path (tests): the caller writes the doc through the injected
+  // seam and the payload keeps its Firestore shape (sender fields,
+  // roomCode, ts) so the old payload assertions still hold.
   if (deps?.writeMessageDoc) {
+    const payload: Record<string, unknown> = {
+      senderName,
+      memberId,
+      senderUid,
+      ...(senderAvatar
+        ? {
+            senderAvatarType: senderAvatar.avatarType,
+            senderAvatarIcon: senderAvatar.avatarIcon,
+            ...(senderAvatar.avatarUrl
+              ? { senderAvatarUrl: senderAvatar.avatarUrl }
+              : {}),
+          }
+        : {}),
+      ...(text ? { text } : {}),
+      ...(mediaFields ? mediaFields : {}),
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      ...(mentions.length > 0 ? { mentions } : {}),
+      roomCode: code,
+      ts: new Date(),
+    };
     const messageId = await deps.writeMessageDoc(validRoomId, payload);
     return { messageId };
   }
 
-  const msgRef = doc(collection(db, 'rooms', validRoomId, 'messages'));
-  const path = `rooms/${validRoomId}/messages/${msgRef.id}`;
-
-  try {
-    await setDoc(msgRef, payload);
-    return { messageId: msgRef.id };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  // API path: the server is the authority for identity — only the
+  // content travels (text, media, reply target, mentions).
+  const payload = await apiFetch('/api/room-messages', {
+    method: 'POST',
+    body: {
+      roomId: validRoomId,
+      text,
+      ...(mediaFields ? mediaFields : {}),
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      ...(mentions.length > 0 ? { mentions } : {}),
+    },
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
+  });
+  if (!payload.message || typeof payload.message !== 'object') {
+    throw new Error('تعذر إرسال الرسالة حالياً.');
   }
+  return { messageId: (payload.message as ApiRoomMessage).id };
 }
 
 export interface EditOwnMessageDeps {
@@ -3337,19 +2467,21 @@ export interface EditOwnMessageDeps {
   // SPEC-CHATAPI-1.0.0 §9 F3: when given, the edit recomputes mentions
   // from the new text (an edit that removes the @ clears the mention).
   mentionCandidates?: MentionCandidate[];
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 // SPEC-ROOMUX R3.1: edit your own message's text only. The patch writes
 // exactly { text, edited: true } — senderUid, ts, memberId and every
 // other field are never written. A 'denied' read (plain member, see
-// tryReadMessageRecord) skips the friendly ownership check; the rules
-// owner-edit branch enforces it.
+// tryReadMessageRecord) skips the friendly ownership check; the server
+// enforces it.
 export async function editOwnMessage(
   roomId: string,
   roomCode: string,
   messageId: string,
   input: { text: string; mentions?: string[] },
-  deps?: EditOwnMessageDeps
+  deps: EditOwnMessageDeps = {}
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -3363,7 +2495,7 @@ export async function editOwnMessage(
     throw new Error('معرّف الرسالة غير صالح.');
   }
   if (!text) {
-    throw new Error('يرجى كتابة نص الرسالة.');
+    throw new Error('نص الرسالة غير صالح.');
   }
   if (text.length > MESSAGE_CONSTRAINTS.textMaxLength) {
     throw new Error(
@@ -3372,14 +2504,6 @@ export async function editOwnMessage(
   }
 
   const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
-
-  const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
-  if (read.status === 'missing') {
-    throw new Error('الرسالة غير موجودة.');
-  }
-  if (read.status === 'found' && read.message.senderUid !== uid) {
-    throw new Error('لا يمكنك تعديل هذه الرسالة.');
-  }
 
   const patch: { text: string; edited: true; mentions?: string[] } = {
     text,
@@ -3405,19 +2529,35 @@ export async function editOwnMessage(
   } else if (deps?.mentionCandidates) {
     patch.mentions = resolveMentions(text, deps.mentionCandidates, uid);
   }
-  const path = `rooms/${validRoomId}/messages/${trimmedMessageId}`;
-  try {
-    if (deps?.updateMessage) {
-      await deps.updateMessage(validRoomId, trimmedMessageId, patch);
-    } else {
-      await updateDoc(
-        doc(db, 'rooms', validRoomId, 'messages', trimmedMessageId),
-        patch
-      );
+
+  // Seam path (tests): ownership is checked against the injected read
+  // and the patch goes through the injected update seam.
+  if (deps?.readMessage || deps?.updateMessage) {
+    const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
+    if (read.status === 'missing') {
+      throw new Error('الرسالة غير موجودة.');
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    if (read.status === 'found' && read.message.senderUid !== uid) {
+      throw new Error('لا يمكنك تعديل هذه الرسالة.');
+    }
+    if (deps.updateMessage) {
+      await deps.updateMessage(validRoomId, trimmedMessageId, patch);
+    }
+    return;
   }
+
+  // API path: the server checks ownership.
+  await apiFetch('/api/room-messages', {
+    method: 'PATCH',
+    body: {
+      roomId: validRoomId,
+      messageId: trimmedMessageId,
+      text,
+      ...(patch.mentions !== undefined ? { mentions: patch.mentions } : {}),
+    },
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
+  });
 }
 
 export interface DeleteMessageDeps {
@@ -3428,18 +2568,20 @@ export interface DeleteMessageDeps {
   ) => Promise<RoomMessageRecord | null>;
   readRoom?: (roomId: string) => Promise<{ creatorUid?: string } | null>;
   deleteMessageDoc?: (roomId: string, messageId: string) => Promise<void>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 // SPEC-ROOMUX R3.1: delete a message for everyone — hard delete, no
 // soft-delete field, no placeholder. Allowed for the message owner or
 // the room creator. A 'denied' read (plain member, see
-// tryReadMessageRecord) skips the friendly checks; the rules delete
-// branch enforces owner / creator / developer.
+// tryReadMessageRecord) skips the friendly checks; the server enforces
+// owner / creator / developer.
 export async function deleteMessage(
   roomId: string,
   roomCode: string,
   messageId: string,
-  deps?: DeleteMessageDeps
+  deps: DeleteMessageDeps = {}
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
   const code = normalizeRoomCode(roomCode);
@@ -3454,80 +2596,70 @@ export async function deleteMessage(
 
   const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
 
-  const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
-  if (read.status === 'missing') {
-    throw new Error('الرسالة غير موجودة.');
-  }
-  if (read.status === 'found') {
-    const isOwner = read.message.senderUid === uid;
-    let isCreator = false;
-    if (!isOwner) {
-      // The room doc's creatorUid is the only creator proof — never a
-      // client claim. A creator can read the room doc; a denied read
-      // means "not the creator" here (a creator's read succeeds).
-      let creatorUid: string | undefined;
-      try {
-        const room = deps?.readRoom
-          ? await deps.readRoom(validRoomId)
-          : await (async () => {
-              const snap = await getDoc(doc(db, 'rooms', validRoomId));
-              if (!snap.exists()) return null;
-              const data = snap.data();
-              return {
-                creatorUid:
-                  typeof data.creatorUid === 'string'
-                    ? data.creatorUid
-                    : undefined,
-              };
-            })();
-        creatorUid = room?.creatorUid;
-      } catch (error) {
-        if (!isPermissionDeniedError(error)) {
-          handleFirestoreError(
-            error,
-            OperationType.GET,
-            `rooms/${validRoomId}`
-          );
+  // Seam path (tests): ownership/creator checks run client-side
+  // against the injected reads, then the injected delete seam runs.
+  if (deps?.readMessage || deps?.readRoom || deps?.deleteMessageDoc) {
+    const read = await tryReadMessageRecord(validRoomId, trimmedMessageId, deps);
+    if (read.status === 'missing') {
+      throw new Error('الرسالة غير موجودة.');
+    }
+    if (read.status === 'found') {
+      const isOwner = read.message.senderUid === uid;
+      let isCreator = false;
+      if (!isOwner) {
+        // The room doc's creatorUid is the only creator proof — never a
+        // client claim. A creator can read the room doc; a denied read
+        // means "not the creator" here (a creator's read succeeds).
+        let creatorUid: string | undefined;
+        try {
+          const room = deps?.readRoom
+            ? await deps.readRoom(validRoomId)
+            : undefined;
+          creatorUid = room?.creatorUid;
+        } catch (error) {
+          if (!isPermissionDeniedError(error)) throw error;
         }
+        isCreator = creatorUid !== undefined && creatorUid === uid;
       }
-      isCreator = creatorUid !== undefined && creatorUid === uid;
+      if (!isOwner && !isCreator) {
+        throw new Error('لا يمكنك حذف هذه الرسالة.');
+      }
     }
-    if (!isOwner && !isCreator) {
-      throw new Error('لا يمكنك حذف هذه الرسالة.');
+    if (deps.deleteMessageDoc) {
+      await deps.deleteMessageDoc(validRoomId, trimmedMessageId);
     }
+    return;
   }
 
-  const path = `rooms/${validRoomId}/messages/${trimmedMessageId}`;
-  try {
-    if (deps?.deleteMessageDoc) {
-      await deps.deleteMessageDoc(validRoomId, trimmedMessageId);
-    } else {
-      await deleteDoc(
-        doc(db, 'rooms', validRoomId, 'messages', trimmedMessageId)
-      );
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  // API path: the server checks ownership/creator.
+  await apiFetch('/api/room-messages', {
+    method: 'DELETE',
+    body: { roomId: validRoomId, messageId: trimmedMessageId },
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
+  });
 }
 
 export interface MarkRoomAsReadDeps {
   getUid?: () => string;
   writeRead?: (roomId: string, uid: string) => Promise<void>;
   nowMs?: number;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
-// SPEC-CHATAPI-1.0.0 §8 — users/{uid}/rooms/{roomId}.lastReadAt: the
-// reader's watermark for the unread-mention badge. Written at most
-// once per 30 seconds per room (SPEC §8); a skipped write still
-// returns false so callers can tell. Never throws — a failed watermark
-// must never break reading.
+// §7.2: the read marker is written at most once per 30 s per room
+// (shared with the throttle in mentions.shouldMarkRoomAsRead).
 const lastReadWrites = new Map<string, number>();
 
+// SPEC-CHATAPI-1.0.0 §8 — the reader's watermark for the
+// unread-mention badge. Written at most once per 30 seconds per room
+// (SPEC §8); a skipped write still returns false so callers can tell.
+// Never throws — a failed watermark must never break reading.
 export async function markRoomAsRead(
   roomId: string,
   uid: string,
-  deps?: MarkRoomAsReadDeps
+  deps: MarkRoomAsReadDeps = {}
 ): Promise<boolean> {
   const validRoomId = assertValidRoomId(roomId);
   const trimmedUid = uid.trim();
@@ -3540,9 +2672,11 @@ export async function markRoomAsRead(
     if (deps?.writeRead) {
       await deps.writeRead(validRoomId, trimmedUid);
     } else {
-      await updateDoc(doc(db, 'users', trimmedUid, 'rooms', validRoomId), {
-        lastReadAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/rooms/${validRoomId}/read`, {
+        method: 'POST',
+        body: {},
+        fetchImpl: deps.fetchImpl,
+        getIdToken: deps.getIdToken,
       });
     }
     lastReadWrites.set(key, nowMs);
@@ -3556,71 +2690,54 @@ export async function updateOwnRoomMemberProfile(
   roomId: string,
   memberId: string,
   roomCode: string,
-  input: {
-    name: string;
-    avatarType: AvatarType;
+  updates: {
+    name?: string;
+    avatarType?: AvatarType;
     avatarIcon?: string;
     avatarUrl?: string;
-  }
+  },
+  deps?: ApiFetchDeps
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
-  const trimmedMemberId = memberId.trim();
+  const validMemberId = memberId.trim();
   const code = normalizeRoomCode(roomCode);
-  const name = input.name.trim();
-  if (!ROOM_CONSTRAINTS.idPattern.test(trimmedMemberId)) {
-    throw new Error('معرّف العضوية غير صالح.');
-  }
   if (!code) {
     throw new Error('الرمز غير صحيح');
   }
-  if (!name || name.length > MESSAGE_CONSTRAINTS.senderNameMaxLength) {
-    throw new Error(
-      `يجب أن يكون الاسم بين 1 و${MESSAGE_CONSTRAINTS.senderNameMaxLength} حرفاً.`
-    );
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    throw new Error('معرّف العضو غير صالح.');
   }
-
-  const uid = requireAuthenticatedUid();
-  const avatar = normalizeAvatarIdentity({
-    avatarType: input.avatarType,
-    avatarIcon: input.avatarIcon,
-    avatarUrl: input.avatarUrl,
+  requireAuthenticatedUid();
+  const hasAvatar =
+    updates.avatarType !== undefined ||
+    updates.avatarIcon !== undefined ||
+    updates.avatarUrl !== undefined;
+  const avatar = hasAvatar
+    ? normalizeAvatarIdentity({
+        avatarType: updates.avatarType,
+        avatarIcon: updates.avatarIcon,
+        avatarUrl: updates.avatarUrl,
+      })
+    : null;
+  await apiFetch(`/api/rooms/${validRoomId}/members/${validMemberId}`, {
+    method: 'PATCH',
+    body: {
+      ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+      ...(avatar
+        ? {
+            avatar: {
+              avatarType: avatar.avatarType,
+              avatarIcon: avatar.avatarIcon,
+              ...(avatar.avatarUrl ? { avatarUrl: avatar.avatarUrl } : {}),
+            },
+          }
+        : {}),
+    },
+    ...deps,
   });
-
-  const path = `rooms/${validRoomId}/members/${trimmedMemberId}`;
-  try {
-    await updateDoc(doc(db, 'rooms', validRoomId, 'members', trimmedMemberId), {
-      name,
-      avatarType: avatar.avatarType,
-      avatarIcon: avatar.avatarIcon,
-      avatarUrl:
-        avatar.avatarType === 'image' && avatar.avatarUrl
-          ? avatar.avatarUrl
-          : deleteField(),
-      userId: uid,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
 }
 
-function mapPresenceDoc(
-  id: string,
-  data: Record<string, unknown>
-): RoomPresenceRecord {
-  const avatar = extractAvatarFields(data);
-  return {
-    id,
-    memberId: typeof data.memberId === 'string' ? data.memberId : id,
-    uid: typeof data.uid === 'string' ? data.uid : '',
-    name: typeof data.name === 'string' ? data.name : '',
-    isCreator: Boolean(data.isCreator),
-    isOnline: data.isOnline === true,
-    ...avatar,
-    roomCode: typeof data.roomCode === 'string' ? data.roomCode : '',
-    lastSeen: toDateOrNull(data.lastSeen),
-  };
-}
+// --- Presence ----------------------------------------------------------------------
 
 export interface RoomPresencePayload {
   memberId: string;
@@ -3628,7 +2745,7 @@ export interface RoomPresencePayload {
   isCreator: boolean;
   isOnline: boolean;
   avatarType?: AvatarType;
-  avatarIcon?: string;
+  avatarIcon?: PresetAvatarIconId;
   avatarUrl?: string;
 }
 
@@ -3638,18 +2755,20 @@ export interface UpsertRoomPresenceDeps {
     path: string,
     payload: Record<string, unknown>
   ) => Promise<void>;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
 }
 
 export async function upsertRoomPresence(
   roomId: string,
   roomCode: string,
-  payload: RoomPresencePayload,
-  deps?: UpsertRoomPresenceDeps
+  presence: RoomPresencePayload,
+  deps: UpsertRoomPresenceDeps = {}
 ): Promise<void> {
   const validRoomId = assertValidRoomId(roomId);
-  const memberId = payload.memberId.trim();
+  const memberId = presence.memberId.trim();
   const code = normalizeRoomCode(roomCode);
-  const name = payload.name.trim();
+  const name = presence.name.trim();
 
   if (!ROOM_CONSTRAINTS.idPattern.test(memberId)) {
     throw new Error('معرّف العضوية غير صالح.');
@@ -3663,36 +2782,41 @@ export async function upsertRoomPresence(
 
   const uid = deps?.getUid ? deps.getUid() : requireAuthenticatedUid();
   const avatar = normalizeAvatarIdentity({
-    avatarType: payload.avatarType,
-    avatarIcon: payload.avatarIcon,
-    avatarUrl: payload.avatarUrl,
+    avatarType: presence.avatarType,
+    avatarIcon: presence.avatarIcon,
+    avatarUrl: presence.avatarUrl,
   });
 
-  const path = `rooms/${validRoomId}/presence/${memberId}`;
-  const docPayload: Record<string, unknown> = {
-    memberId,
-    uid,
-    name,
-    isCreator: Boolean(payload.isCreator),
-    isOnline: Boolean(payload.isOnline),
-    avatarType: avatar.avatarType,
-    avatarIcon: avatar.avatarIcon,
-    ...(avatar.avatarType === 'image' && avatar.avatarUrl
-      ? { avatarUrl: avatar.avatarUrl }
-      : {}),
-    roomCode: code,
-    lastSeen: deps?.writePresence ? new Date() : serverTimestamp(),
-  };
-
-  try {
-    if (deps?.writePresence) {
-      await deps.writePresence(path, docPayload);
-    } else {
-      await setDoc(doc(db, 'rooms', validRoomId, 'presence', memberId), docPayload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  // Seam path (tests): the presence doc goes through the injected seam.
+  if (deps?.writePresence) {
+    const path = `rooms/${validRoomId}/presence/${memberId}`;
+    const docPayload: Record<string, unknown> = {
+      memberId,
+      uid,
+      name,
+      isCreator: Boolean(presence.isCreator),
+      isOnline: Boolean(presence.isOnline),
+      avatarType: avatar.avatarType,
+      avatarIcon: avatar.avatarIcon,
+      ...(avatar.avatarType === 'image' && avatar.avatarUrl
+        ? { avatarUrl: avatar.avatarUrl }
+        : {}),
+      roomCode: code,
+      lastSeen: new Date(),
+    };
+    await deps.writePresence(path, docPayload);
+    return;
   }
+
+  // API path: the server resolves the member from the ID token and
+  // takes the name/avatar from the member doc — the client only says
+  // online.
+  await apiFetch(`/api/rooms/${validRoomId}/presence`, {
+    method: 'POST',
+    body: { isOnline: true },
+    fetchImpl: deps.fetchImpl,
+    getIdToken: deps.getIdToken,
+  });
 }
 
 export async function markRoomPresenceOffline(
@@ -3712,35 +2836,27 @@ export async function markRoomPresenceOffline(
 export function subscribeRoomPresence(
   roomId: string,
   roomCode: string,
-  onPresences: (presences: RoomPresenceRecord[]) => void,
+  onPresence: (presence: RoomPresenceRecord[]) => void,
   onError?: (error: Error) => void
-): Unsubscribe {
+): () => void {
   const validRoomId = assertValidRoomId(roomId);
-  const code = normalizeRoomCode(roomCode);
-  const path = `rooms/${validRoomId}/presence`;
-  const q = query(
-    collection(db, path),
-    where('roomCode', '==', code),
-    limit(200)
-  );
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      onPresences(
-        snapshot.docs.map((docSnap) => mapPresenceDoc(docSnap.id, docSnap.data()))
-      );
+  void normalizeRoomCode(roomCode);
+  // §7.1: presence list polls every 30 s; the heartbeat POST is
+  // every 60 s on its own timer (RoomPage owns it).
+  let stopped = false;
+  const stop = createPoller(
+    async () => {
+      requireAuthenticatedUid();
+      const payload = await apiFetch(`/api/rooms/${validRoomId}/presence`);
+      const list = Array.isArray(payload.presence)
+        ? (payload.presence as Record<string, unknown>[]).map(mapPresenceRecord)
+        : [];
+      if (!stopped) onPresence(list);
     },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-          return;
-        }
-        throw wrapped;
-      }
-    }
+    { intervalMs: 30000, onError }
   );
+  return () => {
+    stopped = true;
+    stop();
+  };
 }

@@ -18,6 +18,8 @@
 // failure, or the bot retries and duplicates). KV put failures are
 // best-effort here (the read path falls back to Firestore directly).
 import { isChatApiFlagEnabled } from './notify-guard.ts';
+import { asStore, type ChatStore } from './chat-store.ts';
+import type { FirestoreRestDeps } from './firestore-rest.ts';
 import {
   fanOutMessageWebhooks,
   type FanOutResult,
@@ -45,13 +47,14 @@ export interface AfterMessageWrittenResult {
 }
 
 export async function afterMessageWritten(
-  rest: any,
+  storeOrRest: ChatStore | FirestoreRestDeps | any,
   kv: any,
   roomId: string,
   roomName: string,
   message: AfterMessageWrittenMessage,
   deps: AfterMessageWrittenDeps = {}
 ): Promise<AfterMessageWrittenResult> {
+  const store = asStore(storeOrRest);
   const nowMs = deps.nowMs ?? Date.now();
   const dedupeKey = `notify:${message.id}`;
   if (kv && typeof kv.get === 'function') {
@@ -75,8 +78,8 @@ export async function afterMessageWritten(
     }
   }
   let webhooks: FanOutResult | { skipped: true } = { skipped: true };
-  if (await isChatApiFlagEnabled(rest, 'webhooksEnabled')) {
-    webhooks = await fanOutMessageWebhooks(rest, kv, roomId, roomName, message, {
+  if (await isChatApiFlagEnabled(store, 'webhooksEnabled')) {
+    webhooks = await fanOutMessageWebhooks(store, kv, roomId, roomName, message, {
       deliverFetch: deps.deliverFetch,
       sleep: deps.sleep,
       nowMs,

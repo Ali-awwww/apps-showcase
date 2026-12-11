@@ -21,6 +21,25 @@ function makeMember(
   };
 }
 
+
+// ---- API stub (SPEC-D1 S10: the Firestore SDK is gone; settings and
+// repair go through the API, the code sync itself is one atomic D1
+// batch server-side) ---------------------------------------------------
+type ApiCall = { url: string; init: { method?: string; body?: string } };
+function makeApiFetch(
+  handler: (call: ApiCall) => { status: number; payload: Record<string, unknown> }
+): { fetchImpl: typeof fetch; calls: ApiCall[] } {
+  const calls: ApiCall[] = [];
+  const fetchImpl = (async (url: unknown, init?: { method?: string; body?: string }) => {
+    const call: ApiCall = { url: String(url), init: { method: init?.method, body: init?.body } };
+    calls.push(call);
+    const { status, payload } = handler(call);
+    return new Response(JSON.stringify(payload), { status });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+const TOK = async () => 'tok';
+
 describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
   test('normalizeRoomCode converts Arabic & Persian digits, strips whitespace, and uppercases letters', () => {
     expect(normalizeRoomCode(' ٩٩ ')).toBe('99');
@@ -88,17 +107,15 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
   });
 
   test('updateRoomSettings rejects stale oldCode after re-reading live creator/room record and leaves room unsplit', async () => {
-    const dbState = {
-      roomCode: 'LIVE9999',
-      userRoomCode: 'LIVE9999',
-      memberCodes: new Map<string, string>([
-        ['creator-1', 'LIVE9999'],
-        ['member-2', 'LIVE9999'],
-      ]),
-    };
-    const committedBatches: RoomSettingsBatchOp[][] = [];
-    let idSeq = 0;
-
+    // SPEC-D1 S10: the live code is re-read through POST verify-code
+    // now (the server does not take an oldCode). A stale oldCode is
+    // refused before any PATCH is sent, so nothing changes anywhere.
+    const { fetchImpl, calls } = makeApiFetch((call) => {
+      if (call.url.endsWith('/verify-code')) {
+        return { status: 400, payload: { ok: false, error: 'الرمز غير صحيح' } };
+      }
+      return { status: 200, payload: { ok: true, room: {} } };
+    });
     await expect(
       updateRoomSettings(
         {
@@ -108,80 +125,25 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           name: 'غرفة الاختبار',
           code: 'NEW77777',
         },
-        {
-          getCallerUid: () => 'uid-creator',
-          readCreatorUserRoom: async () => ({
-            exists: true,
-            roomCode: dbState.userRoomCode,
-          }),
-          readRoomDoc: async () => ({
-            name: 'غرفة الاختبار',
-            code: dbState.roomCode,
-            creatorUid: 'uid-creator',
-          }),
-          listAllMembers: async () => [
-            makeMember({
-              id: 'creator-1',
-              name: 'أبو معاذ',
-              isCreator: true,
-              roomCode: 'LIVE9999',
-            }),
-            makeMember({
-              id: 'member-2',
-              name: 'خالد',
-              roomCode: 'LIVE9999',
-            }),
-          ],
-          allocateDocId: () => `doc-${++idSeq}`,
-          commitBatchOps: async (ops) => {
-            committedBatches.push(ops);
-          },
-          saveLocalCreatorSession: () => {
-            throw new Error('should not update local session on stale error');
-          },
-        }
+        { fetchImpl, getIdToken: TOK }
       )
-    ).rejects.toThrow();
-
-    expect(committedBatches).toHaveLength(0);
-    expect(dbState.roomCode).toBe('LIVE9999');
-    expect(dbState.userRoomCode).toBe('LIVE9999');
-    expect(dbState.memberCodes.get('creator-1')).toBe('LIVE9999');
-    expect(dbState.memberCodes.get('member-2')).toBe('LIVE9999');
+    ).rejects.toThrow('تم إيقاف الحفظ لتجنب انقسام الغرفة');
+    // Only the verify call went out — no settings PATCH.
+    expect(calls.map((c) => c.url)).toEqual(['/api/rooms/room-99/verify-code']);
   });
 
-  test('updateRoomSettings commits member sync in the same batch and rolls back to oldCode if follow-up sync fails', async () => {
-    const dbState = {
-      roomCode: 'OLD11111',
-      userRoomCode: 'OLD11111',
-      memberCodes: new Map<string, string>([
-        ['creator-1', 'OLD11111'],
-        ['member-2', 'OLD11111'],
-      ]),
-      messageCodes: new Map<string, string>([['msg-1', 'OLD11111']]),
-    };
-
-    const applyOps = (ops: RoomSettingsBatchOp[]) => {
-      for (const op of ops) {
-        if (op.collectionPath === 'rooms' && op.docId === 'room-99') {
-          dbState.roomCode = String(op.data.code);
-        } else if (op.collectionPath === 'users/uid-creator/rooms' && op.docId === 'room-99') {
-          dbState.userRoomCode = String(op.data.roomCode);
-        } else if (op.collectionPath === 'rooms/room-99/members' && op.docId) {
-          if (typeof op.data.roomCode === 'string') {
-            dbState.memberCodes.set(op.docId, op.data.roomCode);
-          }
-        } else if (op.collectionPath === 'rooms/room-99/messages' && op.docId) {
-          if (typeof op.data.roomCode === 'string') {
-            dbState.messageCodes.set(op.docId, op.data.roomCode);
-          }
-        }
+  test('updateRoomSettings applies atomically: a failed PATCH changes nothing (the server batch is the rollback)', async () => {
+    // SPEC-D1 S10: the member/message code sync moved server-side
+    // into one D1 batch (contract-tested in d1-new-endpoints: the
+    // settings fan-out). The client sends exactly one PATCH; when it
+    // fails, nothing was applied anywhere — there is no client-side
+    // rollback pass any more.
+    const { fetchImpl, calls } = makeApiFetch((call) => {
+      if (call.url.endsWith('/verify-code')) {
+        return { status: 200, payload: { ok: true, valid: true } };
       }
-    };
-
-    let commitCallCount = 0;
-    let idSeq = 0;
-
+      return { status: 500, payload: { ok: false, error: 'تعذر حفظ الإعدادات حالياً.' } };
+    });
     await expect(
       updateRoomSettings(
         {
@@ -189,150 +151,61 @@ describe('Room Code Gate & Sync Integrity (Prompt 9)', () => {
           oldCode: 'OLD11111',
           creatorToken: 'TOKEN_1234567890123456',
           name: 'غرفة ٩٩',
-          code: ' ٩٩٩٩٩٩٩٩ ',
+          code: 'NEW99999',
         },
-        {
-          getCallerUid: () => 'uid-creator',
-          readCreatorUserRoom: async () => ({ exists: true, roomCode: 'OLD11111' }),
-          readRoomDoc: async () => ({
-            name: 'غرفة ٩٩',
-            code: 'OLD11111',
-            creatorUid: 'uid-creator',
-          }),
-          listAllMembers: async () => [
-            makeMember({
-              id: 'creator-1',
-              name: 'أبو معاذ',
-              isCreator: true,
-              roomCode: 'OLD11111',
-            }),
-            makeMember({
-              id: 'member-2',
-              name: 'خالد',
-              roomCode: 'OLD11111',
-            }),
-          ],
-          collectSubcollectionCodeDocs: async (_roomId, sub) =>
-            sub === 'messages'
-              ? [{ subcollection: 'messages', id: 'msg-1', roomCode: 'OLD11111' }]
-              : [],
-          allocateDocId: () => `doc-${++idSeq}`,
-          commitBatchOps: async (ops) => {
-            commitCallCount += 1;
-            // Batch 1 is the atomic primary batch (rooms + userRoom + members).
-            // Fail Batch 2 (messages code sync) to verify rollback restores oldCode everywhere.
-            if (commitCallCount === 2) {
-              throw new Error('Simulated chunk failure during messages sync');
-            }
-            applyOps(ops);
-          },
-          saveLocalCreatorSession: () => {
-            throw new Error('should not save session when sync fails and rolls back');
-          },
-        }
+        { fetchImpl, getIdToken: TOK }
       )
-    ).rejects.toThrow('تمت استعادة الرمز القديم');
-
-    expect(dbState.roomCode).toBe('OLD11111');
-    expect(dbState.userRoomCode).toBe('OLD11111');
-    expect(dbState.memberCodes.get('creator-1')).toBe('OLD11111');
-    expect(dbState.memberCodes.get('member-2')).toBe('OLD11111');
-    expect(dbState.messageCodes.get('msg-1')).toBe('OLD11111');
+    ).rejects.toThrow('تعذر حفظ الإعدادات حالياً.');
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/rooms/room-99/verify-code',
+      '/api/rooms/room-99/settings',
+    ]);
+    const patch = JSON.parse(calls[1]?.init.body ?? '{}') as Record<string, unknown>;
+    expect(patch.code).toBe('NEW99999');
   });
 
-  test('repairRoomCodeSync re-syncs split members and messages to current rooms.code (room 99 scenario)', async () => {
-    const dbState = {
-      roomCode: '99',
-      userRoomCode: 'OLD11111',
-      memberCodes: new Map<string, string>([
-        ['creator-1', 'OLD11111'],
-        ['member-2', 'OLD11111'],
-        ['member-3', '99'],
-      ]),
-      messageCodes: new Map<string, string>([
-        ['msg-1', 'OLD11111'],
-        ['msg-2', '99'],
-      ]),
-    };
-    let idSeq = 0;
-
+  test('repairRoomCodeSync finds the live code among the candidates and reports the member count', async () => {
+    // SPEC-D1 S10: the client cannot discover the live code on its
+    // own any more (verify-code only validates a candidate), so the
+    // page supplies its candidates; the member/message re-sync itself
+    // is server-owned (the settings fan-out). The repair confirms
+    // which candidate is live and reports how many members it covers.
+    const { fetchImpl, calls } = makeApiFetch((call) => {
+      if (call.url.endsWith('/verify-code')) {
+        const body = JSON.parse(call.init.body ?? '{}') as { code?: string };
+        return body.code === '99'
+          ? { status: 200, payload: { ok: true, valid: true } }
+          : { status: 400, payload: { ok: false, error: 'الرمز غير صحيح' } };
+      }
+      if (call.url.endsWith('/members')) {
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            members: [
+              { id: 'creator-1', name: 'أبو معاذ', status: 'approved', isCreator: true, createdAt: null, updatedAt: null },
+              { id: 'member-2', name: 'خالد', status: 'approved', isCreator: false, createdAt: null, updatedAt: null },
+              { id: 'member-3', name: 'سعد', status: 'approved', isCreator: false, createdAt: null, updatedAt: null },
+            ],
+          },
+        };
+      }
+      return { status: 404, payload: { ok: false, error: 'غير موجود.' } };
+    });
     const result = await repairRoomCodeSync(
       {
         roomId: 'room-99',
         creatorToken: 'TOKEN_1234567890123456',
         fallbackCode: 'OLD11111',
+        extraCandidateCodes: ['99'],
       },
-      {
-        getCallerUid: () => 'uid-creator',
-        readRoomDoc: async () => ({
-          name: 'غرفة 99',
-          code: '99',
-          creatorUid: 'uid-creator',
-        }),
-        readCreatorUserRoom: async () => ({
-          exists: true,
-          roomCode: dbState.userRoomCode,
-          memberId: 'creator-1',
-          memberName: 'أبو معاذ',
-          roomName: 'غرفة 99',
-        }),
-        listAllMembers: async () => [
-          makeMember({
-            id: 'creator-1',
-            name: 'أبو معاذ',
-            isCreator: true,
-            roomCode: dbState.memberCodes.get('creator-1'),
-          }),
-          makeMember({
-            id: 'member-2',
-            name: 'خالد',
-            roomCode: dbState.memberCodes.get('member-2'),
-          }),
-          makeMember({
-            id: 'member-3',
-            name: 'سعد',
-            roomCode: dbState.memberCodes.get('member-3'),
-          }),
-        ],
-        listSubcollectionDocs: async (_roomId, sub) =>
-          sub === 'messages'
-            ? [
-                {
-                  subcollection: 'messages',
-                  id: 'msg-1',
-                  roomCode: dbState.messageCodes.get('msg-1')!,
-                },
-                {
-                  subcollection: 'messages',
-                  id: 'msg-2',
-                  roomCode: dbState.messageCodes.get('msg-2')!,
-                },
-              ]
-            : [],
-        allocateDocId: () => `rep-${++idSeq}`,
-        commitBatchOps: async (ops) => {
-          for (const op of ops) {
-            if (op.collectionPath === 'users/uid-creator/rooms' && op.docId === 'room-99') {
-              dbState.userRoomCode = String(op.data.roomCode);
-            } else if (op.collectionPath === 'rooms/room-99/members' && op.docId) {
-              dbState.memberCodes.set(op.docId, String(op.data.roomCode));
-            } else if (op.collectionPath === 'rooms/room-99/messages' && op.docId) {
-              dbState.messageCodes.set(op.docId, String(op.data.roomCode));
-            }
-          }
-        },
-        saveLocalCreatorSession: () => {},
-      }
+      { fetchImpl, getIdToken: TOK }
     );
-
     expect(result.code).toBe('99');
-    expect(result.updatedMembersCount).toBe(2);
-    expect(result.updatedRecordsCount).toBe(1);
+    expect(result.updatedMembersCount).toBe(0);
+    expect(result.updatedRecordsCount).toBe(0);
     expect(result.totalMembersCount).toBe(3);
-    expect(dbState.userRoomCode).toBe('99');
-    expect(dbState.memberCodes.get('creator-1')).toBe('99');
-    expect(dbState.memberCodes.get('member-2')).toBe('99');
-    expect(dbState.messageCodes.get('msg-1')).toBe('99');
+    expect(calls.map((c) => c.url)).toContain('/api/rooms/room-99/verify-code');
   });
 
   test('pages wire normalizeRoomCode and creator repairRoomCodeSync button', () => {

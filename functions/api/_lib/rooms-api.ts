@@ -1,0 +1,1414 @@
+// SPEC-D1-1.0.0 §6.3 — new room endpoints the client migration needs.
+// Every handler: Firebase ID token auth (verifyFirebaseIdToken,
+// unchanged), JSON, the same Arabic error strings as the client flows
+// they replace, fail-closed 500s (D19). No new kill-switch except
+// where noted (reuse readApiEnabled / writeApiEnabled /
+// webhooksEnabled). Dates leave the API as ISO strings (D2).
+import { generateMessageId } from './room-messages.ts';
+import { verifyDeveloperUid } from './dev-bot-tokens.ts';
+import { isStoreError, type ChatStore } from './chat-store.ts';
+import { isApprovedMemberOrCreator } from './membership.ts';
+import {
+  checkCoarseRateLimit,
+  isChatApiFlagEnabled,
+  resolveChatStore,
+  sha256Hex,
+  verifyFirebaseIdToken,
+  type GuardDeps,
+} from './notify-guard.ts';
+import type { FirestoreDoc } from './firestore-rest.ts';
+
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
+const PRESENCE_TIMEOUT_MS = 120 * 1000;
+
+export interface RoomsApiResult {
+  status: number;
+  payload: Record<string, unknown>;
+}
+
+export interface RoomsApiDeps extends GuardDeps {
+  kv?: any;
+  deliverFetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function iso(value: unknown): string | null {
+  return value instanceof Date ? value.toISOString() : null;
+}
+
+function err(status: number, error: string): RoomsApiResult {
+  return { status, payload: { ok: false, error } };
+}
+
+export function randomBase64Url(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function generateCreatorToken(): string {
+  return randomBase64Url(24);
+}
+
+// Same normalisation as the client (src/services/rooms.ts): Arabic-Indic
+// digits to ASCII, whitespace stripped, upper-cased — so a code typed
+// with Arabic digits still matches the stored code.
+export function normalizeRoomCode(raw: string): string {
+  return String(raw ?? '')
+    .replace(/[\u0660-\u0669]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0x0660 + 48)
+    )
+    .replace(/[\u06F0-\u06F9]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0x06f0 + 48)
+    )
+    .replace(/\s+/g, '')
+    .toUpperCase();
+}
+
+async function requireUid(
+  authHeader: string | null | undefined,
+  deps: GuardDeps
+): Promise<string | null> {
+  const header = (authHeader ?? '').trim();
+  if (!header.toLowerCase().startsWith('bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token || token.startsWith('chat_')) return null;
+  return verifyFirebaseIdToken(token, deps);
+}
+
+async function resolveStore(
+  env: any,
+  deps: RoomsApiDeps
+): Promise<ChatStore | null> {
+  return resolveChatStore(env, deps);
+}
+
+function publicRoom(doc: FirestoreDoc): Record<string, unknown> {
+  return {
+    id: doc.id,
+    name: typeof doc.data.name === 'string' ? doc.data.name : '',
+    description:
+      typeof doc.data.description === 'string' && doc.data.description.length > 0
+        ? doc.data.description
+        : null,
+    createdAt: iso(doc.data.createdAt),
+  };
+}
+
+function memberRecord(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    id: doc.id,
+    name: typeof d.name === 'string' ? d.name : '',
+    status: d.status === 'removed' ? 'removed' : 'approved',
+    ...(typeof d.roomCode === 'string' ? { roomCode: d.roomCode } : {}),
+    isCreator: d.isCreator === true,
+    ...(typeof d.userId === 'string' ? { userId: d.userId } : {}),
+    ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
+    ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
+    ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
+    createdAt: iso(d.createdAt),
+    updatedAt: iso(d.updatedAt),
+  };
+}
+
+function joinRequestRecord(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    id: doc.id,
+    name: typeof d.name === 'string' ? d.name : '',
+    ...(typeof d.uid === 'string' ? { uid: d.uid } : {}),
+    ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
+    ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
+    ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
+    createdAt: iso(d.createdAt),
+  };
+}
+
+function decisionRecord(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    requestId: typeof d.requestId === 'string' ? d.requestId : doc.id,
+    memberId: typeof d.memberId === 'string' ? d.memberId : null,
+    name: typeof d.name === 'string' ? d.name : '',
+    status: d.status === 'approved' ? 'approved' : 'rejected',
+    ...(typeof d.uid === 'string' ? { uid: d.uid } : {}),
+    ts: iso(d.ts),
+  };
+}
+
+function historyRecord(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    id: doc.id,
+    memberId: typeof d.memberId === 'string' ? d.memberId : '',
+    memberName: typeof d.memberName === 'string' ? d.memberName : '',
+    eventType: d.eventType,
+    ts: iso(d.ts),
+  };
+}
+
+function presenceRecord(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    memberId: typeof d.memberId === 'string' ? d.memberId : doc.id,
+    uid: typeof d.uid === 'string' ? d.uid : '',
+    name: typeof d.name === 'string' ? d.name : '',
+    ...(typeof d.rank === 'string' ? { rank: d.rank } : {}),
+    isCreator: d.isCreator === true,
+    isOnline: d.isOnline === true,
+    ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
+    ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
+    ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
+    lastSeen: iso(d.lastSeen),
+  };
+}
+
+function userRoomRow(doc: FirestoreDoc): Record<string, unknown> {
+  const d = doc.data;
+  return {
+    roomId: typeof d.roomId === 'string' ? d.roomId : doc.id,
+    roomName: typeof d.roomName === 'string' ? d.roomName : '',
+    role: d.role,
+    roomCode: typeof d.roomCode === 'string' ? d.roomCode : '',
+    // SPEC-D1 S10 (deviation D-S10-4, additive): the client re-enters
+    // a room directly as its creator from the synced entry's token —
+    // the store carries it, the row mapper used to drop it.
+    ...(typeof d.creatorToken === 'string'
+      ? { creatorToken: d.creatorToken }
+      : {}),
+    memberName: typeof d.memberName === 'string' ? d.memberName : '',
+    ...(typeof d.memberId === 'string' ? { memberId: d.memberId } : {}),
+    ...(typeof d.requestId === 'string' ? { requestId: d.requestId } : {}),
+    lastReadAt: iso(d.lastReadAt),
+    updatedAt: iso(d.updatedAt),
+  };
+}
+
+function normalizeAvatar(input: any): {
+  avatarType?: string;
+  avatarIcon?: string;
+  avatarUrl?: string;
+} | null {
+  if (!input || typeof input !== 'object') return null;
+  const out: { avatarType?: string; avatarIcon?: string; avatarUrl?: string } = {};
+  if (input.avatarType === 'icon' || input.avatarType === 'image') {
+    out.avatarType = input.avatarType;
+  }
+  if (typeof input.avatarIcon === 'string' && input.avatarIcon) {
+    out.avatarIcon = input.avatarIcon;
+  }
+  if (typeof input.avatarUrl === 'string' && input.avatarUrl.startsWith('https://')) {
+    out.avatarUrl = input.avatarUrl;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+// Truncate a search string to 50 bytes (D5 — D1 LIKE pattern cap).
+function truncateToBytes(text: string, maxBytes: number): string {
+  const enc = new TextEncoder();
+  let out = '';
+  for (const ch of text) {
+    if (enc.encode(out + ch).length > maxBytes) break;
+    out += ch;
+  }
+  return out;
+}
+
+// --- GET /api/rooms ----------------------------------------------------------
+export async function listRooms(
+  env: any,
+  q: string | null | undefined,
+  limitRaw: unknown,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const limit = Number.isFinite(Number(limitRaw))
+      ? Math.min(100, Math.max(1, Math.floor(Number(limitRaw))))
+      : 50;
+    const query =
+      typeof q === 'string' && q.trim()
+        ? truncateToBytes(q.trim(), 50)
+        : null;
+    const docs = await store.listRoomsPublic(query, limit);
+    return {
+      status: 200,
+      payload: { ok: true, rooms: docs.map(publicRoom) },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الغرف حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id} ------------------------------------------------------
+export async function getRoomInfo(
+  env: any,
+  roomIdRaw: string,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    return { status: 200, payload: { ok: true, room: publicRoom(room) } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الغرفة حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id}/version ------------------------------------------------
+export async function getRoomVersion(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (!(await isApprovedMemberOrCreator(store, roomId, uid, room))) {
+      return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
+    }
+    const membersVersion =
+      typeof room.data.membersVersion === 'number' ? room.data.membersVersion : 0;
+    // F-QA2-1 (additive): bumped on every message mutation
+    // (send/edit/delete); the client re-fetches the full first page
+    // when it changes. Existing fields are untouched.
+    const messagesVersion =
+      typeof room.data.messagesVersion === 'number' ? room.data.messagesVersion : 0;
+    let latestMessageId: string | null = null;
+    let latestMessageTs: string | null = null;
+    const kv = deps.kv ?? env?.VISITS_KV;
+    if (kv && typeof kv.get === 'function') {
+      try {
+        const raw = await kv.get(`room-latest:${roomId}`);
+        if (raw) {
+          const pointer = JSON.parse(raw) as { messageId?: unknown; ts?: unknown };
+          if (typeof pointer.messageId === 'string') {
+            latestMessageId = pointer.messageId;
+          }
+          if (typeof pointer.ts === 'number') {
+            latestMessageTs = new Date(pointer.ts).toISOString();
+          }
+        }
+      } catch {
+        // A broken pointer never fails the version read.
+      }
+    }
+    return {
+      status: 200,
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id}/members ---------------------------------------------------
+export async function listRoomMembers(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (!(await isApprovedMemberOrCreator(store, roomId, uid, room))) {
+      return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
+    }
+    const members = await store.listRoomMembers(roomId);
+    return {
+      status: 200,
+      payload: { ok: true, members: members.slice(0, 500).map(memberRecord) },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الأعضاء حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/my-rooms ---------------------------------------------------------------
+export async function listMyRooms(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const entries = await store.listUserRooms(uid);
+    return {
+      status: 200,
+      payload: { ok: true, rooms: entries.map(userRoomRow) },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل غرفك حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/users/me ------------------------------------------------------------------
+export async function getMyProfile(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const user = await store.getUser(uid);
+    if (!user) return err(404, 'الحساب غير موجود.');
+    const d = user.data;
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        profile: {
+          uid,
+          username: typeof d.username === 'string' ? d.username : '',
+          displayName: typeof d.displayName === 'string' ? d.displayName : '',
+          isDeveloper: d.isDeveloper === true,
+          ...(typeof d.status === 'string' ? { status: d.status } : {}),
+          ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
+          ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
+          ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
+          ...(d.roomProfileCompleted !== undefined
+            ? { roomProfileCompleted: d.roomProfileCompleted === true }
+            : {}),
+          // SPEC-D1 S10 (deviation D-S10-4, additive): the session
+          // watcher enforces single-session from activeSessionId and
+          // the client profile record carries created/updated dates —
+          // the store has them, the mapper used to drop them.
+          ...(typeof d.activeSessionId === 'string'
+            ? { activeSessionId: d.activeSessionId }
+            : {}),
+          ...(d.createdAt instanceof Date
+            ? { createdAt: d.createdAt.toISOString() }
+            : {}),
+          ...(d.updatedAt instanceof Date
+            ? { updatedAt: d.updatedAt.toISOString() }
+            : {}),
+        },
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الملف الشخصي حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/verify-code -----------------------------------------------------------
+// SPEC-D1 S10 addition (recorded deviation D-S10-1): the join gate
+// needs a pre-submit code check. The join-request POST is the only
+// code check in §6.3, but it needs the visitor's name and creates a
+// request — probing a code must not create junk requests. This
+// endpoint answers only valid/invalid for a signed-in caller, behind
+// the same 2 s coarse KV limit as the other public checks, and it
+// never distinguishes a missing room from a wrong code (SECFIX-1
+// FIX-3: one unified message).
+export async function verifyRoomCode(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const kv = deps.kv ?? env?.VISITS_KV;
+    if (kv) {
+      const rate = await checkCoarseRateLimit(
+        kv,
+        `verify-code:${uid}:${(roomIdRaw ?? '').trim()}`,
+        nowMs
+      );
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          payload: { ok: false, error: 'فحص سريع جداً — انتظر قليلاً ثم أعد المحاولة.' },
+        };
+      }
+    }
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'الرمز غير صحيح');
+    const code = normalizeRoomCode(
+      typeof body?.code === 'string' ? body.code : ''
+    );
+    if (!code) return err(400, 'الرمز غير صحيح');
+    const room = await store.getRoom(roomId);
+    const liveCode =
+      room && typeof room.data.code === 'string'
+        ? normalizeRoomCode(room.data.code)
+        : '';
+    if (!room || !liveCode || liveCode !== code) {
+      return err(400, 'الرمز غير صحيح');
+    }
+    return { status: 200, payload: { ok: true, valid: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر التحقق من الرمز حالياً.');
+    throw e;
+  }
+}
+
+// --- PATCH /api/users/me ------------------------------------------------------------------------
+// SPEC-D1 S10 addition (recorded deviation D-S10-2): the client
+// flows that wrote users/{uid} directly (saveUserRoomIdentity —
+// display name + avatar + roomProfileCompleted; registration /
+// orphan repair — display name after the claim) have no endpoint in
+// §6.3. Self only; displayName 1–60 when present; avatar fields
+// pass through the same normalisation the client already applies.
+export async function updateMyProfile(
+  env: any,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const user = await store.getUser(uid);
+    if (!user) return err(404, 'الحساب غير موجود.');
+    const patch: Record<string, unknown> = { updatedAt: new Date(nowMs) };
+    if (body?.displayName !== undefined) {
+      const displayName =
+        typeof body.displayName === 'string' ? body.displayName.trim() : '';
+      if (displayName.length < 1 || displayName.length > 60) {
+        return err(400, 'الاسم يجب أن يكون بين 1 و60 حرفاً.');
+      }
+      patch.displayName = displayName;
+    }
+    // S2 (fix round D1-1.0.1): rules-equivalent avatar validation —
+    // the old firestore.rules isValidUserProfile enforced these
+    // server-side and PATCH /api/users/me stored anything. avatarType
+    // in {icon, image}, avatarIcon 1–40 chars, avatarUrl https-only
+    // ≤1000 chars (same as normalizeAvatar above). Null clears a
+    // field (existing behaviour); '' on avatarUrl clears too.
+    if (body?.avatarType !== undefined) {
+      if (body.avatarType === null) {
+        patch.avatarType = null;
+      } else if (
+        body.avatarType === 'icon' ||
+        body.avatarType === 'image'
+      ) {
+        patch.avatarType = body.avatarType;
+      } else {
+        return err(400, 'بيانات الصورة الرمزية غير صالحة.');
+      }
+    }
+    if (body?.avatarIcon !== undefined) {
+      if (body.avatarIcon === null) {
+        patch.avatarIcon = null;
+      } else if (
+        typeof body.avatarIcon === 'string' &&
+        body.avatarIcon.length >= 1 &&
+        body.avatarIcon.length <= 40
+      ) {
+        patch.avatarIcon = body.avatarIcon;
+      } else {
+        return err(400, 'بيانات الصورة الرمزية غير صالحة.');
+      }
+    }
+    if (body?.avatarUrl !== undefined) {
+      if (body.avatarUrl === null || body.avatarUrl === '') {
+        patch.avatarUrl = null;
+      } else if (
+        typeof body.avatarUrl === 'string' &&
+        body.avatarUrl.startsWith('https://') &&
+        body.avatarUrl.length <= 1000
+      ) {
+        patch.avatarUrl = body.avatarUrl;
+      } else {
+        return err(400, 'بيانات الصورة الرمزية غير صالحة.');
+      }
+    }
+    if (body?.roomProfileCompleted !== undefined) {
+      patch.roomProfileCompleted = body.roomProfileCompleted === true;
+    }
+    const ok = await store.patchUser(uid, patch);
+    if (!ok) return err(503, 'تعذر حفظ الملف الشخصي حالياً.');
+    const updated = await store.getUser(uid);
+    const d = updated ? updated.data : {};
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        profile: {
+          uid,
+          username: typeof d.username === 'string' ? d.username : '',
+          displayName: typeof d.displayName === 'string' ? d.displayName : '',
+          ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
+          ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
+          ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
+          ...(d.roomProfileCompleted !== undefined
+            ? { roomProfileCompleted: d.roomProfileCompleted === true }
+            : {}),
+        },
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر حفظ الملف الشخصي حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms ----------------------------------------------------------------------
+export async function createRoom(
+  env: any,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
+    const description =
+      typeof body?.description === 'string' ? body.description.trim() : '';
+    const creatorName =
+      (typeof body?.creatorName === 'string' && body.creatorName.trim()) ||
+      'منشئ الغرفة';
+    if (name.length < 1 || name.length > 80) {
+      return err(400, 'يجب أن يكون اسم الغرفة بين 1 و80 حرفاً.');
+    }
+    if (description.length > 200) {
+      return err(400, 'يجب ألا يتجاوز وصف الغرفة 200 حرفاً.');
+    }
+    if (code.length < 8 || code.length > 64) {
+      return err(400, 'يجب أن يكون رمز الدخول بين 8 و64 حرفاً.');
+    }
+    if (creatorName.length > 60) {
+      return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
+    }
+    const roomId = generateMessageId();
+    const creatorToken = generateCreatorToken();
+    const memberId = generateMessageId();
+    const historyId = generateMessageId();
+    const createdAt = new Date(nowMs);
+    const avatar = normalizeAvatar(body?.avatar);
+    const ok = await store.createRoomBundle(
+      roomId,
+      {
+        name,
+        ...(description ? { description } : {}),
+        code,
+        creatorToken,
+        creatorUid: uid,
+        createdAt,
+        updatedAt: createdAt,
+      },
+      memberId,
+      {
+        name: creatorName,
+        status: 'approved',
+        roomCode: code,
+        isCreator: true,
+        userId: uid,
+        ...(avatar ? { ...avatar } : {}),
+        proofId: 'initial_room_creation',
+        createdAt,
+        updatedAt: createdAt,
+      },
+      {
+        roomId,
+        roomName: name,
+        role: 'creator',
+        roomCode: code,
+        creatorToken,
+        memberId,
+        memberName: creatorName,
+        updatedAt: createdAt,
+      },
+      historyId,
+      {
+        memberId,
+        memberName: creatorName,
+        eventType: 'joined',
+        roomCode: code,
+        proofId: 'initial_room_creation',
+        ts: createdAt,
+      }
+    );
+    if (!ok) return err(503, 'تعذر إنشاء الغرفة حالياً.');
+    return {
+      status: 201,
+      payload: { ok: true, roomId, code, creatorToken, memberId, creatorName },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر إنشاء الغرفة حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/join-requests ------------------------------------------------------
+export async function submitJoinRequest(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const code = normalizeRoomCode(
+      typeof body?.roomCode === 'string' ? body.roomCode : ''
+    );
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    if (!code) return err(400, 'الرمز غير صحيح');
+    if (!name || name.length > 60) {
+      return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
+    }
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (
+      typeof room.data.code !== 'string' ||
+      normalizeRoomCode(room.data.code) !== code
+    ) {
+      return err(400, 'الرمز غير صحيح');
+    }
+    if (room.data.creatorUid === uid) {
+      return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
+    }
+    const requestedRank =
+      typeof body?.requestedRank === 'string' ? body.requestedRank : undefined;
+    const avatar = normalizeAvatar(body?.avatar);
+    const requestId = generateMessageId();
+    const createdAt = new Date(nowMs);
+    const ok = await store.createJoinRequestBundle(
+      roomId,
+      requestId,
+      {
+        name,
+        roomCode: code,
+        uid,
+        ...(requestedRank ? { requestedRank } : {}),
+        ...(avatar ? { ...avatar } : {}),
+        createdAt,
+      },
+      uid,
+      {
+        roomId,
+        roomName: typeof room.data.name === 'string' ? room.data.name : roomId,
+        role: 'pending',
+        roomCode: code,
+        requestId,
+        memberName: name,
+        updatedAt: createdAt,
+      }
+    );
+    if (!ok) return err(503, 'تعذر إرسال طلب الدخول حالياً.');
+    return {
+      status: 201,
+      payload: { ok: true, kind: 'pending', requestId },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر إرسال طلب الدخول حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id}/join-requests ----------------------------------------------------------
+export async function listJoinRequests(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (room.data.creatorUid !== uid) {
+      return err(403, 'هذه العملية لمنشئ الغرفة فقط.');
+    }
+    const requests = await store.listJoinRequests(roomId);
+    const decisions = await store.listDecisions(roomId);
+    const history = await store.listMemberHistory(roomId);
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        requests: requests.map(joinRequestRecord),
+        decisions: decisions.map(decisionRecord),
+        history: history.map(historyRecord),
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل طلبات الدخول حالياً.');
+    throw e;
+  }
+}
+
+// --- POST approve / reject -------------------------------------------------------------------------
+async function requireCreator(
+  store: ChatStore,
+  roomId: string,
+  uid: string
+): Promise<{ ok: true; room: FirestoreDoc } | { ok: false; result: RoomsApiResult }> {
+  const room = await store.getRoom(roomId);
+  if (!room) return { ok: false, result: err(404, 'الغرفة غير موجودة.') };
+  if (room.data.creatorUid !== uid) {
+    return { ok: false, result: err(403, 'هذه العملية لمنشئ الغرفة فقط.') };
+  }
+  return { ok: true, room };
+}
+
+export async function approveJoinRequest(
+  env: any,
+  roomIdRaw: string,
+  requestIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const requestId = (requestIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(requestId)) {
+      return err(400, 'معرّف الغرفة أو الطلب غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const creator = await requireCreator(store, roomId, uid);
+    if (!creator.ok) return creator.result;
+    const room = creator.room;
+    const request = await store.getJoinRequest(roomId, requestId);
+    if (!request) return err(404, 'الطلب غير موجود.');
+    const reqUid = typeof request.data.uid === 'string' ? request.data.uid : null;
+    const reqName = typeof request.data.name === 'string' ? request.data.name : '';
+    const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
+    const memberId = generateMessageId();
+    const proofId = generateMessageId();
+    const historyId = generateMessageId();
+    const ts = new Date(nowMs);
+    const creatorToken =
+      typeof room.data.creatorToken === 'string' ? room.data.creatorToken : '';
+    const ok = await store.approveJoinBundle(
+      roomId,
+      requestId,
+      memberId,
+      {
+        name: reqName,
+        status: 'approved',
+        roomCode,
+        isCreator: false,
+        ...(reqUid ? { userId: reqUid } : {}),
+        ...(typeof request.data.avatarType === 'string'
+          ? { avatarType: request.data.avatarType }
+          : {}),
+        ...(typeof request.data.avatarIcon === 'string'
+          ? { avatarIcon: request.data.avatarIcon }
+          : {}),
+        ...(typeof request.data.avatarUrl === 'string'
+          ? { avatarUrl: request.data.avatarUrl }
+          : {}),
+        proofId,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      reqUid ?? '',
+      {
+        roomId,
+        roomName: typeof room.data.name === 'string' ? room.data.name : roomId,
+        role: 'member',
+        roomCode,
+        memberId,
+        memberName: reqName,
+        updatedAt: ts,
+      },
+      {
+        requestId,
+        memberId,
+        name: reqName,
+        status: 'approved',
+        uid: reqUid ?? '',
+        proofId,
+        ts,
+      },
+      historyId,
+      {
+        memberId,
+        memberName: reqName,
+        eventType: 'joined',
+        roomCode,
+        proofId,
+        ts,
+      },
+      proofId,
+      { creatorToken, action: 'approve', targetId: requestId, ts }
+    );
+    if (!ok) return err(503, 'تعذر قبول الطلب حالياً.');
+    return { status: 200, payload: { ok: true, memberId } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر قبول الطلب حالياً.');
+    throw e;
+  }
+}
+
+export async function rejectJoinRequest(
+  env: any,
+  roomIdRaw: string,
+  requestIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const requestId = (requestIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(requestId)) {
+      return err(400, 'معرّف الغرفة أو الطلب غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const creator = await requireCreator(store, roomId, uid);
+    if (!creator.ok) return creator.result;
+    const room = creator.room;
+    const request = await store.getJoinRequest(roomId, requestId);
+    if (!request) return err(404, 'الطلب غير موجود.');
+    const reqUid = typeof request.data.uid === 'string' ? request.data.uid : null;
+    const reqName = typeof request.data.name === 'string' ? request.data.name : '';
+    const proofId = generateMessageId();
+    const ts = new Date(nowMs);
+    const creatorToken =
+      typeof room.data.creatorToken === 'string' ? room.data.creatorToken : '';
+    const ok = await store.rejectJoinBundle(
+      roomId,
+      requestId,
+      {
+        requestId,
+        name: reqName,
+        status: 'rejected',
+        uid: reqUid ?? '',
+        proofId,
+        ts,
+      },
+      proofId,
+      { creatorToken, action: 'reject', targetId: requestId, ts }
+    );
+    if (!ok) return err(503, 'تعذر رفض الطلب حالياً.');
+    return { status: 200, payload: { ok: true, rejected: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر رفض الطلب حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id}/join-decision/{reqId} ---------------------------------------------------------
+export async function getJoinDecision(
+  env: any,
+  roomIdRaw: string,
+  requestIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const requestId = (requestIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(requestId)) {
+      return err(400, 'معرّف الغرفة أو الطلب غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    const isCreator = room.data.creatorUid === uid;
+    const decision = await store.getDecision(roomId, requestId);
+    if (decision) {
+      if (decision.data.uid !== uid && !isCreator) {
+        return err(403, 'هذا القرار ليس لك.');
+      }
+      return { status: 200, payload: { ok: true, decision: decisionRecord(decision) } };
+    }
+    const request = await store.getJoinRequest(roomId, requestId);
+    if (!request) return err(404, 'الطلب غير موجود.');
+    if (request.data.uid !== uid && !isCreator) {
+      return err(403, 'هذا الطلب ليس لك.');
+    }
+    return {
+      status: 200,
+      payload: { ok: true, decision: null, status: 'pending' },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل القرار حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/members/{memberId}/remove ---------------------------------------------------------
+export async function removeRoomMember(
+  env: any,
+  roomIdRaw: string,
+  memberIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const memberId = (memberIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(memberId)) {
+      return err(400, 'معرّف الغرفة أو العضو غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const creator = await requireCreator(store, roomId, uid);
+    if (!creator.ok) return creator.result;
+    const room = creator.room;
+    const member = await store.getRoomMember(roomId, memberId);
+    if (!member) return err(404, 'العضو غير موجود.');
+    if (member.data.isCreator === true) {
+      return err(400, 'لا يمكن إزالة منشئ الغرفة.');
+    }
+    const memberUid = typeof member.data.userId === 'string' ? member.data.userId : null;
+    const memberName = typeof member.data.name === 'string' ? member.data.name : '';
+    const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
+    const proofId = generateMessageId();
+    const historyId = generateMessageId();
+    const ts = new Date(nowMs);
+    const creatorToken =
+      typeof room.data.creatorToken === 'string' ? room.data.creatorToken : '';
+    const ok = await store.removeMemberBundle(
+      roomId,
+      memberId,
+      memberUid,
+      historyId,
+      {
+        memberId,
+        memberName,
+        eventType: 'removed',
+        roomCode,
+        proofId,
+        ts,
+      },
+      proofId,
+      { creatorToken, action: 'remove', targetId: memberId, ts }
+    );
+    if (!ok) return err(503, 'تعذر إزالة العضو حالياً.');
+    return { status: 200, payload: { ok: true, removed: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر إزالة العضو حالياً.');
+    throw e;
+  }
+}
+
+// --- PATCH /api/rooms/{id}/settings ---------------------------------------------------------------------------
+export async function updateRoomSettings(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    // Caller must be creator OR developer (same as the rules' update leg).
+    let allowed = room.data.creatorUid === uid;
+    if (!allowed) {
+      allowed = (await verifyDeveloperUid(store, uid)).ok;
+    }
+    if (!allowed) {
+      return err(403, 'هذه العملية لمنشئ الغرفة أو المطوّر فقط.');
+    }
+    const patch: Record<string, unknown> = {};
+    let newName: string | null = null;
+    if (body?.name !== undefined) {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (name.length < 1 || name.length > 80) {
+        return err(400, 'يجب أن يكون اسم الغرفة بين 1 و80 حرفاً.');
+      }
+      patch.name = name;
+      newName = name;
+    }
+    if (body?.description !== undefined) {
+      const description = typeof body.description === 'string' ? body.description.trim() : '';
+      if (description.length > 200) {
+        return err(400, 'يجب ألا يتجاوز وصف الغرفة 200 حرفاً.');
+      }
+      patch.description = description;
+    }
+    if (body?.code !== undefined) {
+      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      if (code.length < 8 || code.length > 64) {
+        return err(400, 'يجب أن يكون رمز الدخول بين 8 و64 حرفاً.');
+      }
+      patch.code = code;
+    }
+    if (body?.ranks !== undefined) {
+      if (!Array.isArray(body.ranks)) {
+        return err(400, 'قائمة الرتب غير صالحة.');
+      }
+      patch.ranks = body.ranks;
+    }
+    if (Object.keys(patch).length === 0) {
+      return err(400, 'لا يوجد ما يمكن تحديثه.');
+    }
+    patch.updatedAt = new Date(nowMs);
+    const proofId = generateMessageId();
+    const creatorToken =
+      typeof room.data.creatorToken === 'string' ? room.data.creatorToken : '';
+    const ok = await store.updateRoomSettingsBundle(
+      roomId,
+      patch,
+      newName,
+      proofId,
+      {
+        creatorToken,
+        action: 'update_room_settings',
+        targetId: roomId,
+        ts: new Date(nowMs),
+      }
+    );
+    if (!ok) return err(503, 'تعذر تحديث إعدادات الغرفة حالياً.');
+    return { status: 200, payload: { ok: true, updated: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحديث إعدادات الغرفة حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/read --------------------------------------------------------------------------------
+export async function markRoomRead(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const entry = await store.getUserRoomEntry(uid, roomId);
+    // No-op when the row is missing (never creates membership).
+    if (entry) {
+      await store.putUserRoomEntry(uid, roomId, {
+        ...entry.data,
+        lastReadAt: new Date(nowMs),
+      });
+    }
+    return { status: 200, payload: { ok: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحديث علامة القراءة حالياً.');
+    throw e;
+  }
+}
+
+// --- PATCH /api/rooms/{id}/members/{memberId} -----------------------------------------------------------------------
+export async function updateOwnMemberProfile(
+  env: any,
+  roomIdRaw: string,
+  memberIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    const memberId = (memberIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(memberId)) {
+      return err(400, 'معرّف الغرفة أو العضو غير صالح.');
+    }
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const member = await store.getRoomMember(roomId, memberId);
+    if (!member) return err(404, 'العضو غير موجود.');
+    if (member.data.userId !== uid) {
+      return err(403, 'لا يمكنك تعديل ملف عضو آخر.');
+    }
+    const patch: Record<string, unknown> = {};
+    if (body?.name !== undefined) {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 60) {
+        return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
+      }
+      patch.name = name;
+    }
+    const avatar = normalizeAvatar(body?.avatar);
+    if (avatar) Object.assign(patch, avatar);
+    if (body?.avatarType !== undefined && typeof body.avatarType === 'string') {
+      patch.avatarType = body.avatarType;
+    }
+    if (body?.avatarIcon !== undefined && typeof body.avatarIcon === 'string') {
+      patch.avatarIcon = body.avatarIcon;
+    }
+    if (body?.avatarUrl !== undefined && typeof body.avatarUrl === 'string') {
+      patch.avatarUrl = body.avatarUrl;
+    }
+    if (Object.keys(patch).length === 0) {
+      return err(400, 'لا يوجد ما يمكن تحديثه.');
+    }
+    patch.updatedAt = new Date(nowMs);
+    const ok = await store.patchRoomMember(roomId, memberId, patch);
+    if (!ok) return err(503, 'تعذر تحديث الملف حالياً.');
+    await store.bumpMembersVersion(roomId);
+    const updated = await store.getRoomMember(roomId, memberId);
+    return {
+      status: 200,
+      payload: { ok: true, member: updated ? memberRecord(updated) : null },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحديث الملف حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/icon-claims --------------------------------------------------------------------------------
+export async function claimRoomIcon(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const iconId = typeof body?.iconId === 'string' ? body.iconId.trim() : '';
+    const memberId = typeof body?.memberId === 'string' ? body.memberId.trim() : '';
+    if (!iconId || !ID_PATTERN.test(memberId)) {
+      return err(400, 'معرّف الأيقونة أو العضو غير صالح.');
+    }
+    const member = await store.getRoomMember(roomId, memberId);
+    if (!member) return err(404, 'العضو غير موجود.');
+    if (member.data.userId !== uid) {
+      return err(403, 'لا يمكنك حجز أيقونة لعضو آخر.');
+    }
+    const result = await store.claimIcon(roomId, iconId, memberId, uid, nowMs);
+    if (result === 'taken') {
+      return err(409, 'هذه الأيقونة مستخدمة بالفعل في هذه الغرفة.');
+    }
+    await store.bumpMembersVersion(roomId);
+    return { status: 200, payload: { ok: true, iconId } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر حجز الأيقونة حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/rooms/{id}/presence --------------------------------------------------------------------------------------
+export async function listRoomPresence(
+  env: any,
+  roomIdRaw: string,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (!(await isApprovedMemberOrCreator(store, roomId, uid, room))) {
+      return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
+    }
+    const rows = await store.listPresence(roomId, nowMs - PRESENCE_TIMEOUT_MS);
+    return {
+      status: 200,
+      payload: { ok: true, presence: rows.map(presenceRecord) },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الحضور حالياً.');
+    throw e;
+  }
+}
+
+// --- POST /api/rooms/{id}/presence -----------------------------------------------------------------------------------------
+export async function postRoomPresence(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    const member = await store.findRoomMemberByUser(roomId, uid);
+    if (!member) {
+      return err(403, 'أكمل عضويتك في التطبيق أولاً.');
+    }
+    const isOnline = body?.isOnline === true;
+    await store.upsertPresence(roomId, member.id, {
+      uid,
+      name: typeof member.data.name === 'string' ? member.data.name : '',
+      ...(typeof member.data.rank === 'string' ? { rank: member.data.rank } : {}),
+      isCreator: member.data.isCreator === true,
+      isOnline,
+      ...(typeof member.data.avatarType === 'string'
+        ? { avatarType: member.data.avatarType }
+        : {}),
+      ...(typeof member.data.avatarIcon === 'string'
+        ? { avatarIcon: member.data.avatarIcon }
+        : {}),
+      ...(typeof member.data.avatarUrl === 'string'
+        ? { avatarUrl: member.data.avatarUrl }
+        : {}),
+      roomCode: typeof room.data.code === 'string' ? room.data.code : '',
+      lastSeen: new Date(nowMs),
+    });
+    return { status: 200, payload: { ok: true } };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحديث الحضور حالياً.');
+    throw e;
+  }
+}
+
+// --- GET /api/bot-tokens + GET /api/webhooks (owner lists) ---------------------------------------------------------------------
+export async function listMyBotTokens(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const docs = await store.listUserBotTokens(uid);
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        tokens: docs.map((d) => ({
+          tokenId: d.id,
+          name: typeof d.data.name === 'string' ? d.data.name : 'رمز',
+          rooms: Array.isArray(d.data.rooms) ? d.data.rooms : [],
+          createdAt: iso(d.data.createdAt),
+          lastUsedAt: iso(d.data.lastUsedAt),
+          revoked: d.data.revoked === true,
+        })),
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الرموز حالياً.');
+    throw e;
+  }
+}
+
+export async function listMyWebhooks(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const uid = await requireUid(authHeader, deps);
+    if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const docs = await store.listUserWebhooks(uid);
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        webhooks: docs.map((d) => ({
+          webhookId: d.id,
+          url: typeof d.data.url === 'string' ? d.data.url : '',
+          rooms: Array.isArray(d.data.rooms) ? d.data.rooms : [],
+          name: typeof d.data.name === 'string' ? d.data.name : '',
+          enabled: d.data.enabled !== false,
+          status: typeof d.data.status === 'string' ? d.data.status : 'active',
+          consecutiveFailures:
+            typeof d.data.consecutiveFailures === 'number'
+              ? d.data.consecutiveFailures
+              : 0,
+          lastDeliveredAt: iso(d.data.lastDeliveredAt),
+          createdAt: iso(d.data.createdAt),
+        })),
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل الويبهوكات حالياً.');
+    throw e;
+  }
+}
+
+// Re-exported for the auth-api module (same username rule).
+export const USERNAME_PATTERN_EXPORT = USERNAME_PATTERN;

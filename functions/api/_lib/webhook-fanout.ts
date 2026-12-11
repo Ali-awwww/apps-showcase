@@ -11,12 +11,8 @@
 // deduped per (messageId, webhookId) in KV, retried 3 times, and
 // auto-pauses the webhook after 5 consecutive failures.
 // FCM is NOT sent here — SPEC-NOTIF builds it later (see notify.ts).
-import {
-  firestoreRestGetDoc,
-  firestoreRestList,
-  firestoreRestPatch,
-  type FirestoreRestDeps,
-} from './firestore-rest.ts';
+import type { FirestoreRestDeps } from './firestore-rest.ts';
+import { asStore, type ChatStore } from './chat-store.ts';
 import {
   buildWebhookPayload,
   deliverWebhookWithRetries,
@@ -50,7 +46,7 @@ interface WebhookTarget {
 // Shared per-webhook gate: enabled + active + scoped to this room,
 // with a resolvable secret. Returns the delivery target or null.
 async function webhookToTarget(
-  rest: FirestoreRestDeps,
+  store: ChatStore,
   hook: { id: string; data: Record<string, unknown> },
   ownerUid: string,
   roomId: string
@@ -62,7 +58,7 @@ async function webhookToTarget(
   if (!rooms.includes(roomId)) return null;
   const url = typeof data.url === 'string' ? data.url : '';
   if (!url) return null;
-  const secretDoc = await firestoreRestGetDoc(rest, `webhookSecrets/${hook.id}`);
+  const secretDoc = await store.getWebhookSecret(hook.id);
   const secret =
     secretDoc && typeof secretDoc.data.secret === 'string'
       ? (secretDoc.data.secret as string)
@@ -79,7 +75,7 @@ async function webhookToTarget(
 }
 
 async function collectTargets(
-  rest: FirestoreRestDeps,
+  store: ChatStore,
   roomId: string,
   senderUid: string
 ): Promise<WebhookTarget[]> {
@@ -91,14 +87,14 @@ async function collectTargets(
       targets.push(target);
     }
   };
-  const members = await firestoreRestList(rest, `rooms/${roomId}/members`);
+  const members = await store.listRoomMembers(roomId);
   for (const member of members) {
     if (member.data.status !== 'approved') continue;
     const uid = typeof member.data.userId === 'string' ? member.data.userId : null;
     if (!uid) continue;
-    const webhooks = await firestoreRestList(rest, `users/${uid}/webhooks`);
+    const webhooks = await store.listUserWebhooks(uid);
     for (const hook of webhooks) {
-      add(await webhookToTarget(rest, hook, uid, roomId));
+      add(await webhookToTarget(store, hook, uid, roomId));
     }
   }
   // SPEC-FIX3 defect 5: the member scan above can only reach webhook
@@ -108,15 +104,15 @@ async function collectTargets(
   // their approved membership before calling fan-out, so list their
   // own webhooks directly. Dedupe by webhookId keeps a sender who IS
   // reachable by the scan at exactly one delivery.
-  const senderHooks = await firestoreRestList(rest, `users/${senderUid}/webhooks`);
+  const senderHooks = await store.listUserWebhooks(senderUid);
   for (const hook of senderHooks) {
-    add(await webhookToTarget(rest, hook, senderUid, roomId));
+    add(await webhookToTarget(store, hook, senderUid, roomId));
   }
   return targets;
 }
 
 export async function fanOutMessageWebhooks(
-  rest: FirestoreRestDeps,
+  storeOrRest: ChatStore | FirestoreRestDeps,
   kv: any,
   roomId: string,
   roomName: string,
@@ -133,6 +129,7 @@ export async function fanOutMessageWebhooks(
   },
   deps: FanOutDeps = {}
 ): Promise<FanOutResult> {
+  const store = asStore(storeOrRest);
   const nowMs = deps.nowMs ?? Date.now();
   const payload: WebhookEventPayload = buildWebhookPayload(
     roomId,
@@ -140,7 +137,7 @@ export async function fanOutMessageWebhooks(
     message,
     nowMs
   );
-  const targets = await collectTargets(rest, roomId, message.senderUid);
+  const targets = await collectTargets(store, roomId, message.senderUid);
   const result: FanOutResult = { attempted: 0, delivered: 0, failed: 0, paused: [] };
   for (const target of targets) {
     const dedupeKey = `webhook:${message.id}:${target.webhookId}`;
@@ -165,10 +162,9 @@ export async function fanOutMessageWebhooks(
     } catch {
       // Best effort.
     }
-    const webhookPath = `users/${target.ownerUid}/webhooks/${target.webhookId}`;
     if (delivery.delivered) {
       result.delivered++;
-      await firestoreRestPatch(rest, webhookPath, {
+      await store.patchWebhook(target.ownerUid, target.webhookId, {
         consecutiveFailures: 0,
         lastDeliveredAt: new Date(nowMs),
       });
@@ -180,7 +176,7 @@ export async function fanOutMessageWebhooks(
         patch.status = 'paused';
         result.paused.push(target.webhookId);
       }
-      await firestoreRestPatch(rest, webhookPath, patch);
+      await store.patchWebhook(target.ownerUid, target.webhookId, patch);
     }
   }
   return result;

@@ -2,10 +2,16 @@
 // manual check flow). Polling recommendation: every 5 seconds or
 // slower; the server rejects polls faster than 2 seconds (429).
 import { auth } from '../lib/firebase';
+import { ApiError } from './apiClient';
 
 export interface ApiRoomMessage {
   id: string;
   senderName: string;
+  memberId?: string;
+  senderUid?: string;
+  senderAvatarType?: string;
+  senderAvatarIcon?: string;
+  senderAvatarUrl?: string;
   text: string;
   ts: string | null;
   edited?: boolean;
@@ -54,7 +60,11 @@ export async function fetchRoomMessagesPage(
   });
   const payload = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(
+    // B1 (fix round D1-1.0.1): the status travels with the error, so
+    // the poller can tell a dead cursor (400 — recover by full reload)
+    // from a 429 or a 500. A plain Error discarded that distinction.
+    throw new ApiError(
+      res.status,
       typeof payload.error === 'string' ? payload.error : 'تعذر قراءة الرسائل.'
     );
   }
