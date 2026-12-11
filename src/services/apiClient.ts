@@ -19,11 +19,16 @@ export function isoToDateOrNull(value: unknown): Date | null {
 
 export class ApiError extends Error {
   readonly status: number;
+  // The full JSON error payload, when the server sent one (SPEC-DELUSER
+  // §6.1: the 409 creator-block carries `rooms` here so the client can
+  // render the blocking room names). Absent on unparseable bodies.
+  readonly payload?: Record<string, unknown>;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, payload?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.payload = payload;
   }
 }
 
@@ -81,7 +86,7 @@ export async function apiFetch(
       payload && typeof payload.error === 'string'
         ? payload.error
         : (options.defaultError ?? 'تعذر إتمام العملية حالياً.');
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, payload ?? undefined);
   }
   return payload ?? {};
 }

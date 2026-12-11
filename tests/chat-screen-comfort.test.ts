@@ -662,12 +662,18 @@ describe('message bubbles (SPEC-CHATSCREEN R1)', () => {
   });
 });
 
-describe('fixed composer bar (SPEC-CHATSCREEN R2)', () => {
-  test('the composer form is fixed at the bottom of the screen', async () => {
+describe('composer inside the card (SPEC-CHATSCREEN-FIX1)', () => {
+  test('the composer form is in-flow inside the card, not fixed', async () => {
     await mountRoomPage();
-    const form = chatSection().querySelector('form')!;
-    expect(form.className).toContain('fixed');
-    expect(form.className).toContain('bottom-0');
+    const section = chatSection();
+    const form = section.querySelector('form')!;
+    expect(form.className).not.toContain('fixed');
+    expect(form.className).not.toContain('bottom-0');
+    expect(form.className).not.toContain('z-30');
+    // Last child of the card, directly below the messages container —
+    // never nested inside the scroll area (it must not scroll away).
+    expect(section.lastElementChild).toBe(form);
+    expect(messagesWrapper().contains(form)).toBe(false);
   });
 
   test('the messages area is its own scroll container', async () => {
@@ -856,11 +862,51 @@ describe('calm dotted messages panel (SPEC-CHATSCREEN R6)', () => {
     );
   });
 
-  test('the composer bar background matches the dark page base', async () => {
+  test('the floating-bar background is gone; the composer has an in-card separator', async () => {
     await mountRoomPage();
     const form = chatSection().querySelector('form')!;
     expect(form.textContent).not.toBeNull();
-    const bar = form.querySelector('[class*="bg-[#030712]"]');
-    expect(bar).not.toBeNull();
+    expect(form.querySelector('[class*="bg-[#030712]"]')).toBeNull();
+    const separator = form.querySelector('[class*="border-sky-400/15"]');
+    expect(separator).not.toBeNull();
+  });
+});
+
+describe('composer in-flow clearance (SPEC-CHATSCREEN-FIX1)', () => {
+  test('the last message is not hidden behind the composer: no pb-32 dead space', async () => {
+    await mountRoomPage();
+    const cls = messagesWrapper().className;
+    expect(cls).not.toContain('pb-32');
+    expect(cls).toContain('pb-3');
+    // Viewport-relative max-height, re-derived for the in-flow composer
+    // (was 100dvh-380px, which over-reserved for the floating bar).
+    expect(cls).toContain('max-h-[calc(100dvh-320px)]');
+    expect(messagesEndDiv()).not.toBeNull();
+  });
+
+  test('the page does not reserve floating-bar clearance', async () => {
+    await mountRoomPage();
+    const main = document.querySelector('main')!;
+    expect(main.className).not.toContain('pb-40');
+    expect(main.className).toContain('pb-12');
+  });
+
+  test('KEEP: send still works from the moved composer', async () => {
+    await mountRoomPage();
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      '#chat-message-text'
+    )!;
+    setTextareaValue(textarea, 'رسالة اختبار');
+    const form = chatSection().querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(
+        new dom.window.Event('submit', { bubbles: true, cancelable: true })
+      );
+      await sleep(20);
+    });
+    expect(sendCalls).toHaveLength(1);
+    expect((sendCalls[0].input as Record<string, unknown>).text).toBe(
+      'رسالة اختبار'
+    );
   });
 });

@@ -88,8 +88,16 @@ export async function createServiceAccountJwt(
         iss: sa.clientEmail,
         sub: sa.clientEmail,
         aud: 'https://oauth2.googleapis.com/token',
+        // SPEC-DELUSER-1.0.0 §5 — the Identity Toolkit scope was
+        // verified against the official Google Identity Platform docs
+        // (Context7 /websites/cloud_google_identity-platform,
+        // docs.cloud.google.com/identity-platform/docs/reference/rpc/
+        // google.cloud.identitytoolkit.v1 — DeleteAccount requires one
+        // of `identitytoolkit` or `cloud-platform`; the narrower
+        // identitytoolkit scope is used). Without it the
+        // accounts:delete call 403s.
         scope:
-          'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging',
+          'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/identitytoolkit',
         iat,
         exp: iat + 3600,
       })
@@ -104,6 +112,10 @@ export interface AccessTokenDeps {
   fetchImpl?: typeof fetch;
   nowMs?: number;
   signJwt?: JwtSigner;
+  // Test seam / pre-resolved token: when set, the exchange is skipped
+  // and this token is used directly (deleteDevUser pre-flights the
+  // exchange, then hands the token to deleteFirebaseAuthUser).
+  accessToken?: string;
 }
 
 // Exchange the service-account JWT for a short-lived OAuth2 access token.
@@ -135,5 +147,76 @@ export async function getServiceAccountAccessToken(
     return typeof data.access_token === 'string' ? data.access_token : null;
   } catch {
     return null;
+  }
+}
+
+export type DeleteAuthUserResult = 'deleted' | 'not-found' | 'unavailable';
+
+// SPEC-DELUSER-1.0.0 §5 — delete a Firebase Auth user via the Identity
+// Toolkit REST API, with the EXISTING service account
+// (FCM_SERVICE_ACCOUNT_JSON). Never a second key: the fix for a live
+// 403 is a role grant (firebaseauth.users.delete) on that same service
+// account, not a new key.
+// Outcomes: 'deleted' (200), 'not-found' (USER_NOT_FOUND — idempotent
+// success, the Auth user is already gone), 'unavailable' (anything
+// else: no service account, token exchange failed, network, 403, 5xx).
+// The error code is read from the standard Google JSON error shape
+// `{error:{code, message}}` — "Obtain the error code from the `message`
+// field" (docs.cloud.google.com/identity-platform/docs/use-rest-api);
+// the `errors[].message` entries are checked too, for the same shape.
+// deps carries the same injectable seams as AccessTokenDeps so tests
+// run with mocks and no real credentials anywhere in the tree.
+export async function deleteFirebaseAuthUser(
+  env: any,
+  uid: string,
+  deps: AccessTokenDeps = {}
+): Promise<DeleteAuthUserResult> {
+  const sa = parseServiceAccount(env);
+  if (!sa) return 'unavailable';
+  const token = deps.accessToken ?? (await getServiceAccountAccessToken(env, deps));
+  if (!token) return 'unavailable';
+  try {
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const res = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/projects/${sa.projectId}/accounts:delete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ localId: uid }),
+      }
+    );
+    if (res.ok) return 'deleted';
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    const messages: string[] = [];
+    if (body && typeof body === 'object') {
+      const err = (body as Record<string, unknown>).error;
+      if (err && typeof err === 'object') {
+        const e = err as Record<string, unknown>;
+        if (typeof e.message === 'string') messages.push(e.message);
+        if (Array.isArray(e.errors)) {
+          for (const item of e.errors) {
+            if (
+              item &&
+              typeof item === 'object' &&
+              typeof (item as Record<string, unknown>).message === 'string'
+            ) {
+              messages.push((item as Record<string, unknown>).message as string);
+            }
+          }
+        }
+      }
+    }
+    if (messages.some((m) => m.includes('USER_NOT_FOUND'))) return 'not-found';
+    return 'unavailable';
+  } catch {
+    return 'unavailable';
   }
 }

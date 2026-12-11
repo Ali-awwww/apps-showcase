@@ -33,6 +33,7 @@ import {
 import {
   developerDeleteMessage,
   developerDeleteRoom,
+  developerDeleteUser,
   developerSetAccountStatus,
   developerUpdateRoomSettings,
   fetchDeveloperDashboardData,
@@ -92,6 +93,7 @@ function getActionBadgeClasses(action: DeveloperLogAction): string {
   switch (action) {
     case 'delete_room':
     case 'delete_message':
+    case 'delete_user':
       return 'bg-rose-950/60 border-rose-400/40 text-rose-200';
     case 'suspend_user':
       return 'bg-amber-950/60 border-amber-400/40 text-amber-200';
@@ -138,6 +140,11 @@ export function DeveloperPage({
 
   // Confirm delete room inline state
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(
+    null
+  );
+
+  // Confirm delete user inline state (same inline pattern as rooms)
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(
     null
   );
 
@@ -316,6 +323,33 @@ export function DeveloperPage({
       setActionNotice({
         kind: 'error',
         text: extractReadableError(err, 'تعذر تحديث حالة الحساب.'),
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteUser = async (account: DeveloperUserSummary) => {
+    if (busyKey || account.isDeveloper || account.uid === developerProfile.uid) {
+      return;
+    }
+    setBusyKey(`user:${account.uid}`);
+    setActionNotice(null);
+    try {
+      await developerDeleteUser({
+        targetUser: account,
+        developer: developerProfile,
+      });
+      setConfirmDeleteUserId(null);
+      setActionNotice({
+        kind: 'success',
+        text: `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل.`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setActionNotice({
+        kind: 'error',
+        text: extractReadableError(err, 'تعذر حذف الحساب.'),
       });
     } finally {
       setBusyKey(null);
@@ -869,6 +903,8 @@ export function DeveloperPage({
                   {filteredAccounts.map((acc) => {
                     const isBusy = busyKey === `user:${acc.uid}`;
                     const isSuspended = acc.status === 'suspended';
+                    const isConfirmingDeleteUser =
+                      confirmDeleteUserId === acc.uid;
 
                     return (
                       <li
@@ -940,46 +976,99 @@ export function DeveloperPage({
 
                           {!acc.isDeveloper &&
                             acc.uid !== developerProfile.uid && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleToggleAccountStatus(acc)
-                                }
-                                disabled={Boolean(busyKey)}
-                                className={`min-h-[42px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors shrink-0 disabled:opacity-60 ${
-                                  isSuspended
-                                    ? 'border-emerald-400/45 bg-emerald-950/45 hover:bg-emerald-900/65 text-emerald-100'
-                                    : 'border-rose-400/45 bg-rose-950/40 hover:bg-rose-900/65 text-rose-100'
-                                }`}
-                              >
-                                {isSuspended ? (
-                                  <>
-                                    <CheckCircle2
-                                      className="w-4 h-4"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      {isBusy
-                                        ? 'جاري التفعيل...'
-                                        : 'إعادة تفعيل الحساب'}
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Ban
-                                      className="w-4 h-4"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      {isBusy
-                                        ? 'جاري الإيقاف...'
-                                        : 'إيقاف الحساب'}
-                                    </span>
-                                  </>
-                                )}
-                              </button>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleAccountStatus(acc)
+                                  }
+                                  disabled={Boolean(busyKey)}
+                                  className={`min-h-[42px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors shrink-0 disabled:opacity-60 ${
+                                    isSuspended
+                                      ? 'border-emerald-400/45 bg-emerald-950/45 hover:bg-emerald-900/65 text-emerald-100'
+                                      : 'border-rose-400/45 bg-rose-950/40 hover:bg-rose-900/65 text-rose-100'
+                                  }`}
+                                >
+                                  {isSuspended ? (
+                                    <>
+                                      <CheckCircle2
+                                        className="w-4 h-4"
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {isBusy
+                                          ? 'جاري التفعيل...'
+                                          : 'إعادة تفعيل الحساب'}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Ban
+                                        className="w-4 h-4"
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {isBusy
+                                          ? 'جاري الإيقاف...'
+                                          : 'إيقاف الحساب'}
+                                      </span>
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteUserId(
+                                      isConfirmingDeleteUser ? null : acc.uid
+                                    )
+                                  }
+                                  disabled={Boolean(busyKey)}
+                                  className="min-h-[42px] px-4 py-2 rounded-xl border border-rose-400/40 bg-rose-950/35 hover:bg-rose-900/60 text-rose-200 hover:text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors shrink-0 disabled:opacity-60"
+                                >
+                                  <Trash2
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                  <span>حذف الحساب</span>
+                                </button>
+                              </div>
                             )}
                         </div>
+
+                        {isConfirmingDeleteUser && (
+                          <div className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 flex flex-wrap items-center justify-between gap-3 text-sm">
+                            <p className="text-rose-100">
+                              سيتم حذف حساب «
+                              {acc.displayName || acc.username}» (@
+                              {acc.username}) نهائياً — حساب الدخول، واسم
+                              المستخدم، وعضويات الغرف، والرموز، وخطافات الويب.
+                              {acc.rooms.length > 0
+                                ? ` وهو عضو في ${acc.rooms.length} غرفة.`
+                                : ''}{' '}
+                              لا يمكن التراجع عن هذا الإجراء. هل تريد
+                              المتابعة؟
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteUser(acc)}
+                                disabled={isBusy}
+                                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs sm:text-sm disabled:opacity-60"
+                              >
+                                {isBusy ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(null)}
+                                disabled={isBusy}
+                                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-500/40 text-slate-200 hover:text-white text-xs sm:text-sm"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </li>
                     );
                   })}

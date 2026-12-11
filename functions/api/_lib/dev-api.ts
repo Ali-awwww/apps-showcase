@@ -6,6 +6,11 @@ import { docTsMs, decodePageCursor, encodePageCursor, isStoreError } from './cha
 import { verifyDeveloperUid } from './dev-bot-tokens.ts';
 import { clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort } from './room-messages.ts';
 import {
+  deleteFirebaseAuthUser,
+  getServiceAccountAccessToken,
+  type JwtSigner,
+} from './service-account.ts';
+import {
   resolveChatStore,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -18,6 +23,10 @@ export interface DevApiResult {
 
 export interface DevApiDeps extends GuardDeps {
   kv?: any;
+  // Test seam for the service-account JWT signer (deleteDevUser's Auth
+  // leg exchanges a JWT; tests inject a fake signer so no real key is
+  // ever needed).
+  signJwt?: JwtSigner;
 }
 
 function err(status: number, error: string): DevApiResult {
@@ -421,6 +430,276 @@ export async function setDevUserStatus(
     return { status: 200, payload: { ok: true, uid: targetUid, status } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث حالة الحساب حالياً.');
+    throw e;
+  }
+}
+
+// --- DELETE /api/dev/users/:uid (SPEC-DELUSER-1.0.0 §3) ----------------------------------------
+// Complete account delete: gates → D1 cascade (one batch) → Firebase
+// Auth delete → audit. The order makes "Auth gone, D1 failed"
+// impossible by construction, and every failure state explicit and
+// retryable. See §3.3 for the pinned order and the partial-state rules.
+function newLogId(): string {
+  return typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `log_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+async function writeUserDeleteAudit(
+  store: any,
+  entry: {
+    action: string;
+    developerUid: string;
+    developerUsername: string;
+    targetId: string;
+    targetLabel: string;
+    details: string;
+    nowMs: number;
+  }
+): Promise<string> {
+  const logId = newLogId();
+  try {
+    await store.createDeveloperLog(logId, {
+      action: entry.action,
+      developerUid: entry.developerUid,
+      developerUsername: entry.developerUsername,
+      targetType: 'user',
+      targetId: entry.targetId,
+      targetLabel: entry.targetLabel,
+      details: entry.details,
+      ts: new Date(entry.nowMs),
+    });
+  } catch {
+    // Audit is best-effort (same rule as deleteDevRoom).
+  }
+  return logId;
+}
+
+export async function deleteDevUser(
+  env: any,
+  targetUidRaw: string,
+  authHeader: string | null | undefined,
+  deps: DevApiDeps = {}
+): Promise<DevApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    // 1. Gates (no writes): developer check BEFORE target existence,
+    // so a non-developer probing names always gets 403, never a
+    // 400/404 that leaks existence.
+    const dev = await requireDeveloper(env, authHeader, deps);
+    if (!dev.ok) return dev.result;
+    const { store, uid } = dev;
+    const targetUid = (targetUidRaw ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid)) {
+      return err(400, 'معرّف الحساب غير صالح.');
+    }
+    if (targetUid === uid) {
+      return err(403, 'لا يمكن حذف حسابك الخاص.');
+    }
+    // Belt and braces: the developer-config uid is never deletable by
+    // this endpoint even if its user row somehow lost the flag.
+    const devConfig = await store.getDeveloperConfig();
+    if (devConfig && devConfig.data.uid === targetUid) {
+      return err(403, 'لا يمكن حذف حساب المطوّر.');
+    }
+    const target = await store.getUser(targetUid);
+    const devUser = await store.getUser(uid);
+    const devUsername =
+      devUser && typeof devUser.data.username === 'string'
+        ? devUser.data.username
+        : '';
+    if (!target) {
+      // No D1 row. Either a first attempt on an unknown uid (404, Auth
+      // never called) or a RETRY after a partial delete (§3.3b): the
+      // partial audit entry is the marker that tells them apart — the
+      // endpoint is otherwise stateless. A retry for a uid that never
+      // existed anywhere has no marker, so it 404s like a first
+      // attempt (there is no partial state to clear for it).
+      const logs = await store.listDeveloperLogs(200);
+      const marker = logs.find(
+        (l: any) =>
+          l.data.action === 'dev-user-delete-partial' &&
+          l.data.targetId === targetUid
+      );
+      if (!marker) return err(404, 'الحساب غير موجود.');
+      const username =
+        typeof marker.data.targetLabel === 'string'
+          ? marker.data.targetLabel
+          : '';
+      const accessToken = await getServiceAccountAccessToken(env, deps);
+      if (!accessToken) {
+        return err(503, 'خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+      }
+      const auth = await deleteFirebaseAuthUser(env, targetUid, {
+        ...deps,
+        accessToken,
+      });
+      if (auth === 'unavailable') {
+        const logId = await writeUserDeleteAudit(store, {
+          action: 'dev-user-delete-partial',
+          developerUid: uid,
+          developerUsername: devUsername,
+          targetId: targetUid,
+          targetLabel: username,
+          details: JSON.stringify({ authDeleted: false, counts: null }),
+          nowMs,
+        });
+        return {
+          status: 502,
+          payload: {
+            ok: false,
+            error:
+              'تم حذف بيانات الحساب من قاعدة البيانات، لكن تعذّر حذف حساب الدخول (Firebase Auth). أعد المحاولة لحذف حساب الدخول.',
+            partial: {
+              d1Deleted: true,
+              authDeleted: false,
+              counts: null,
+              uid: targetUid,
+              username,
+            },
+            logId,
+          },
+        };
+      }
+      // 'deleted' or 'not-found' (Auth user already gone): the D1 part
+      // was done by the earlier attempt, the Auth part is done now.
+      const logId = await writeUserDeleteAudit(store, {
+        action: 'dev-user-deleted',
+        developerUid: uid,
+        developerUsername: devUsername,
+        targetId: targetUid,
+        targetLabel: username,
+        details: JSON.stringify({ authDeleted: true, counts: null }),
+        nowMs,
+      });
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          deleted: true,
+          uid: targetUid,
+          username,
+          counts: {
+            users: 0,
+            usernames: 0,
+            userRooms: 0,
+            roomMembers: 0,
+            presence: 0,
+            iconClaims: 0,
+            joinRequests: 0,
+            botTokens: 0,
+            userBotTokens: 0,
+            webhooks: 0,
+            webhookSecrets: 0,
+          },
+          authDeleted: true,
+          d1Deleted: false,
+          alreadyDeleted: true,
+          logId,
+        },
+      };
+    }
+    if (target.data.isDeveloper === true) {
+      return err(403, 'لا يمكن حذف حساب المطوّر.');
+    }
+    // Creator-block: refuse loudly, never orphan rooms.
+    const createdRooms = await store.listRoomsByCreatorUid(targetUid);
+    if (createdRooms.length > 0) {
+      const shown = createdRooms.slice(0, 5);
+      const names = shown
+        .map((r: any) =>
+          typeof r.data.name === 'string' && r.data.name ? r.data.name : r.id
+        )
+        .map((n: string) => `«${n}»`)
+        .join('، ');
+      const overflow =
+        createdRooms.length > 5
+          ? ` و${createdRooms.length - 5} غرف أخرى`
+          : '';
+      return {
+        status: 409,
+        payload: {
+          ok: false,
+          error: `لا يمكن حذف هذا الحساب لأنه منشئ الغرف التالية: ${names}${overflow}. احذف هذه الغرف أولاً ثم أعد المحاولة.`,
+          rooms: shown.map((r: any) => ({
+            id: r.id,
+            name:
+              typeof r.data.name === 'string' && r.data.name
+                ? r.data.name
+                : r.id,
+          })),
+        },
+      };
+    }
+    const username =
+      typeof target.data.username === 'string' ? target.data.username : targetUid;
+    // Service-account precondition BEFORE any D1 write: deleting the
+    // rows while knowing Auth cannot be deleted would manufacture the
+    // partial state on purpose. Fail closed, delete nothing.
+    const accessToken = await getServiceAccountAccessToken(env, deps);
+    if (!accessToken) {
+      return err(503, 'خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+    }
+    // 2. D1 cascade (one batch — atomicity is the rollback).
+    const counts = await store.deleteUserCascade(targetUid);
+    // 3. Firebase Auth delete (USER_NOT_FOUND is idempotent success).
+    const auth = await deleteFirebaseAuthUser(env, targetUid, {
+      ...deps,
+      accessToken,
+    });
+    if (auth === 'unavailable') {
+      // 4b. Partial: D1 is gone, Auth failed. Do NOT roll back (there
+      // is nothing to roll back to); the retry rule (§3.3b) recovers it.
+      const logId = await writeUserDeleteAudit(store, {
+        action: 'dev-user-delete-partial',
+        developerUid: uid,
+        developerUsername: devUsername,
+        targetId: targetUid,
+        targetLabel: username,
+        details: JSON.stringify({ authDeleted: false, counts }),
+        nowMs,
+      });
+      return {
+        status: 502,
+        payload: {
+          ok: false,
+          error:
+            'تم حذف بيانات الحساب من قاعدة البيانات، لكن تعذّر حذف حساب الدخول (Firebase Auth). أعد المحاولة لحذف حساب الدخول.',
+          partial: {
+            d1Deleted: true,
+            authDeleted: false,
+            counts,
+            uid: targetUid,
+            username,
+          },
+          logId,
+        },
+      };
+    }
+    // 4. Audit (best-effort, never breaks the operation).
+    const logId = await writeUserDeleteAudit(store, {
+      action: 'dev-user-deleted',
+      developerUid: uid,
+      developerUsername: devUsername,
+      targetId: targetUid,
+      targetLabel: username,
+      details: JSON.stringify({ authDeleted: true, counts }),
+      nowMs,
+    });
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        deleted: true,
+        uid: targetUid,
+        username,
+        counts,
+        authDeleted: true,
+        logId,
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر حذف الحساب حالياً.');
     throw e;
   }
 }

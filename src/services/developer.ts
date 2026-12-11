@@ -14,6 +14,7 @@ import {
 } from './rooms';
 import {
   apiFetch,
+  ApiError,
   isoToDateOrNull,
   type ApiFetchDeps,
 } from './apiClient';
@@ -23,6 +24,7 @@ export type DeveloperLogAction =
   | 'delete_message'
   | 'suspend_user'
   | 'reactivate_user'
+  | 'delete_user'
   | 'update_room_settings';
 
 export interface DeveloperRoomSummary {
@@ -103,6 +105,8 @@ export function formatDeveloperActionLabel(action: DeveloperLogAction): string {
       return 'إيقاف حساب';
     case 'reactivate_user':
       return 'إعادة تفعيل حساب';
+    case 'delete_user':
+      return 'حذف حساب';
     case 'update_room_settings':
       return 'تعديل إعدادات غرفة';
   }
@@ -296,6 +300,10 @@ export async function fetchDeveloperDashboardData(
       case 'dev-user-active':
       case 'reactivate_user':
         return 'reactivate_user';
+      case 'dev-user-deleted':
+      case 'dev-user-delete-partial':
+      case 'delete_user':
+        return 'delete_user';
       default:
         return 'update_room_settings';
     }
@@ -837,6 +845,86 @@ export async function developerSetAccountStatus(
     body: { uid: targetUser.uid, status: nextStatus },
     ...deps,
   });
+}
+
+export interface DeveloperDeleteUserResult {
+  uid: string;
+  username: string;
+  counts: Record<string, number>;
+  authDeleted: boolean;
+  alreadyDeleted?: boolean;
+  logId: string;
+}
+
+// Thrown when the server refuses the delete because the target created
+// rooms (409). Carries the blocking rooms so the panel can name them.
+export class DeveloperDeleteUserBlockedError extends Error {
+  readonly rooms: Array<{ id: string; name: string }>;
+
+  constructor(message: string, rooms: Array<{ id: string; name: string }>) {
+    super(message);
+    this.name = 'DeveloperDeleteUserBlockedError';
+    this.rooms = rooms;
+  }
+}
+
+export async function developerDeleteUser(
+  input: {
+    targetUser: DeveloperUserSummary;
+    developer: UserProfileRecord;
+  },
+  deps?: ApiFetchDeps
+): Promise<DeveloperDeleteUserResult> {
+  const { targetUser } = input;
+  if (targetUser.uid === input.developer.uid || targetUser.isDeveloper) {
+    throw new Error('لا يمكن حذف حساب المطور نفسه.');
+  }
+  // DELETE /api/dev/users/:uid — the server cascades every D1 row +
+  // the Firebase Auth login and writes the audit log. No body: the
+  // target rides in the path, so a retry after a partial delete needs
+  // nothing but the uid.
+  let payload: Record<string, unknown>;
+  try {
+    payload = await apiFetch(
+      `/api/dev/users/${encodeURIComponent(targetUser.uid)}`,
+      {
+        method: 'DELETE',
+        ...deps,
+      }
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const roomsRaw = err.payload?.rooms;
+      const rooms = Array.isArray(roomsRaw)
+        ? (roomsRaw as Record<string, unknown>[])
+            .filter(
+              (r) => typeof r.id === 'string' && typeof r.name === 'string'
+            )
+            .map((r) => ({ id: r.id as string, name: r.name as string }))
+        : [];
+      throw new DeveloperDeleteUserBlockedError(err.message, rooms);
+    }
+    throw err;
+  }
+  const counts =
+    payload.counts && typeof payload.counts === 'object'
+      ? (payload.counts as Record<string, unknown>)
+      : {};
+  const numericCounts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(counts)) {
+    numericCounts[k] = typeof v === 'number' ? v : 0;
+  }
+  return {
+    uid: typeof payload.uid === 'string' ? payload.uid : targetUser.uid,
+    username:
+      typeof payload.username === 'string'
+        ? payload.username
+        : targetUser.username,
+    counts: numericCounts,
+    authDeleted: payload.authDeleted === true,
+    ...(payload.alreadyDeleted === true ? { alreadyDeleted: true } : {}),
+    logId: typeof payload.logId === 'string' ? payload.logId : '',
+  };
 }
 
 export async function developerUpdateRoomSettings(

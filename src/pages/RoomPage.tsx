@@ -2137,15 +2137,16 @@ export function RoomPage({
         </div>
       )}
 
-      {/* SPEC-CHATSCREEN R2.2 + R6: the messages area is its own scroll
-          container inside the dotted panel. pb-32 leaves clearance so the
-          last message can scroll above the fixed composer bar. */}
+      {/* SPEC-CHATSCREEN-FIX1-1.0.0: the messages area is its own scroll
+          container inside the dotted panel. The bottom padding matches
+          the top padding because the composer sits BELOW this container
+          in the card's flow, not over it — no clearance is needed. */}
       <div
         ref={messagesListRef}
         onScroll={(e) => {
           messagesScrollTopRef.current = e.currentTarget.scrollTop;
         }}
-        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-32 min-h-[260px] max-h-[calc(100dvh-380px)]"
+        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-3 sm:pb-4 min-h-[260px] max-h-[calc(100dvh-320px)]"
         aria-live="polite"
       >
         {messagesLoading && messages.length === 0 ? (
@@ -2386,18 +2387,12 @@ export function RoomPage({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* SPEC-CHATSCREEN R2.1: the composer is FIXED at the bottom of the
-          screen (viewport), centred on the page max-w-4xl container, above
-          the page content (z-30 sits below the sticky navbar's z-40, so it
-          can never cover the navbar). The bar background matches the dark
-          page base (R6.4) so it reads as a bar, not as part of the panel. */}
-      <form
-        onSubmit={handleSendSubmit}
-        className="fixed inset-x-0 bottom-0 z-30"
-        noValidate
-      >
-        <div className="mx-auto w-full max-w-4xl px-4 sm:px-6 lg:px-8">
-          <div className="bg-[#030712]/95 backdrop-blur-md border-t border-sky-400/20 pt-3 pb-4 space-y-3">
+      {/* SPEC-CHATSCREEN-FIX1-1.0.0: the composer is the last child of the
+          «المحادثة» card, in normal flow at the card's bottom edge. It is
+          NOT fixed, so it never leaves the card and never overlaps the
+          footer. The separator is the card's own border tone. */}
+      <form onSubmit={handleSendSubmit} noValidate>
+        <div className="border-t border-sky-400/15 pt-4 space-y-3">
         {activeMember && (
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
             <span>المرسل:</span>
@@ -2609,7 +2604,6 @@ export function RoomPage({
             {sendError}
           </div>
         )}
-          </div>
         </div>
       </form>
     </section>
@@ -2789,7 +2783,7 @@ export function RoomPage({
     'inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors';
 
   return (
-    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-40 space-y-6">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"

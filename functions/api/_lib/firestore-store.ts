@@ -14,7 +14,7 @@ import {
   type FirestoreDoc,
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, MessagesPage } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage } from './chat-store.ts';
 import { decodePageCursor, docTsMs } from './chat-store.ts';
 
 function sortedMessages(docs: FirestoreDoc[]): FirestoreDoc[] {
@@ -66,6 +66,19 @@ async function upsert(
     const id = parts.pop()!;
     await firestoreRestCreate(rest, parts.join('/'), id, data);
   }
+}
+
+// Local SHA-256 hex (same bytes as notify-guard's sha256Hex). It lives
+// here instead of being imported: notify-guard imports this store
+// (FirestoreChatStore), so importing sha256Hex back would be a cycle.
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(text)
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export class FirestoreChatStore implements ChatStore {
@@ -713,6 +726,119 @@ export class FirestoreChatStore implements ChatStore {
       if (entry) {
         await firestoreRestDelete(this.rest, `users/${u.id}/rooms/${roomId}`);
         counts.userRooms++;
+      }
+    }
+    return counts;
+  }
+
+  // --- developer user delete (SPEC-DELUSER-1.0.0 §4) -------------------------------
+  async listRoomsByCreatorUid(uid: string): Promise<FirestoreDoc[]> {
+    const docs = await firestoreRestListAll(this.rest, 'rooms');
+    return docs
+      .filter((d) => d.data.creatorUid === uid)
+      .sort((a, b) => {
+        const ta = docTsMs(a, 'createdAt');
+        const tb = docTsMs(b, 'createdAt');
+        if (ta !== tb) return tb - ta;
+        return b.id.localeCompare(a.id);
+      });
+  }
+
+  async deleteUserCascade(uid: string): Promise<DeleteUserCounts> {
+    const counts: DeleteUserCounts = {
+      users: 0,
+      usernames: 0,
+      userRooms: 0,
+      roomMembers: 0,
+      presence: 0,
+      iconClaims: 0,
+      joinRequests: 0,
+      botTokens: 0,
+      userBotTokens: 0,
+      webhooks: 0,
+      webhookSecrets: 0,
+    };
+    const user = await this.getUser(uid);
+    if (user) {
+      counts.users = 1;
+      // The claim hash comes from the stored username_lower — never from
+      // a caller-supplied name. Without a users row an orphan claim is
+      // deliberately left alone (SPEC-DELUSER §10).
+      if (
+        typeof user.data.usernameLower === 'string' &&
+        user.data.usernameLower
+      ) {
+        const hash = await sha256Hex(user.data.usernameLower);
+        const claim = await this.getUsernameClaim(hash);
+        if (claim) {
+          counts.usernames = 1;
+          await firestoreRestDelete(this.rest, `usernames/${hash}`);
+        }
+      }
+      await firestoreRestDelete(this.rest, `users/${uid}`);
+    }
+    const entries = await this.listUserRooms(uid);
+    for (const e of entries) {
+      await firestoreRestDelete(this.rest, `users/${uid}/rooms/${e.id}`);
+      counts.userRooms++;
+    }
+    // Per-room rows: scan every room (same scan discipline as
+    // deleteRoomCascade's user_rooms leg). Messages, decisions, member
+    // history and creator proofs are KEPT by design.
+    const rooms = await firestoreRestListAll(this.rest, 'rooms');
+    for (const room of rooms) {
+      const roomId = room.id;
+      const members = await firestoreRestListAll(this.rest, `rooms/${roomId}/members`);
+      for (const m of members) {
+        if (m.data.userId === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/members/${m.id}`);
+          counts.roomMembers++;
+        }
+      }
+      const presence = await firestoreRestListAll(this.rest, `rooms/${roomId}/presence`);
+      for (const p of presence) {
+        if (p.data.uid === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/presence/${p.id}`);
+          counts.presence++;
+        }
+      }
+      const claims = await firestoreRestListAll(this.rest, `rooms/${roomId}/iconClaims`);
+      for (const c of claims) {
+        if (c.data.userId === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/iconClaims/${c.id}`);
+          counts.iconClaims++;
+        }
+      }
+      const reqs = await firestoreRestListAll(this.rest, `rooms/${roomId}/joinRequests`);
+      for (const r of reqs) {
+        if (r.data.uid === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/joinRequests/${r.id}`);
+          counts.joinRequests++;
+        }
+      }
+    }
+    // Bot-token pairs: top-level hash rows + per-user rows.
+    const tokens = await firestoreRestListAll(this.rest, 'botTokens');
+    for (const t of tokens) {
+      if (t.data.uid === uid) {
+        await firestoreRestDelete(this.rest, `botTokens/${t.id}`);
+        counts.botTokens++;
+      }
+    }
+    const userTokens = await this.listUserBotTokens(uid);
+    for (const t of userTokens) {
+      await firestoreRestDelete(this.rest, `users/${uid}/botTokens/${t.id}`);
+      counts.userBotTokens++;
+    }
+    // Webhook pairs: hook row + secret row per webhook.
+    const hooks = await this.listUserWebhooks(uid);
+    for (const h of hooks) {
+      const secret = await this.getWebhookSecret(h.id);
+      await firestoreRestDelete(this.rest, `users/${uid}/webhooks/${h.id}`);
+      counts.webhooks++;
+      if (secret) {
+        await firestoreRestDelete(this.rest, `webhookSecrets/${h.id}`);
+        counts.webhookSecrets++;
       }
     }
     return counts;

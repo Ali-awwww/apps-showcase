@@ -16,7 +16,7 @@ import {
   type D1Value,
 } from './d1.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, MessagesPage } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage } from './chat-store.ts';
 import { decodePageCursor } from './chat-store.ts';
 
 function toMs(v: unknown): number | null {
@@ -31,6 +31,19 @@ function toMs(v: unknown): number | null {
 
 function str(v: unknown): string | null {
   return typeof v === 'string' ? v : null;
+}
+
+// Local SHA-256 hex (same bytes as notify-guard's sha256Hex). It lives
+// here instead of being imported: notify-guard imports this store
+// (D1ChatStore), so importing sha256Hex back would be a cycle.
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(text)
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 function int(v: unknown): number | null {
@@ -1842,6 +1855,96 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM icon_claims WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM user_rooms WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM rooms WHERE room_id = ?').bind(roomId),
+    ]);
+    return counts;
+  }
+
+  // --- developer user delete (SPEC-DELUSER-1.0.0 §4) -----------------------------------------------
+  async listRoomsByCreatorUid(uid: string): Promise<FirestoreDoc[]> {
+    const { results } = await this.db
+      .prepare(
+        'SELECT * FROM rooms WHERE creator_uid = ? ORDER BY created_at DESC, room_id DESC'
+      )
+      .bind(uid)
+      .all<Record<string, unknown>>();
+    return results.map(roomDoc);
+  }
+
+  async deleteUserCascade(uid: string): Promise<DeleteUserCounts> {
+    const counts: DeleteUserCounts = {
+      users: 0,
+      usernames: 0,
+      userRooms: 0,
+      roomMembers: 0,
+      presence: 0,
+      iconClaims: 0,
+      joinRequests: 0,
+      botTokens: 0,
+      userBotTokens: 0,
+      webhooks: 0,
+      webhookSecrets: 0,
+    };
+    const user = await this.getUser(uid);
+    counts.users = user ? 1 : 0;
+    // The claim hash comes from the stored username_lower — never from
+    // a caller-supplied name. Without a users row the hash is unknown,
+    // so an orphan claim (سند era) is deliberately left alone (§10).
+    let claimHash: string | null = null;
+    if (
+      user &&
+      typeof user.data.usernameLower === 'string' &&
+      user.data.usernameLower
+    ) {
+      claimHash = await sha256Hex(user.data.usernameLower);
+      const claim = await this.getUsernameClaim(claimHash);
+      counts.usernames = claim ? 1 : 0;
+    }
+    const counted: Array<[keyof DeleteUserCounts, string, string]> = [
+      ['userRooms', 'user_rooms', 'uid'],
+      ['roomMembers', 'room_members', 'user_id'],
+      ['presence', 'presence', 'uid'],
+      ['iconClaims', 'icon_claims', 'user_id'],
+      ['joinRequests', 'join_requests', 'uid'],
+      ['botTokens', 'bot_tokens', 'uid'],
+      ['userBotTokens', 'user_bot_tokens', 'uid'],
+      ['webhooks', 'webhooks', 'uid'],
+    ];
+    for (const [key, table, col] of counted) {
+      const row = await this.db
+        .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${col} = ?`)
+        .bind(uid)
+        .first<{ n: number }>();
+      counts[key] = row?.n ?? 0;
+    }
+    const ws = await this.db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM webhook_secrets WHERE webhook_id IN (SELECT webhook_id FROM webhooks WHERE uid = ?)'
+      )
+      .bind(uid)
+      .first<{ n: number }>();
+    counts.webhookSecrets = ws?.n ?? 0;
+    await this.db.batch([
+      this.db.prepare('DELETE FROM users WHERE uid = ?').bind(uid),
+      ...(claimHash
+        ? [
+            this.db
+              .prepare('DELETE FROM usernames WHERE username_hash = ?')
+              .bind(claimHash),
+          ]
+        : []),
+      this.db.prepare('DELETE FROM user_rooms WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM room_members WHERE user_id = ?').bind(uid),
+      this.db.prepare('DELETE FROM presence WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM icon_claims WHERE user_id = ?').bind(uid),
+      this.db.prepare('DELETE FROM join_requests WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM bot_tokens WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM user_bot_tokens WHERE uid = ?').bind(uid),
+      this.db
+        .prepare(
+          'DELETE FROM webhook_secrets WHERE webhook_id IN (SELECT webhook_id FROM webhooks WHERE uid = ?)'
+        )
+        .bind(uid),
+      this.db.prepare('DELETE FROM webhooks WHERE uid = ?').bind(uid),
     ]);
     return counts;
   }

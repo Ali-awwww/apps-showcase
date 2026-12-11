@@ -110,6 +110,23 @@ export interface DeleteRoomCounts {
   userRooms: number;
 }
 
+// SPEC-DELUSER-1.0.0 §4 — counts for the complete user delete: every
+// row the cascade removes for one uid (same shape discipline as
+// DeleteRoomCounts: count first, then delete, return the counts).
+export interface DeleteUserCounts {
+  users: number;
+  usernames: number;
+  userRooms: number;
+  roomMembers: number;
+  presence: number;
+  iconClaims: number;
+  joinRequests: number;
+  botTokens: number;
+  userBotTokens: number;
+  webhooks: number;
+  webhookSecrets: number;
+}
+
 export interface ChatStore {
   readonly kind: 'firestore' | 'd1';
 
@@ -312,6 +329,17 @@ export interface ChatStore {
 
   // --- developer room delete -----------------------------------------------------------
   deleteRoomCascade(roomId: string): Promise<DeleteRoomCounts>;
+
+  // --- developer user delete (SPEC-DELUSER-1.0.0 §4) ---------------------------
+  // The ONLY delete path for users: the cascade removes the users row,
+  // the username claim, memberships, presence, icon claims, pending
+  // join requests, bot-token pairs and webhook pairs in one batch
+  // (D1) / sequentially (Firestore reference). Messages, decisions,
+  // member history, creator proofs, rooms and audit logs are KEPT.
+  deleteUserCascade(uid: string): Promise<DeleteUserCounts>;
+  // Rooms where the uid is creator_uid, newest first. Used ONLY by the
+  // creator-block in deleteDevUser.
+  listRoomsByCreatorUid(uid: string): Promise<FirestoreDoc[]>;
 
   // --- multi-row bundles (SPEC §6.3: ONE batch() on D1; the
   // Firestore reference store performs the same writes sequentially) ---
