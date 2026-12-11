@@ -1082,7 +1082,7 @@ export async function submitJoinRequest(
     method: 'POST',
     body: {
       name,
-      code,
+      roomCode: code,
       ...(normalizedAvatar
         ? {
             avatar: {
