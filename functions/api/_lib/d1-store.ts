@@ -1231,6 +1231,13 @@ export class D1ChatStore implements ChatStore {
         ...(r.avatar_type ? { avatarType: r.avatar_type } : {}),
         ...(r.avatar_icon ? { avatarIcon: r.avatar_icon } : {}),
         ...(r.avatar_url ? { avatarUrl: r.avatar_url } : {}),
+        // SPEC-TYPING-1.0.0 §3.2: typing_until rides the presence row;
+        // 0 = not typing, so the field is omitted (like the other
+        // optional presence fields) and presenceRecord stays
+        // byte-identical for rows with no typing.
+        ...(r.typing_until
+          ? { typingUntil: msToDate(r.typing_until as number) }
+          : {}),
       },
     }));
   }
@@ -1252,6 +1259,11 @@ export class D1ChatStore implements ChatStore {
       ['avatar_url', str(data.avatarUrl)],
       ['room_code', str(data.roomCode) ?? ''],
       ['last_seen', toMs(data.lastSeen) ?? 0],
+      // SPEC-TYPING-1.0.0 §3.2: the caller always resolves typingUntil
+      // explicitly (postRoomPresence carries the stored value forward
+      // when the beat carries no isTyping), so an absent value here
+      // means "not typing" — never a silent wipe of a live beat.
+      ['typing_until', toMs(data.typingUntil) ?? 0],
     ]);
   }
 

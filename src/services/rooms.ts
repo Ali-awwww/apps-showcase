@@ -491,6 +491,9 @@ function mapPresenceRecord(raw: Record<string, unknown>): RoomPresenceRecord {
     ...avatar,
     roomCode: typeof raw.roomCode === 'string' ? raw.roomCode : '',
     lastSeen: toDateOrNull(raw.lastSeen),
+    // SPEC-TYPING-1.0.0 §3.2: the 30 s poll carries it too; the
+    // indicator reads from the 5 s version tick instead.
+    ...(raw.typingUntil ? { typingUntil: toDateOrNull(raw.typingUntil) } : {}),
   };
 }
 
@@ -2196,6 +2199,14 @@ export async function fetchRoomMessages(
   return sortMessagesChronologically(all.map(mapApiMessage));
 }
 
+// SPEC-TYPING-1.0.0 §3.3: one typing entry — member + server-resolved
+// name + expiry. No text ever.
+export interface RoomTypingEntry {
+  memberId: string;
+  name: string;
+  typingUntil: string | null;
+}
+
 // GET /api/rooms/{id}/version (SPEC-D1 §6.3/§7.1): 1 row + the KV
 // pointer — the cheap poll that tells the page whether the member
 // list changed. Drives the members re-fetch; never polled blind.
@@ -2206,6 +2217,9 @@ export interface RoomVersion {
   messagesVersion: number;
   latestMessageId: string | null;
   latestMessageTs: string | null;
+  // SPEC-TYPING-1.0.0 §3.3: who is typing now (always present,
+  // possibly empty) — rides the same 5 s version tick.
+  typing: RoomTypingEntry[];
 }
 
 export async function getRoomVersion(
@@ -2232,6 +2246,17 @@ export async function getRoomVersion(
       typeof payload.latestMessageTs === 'string'
         ? payload.latestMessageTs
         : null,
+    // SPEC-TYPING-1.0.0 §3.3: older servers omit it — [] means "nobody typing".
+    typing: Array.isArray(payload.typing)
+      ? (payload.typing as Record<string, unknown>[])
+          .filter((t) => typeof t.memberId === 'string')
+          .map((t) => ({
+            memberId: t.memberId as string,
+            name: typeof t.name === 'string' ? t.name : '',
+            typingUntil:
+              typeof t.typingUntil === 'string' ? t.typingUntil : null,
+          }))
+      : [],
   };
 }
 
@@ -2833,6 +2858,9 @@ export interface RoomPresencePayload {
   avatarType?: AvatarType;
   avatarIcon?: PresetAvatarIconId;
   avatarUrl?: string;
+  // SPEC-TYPING-1.0.0 §3.1: typing beat flag (boolean only — never
+  // text). Absent = heartbeat, leave typing_until alone.
+  isTyping?: boolean;
 }
 
 export interface UpsertRoomPresenceDeps {
@@ -2889,6 +2917,10 @@ export async function upsertRoomPresence(
         : {}),
       roomCode: code,
       lastSeen: new Date(),
+      // SPEC-TYPING-1.0.0 §3.1: the seam carries the flag like the API path.
+      ...(presence.isTyping !== undefined
+        ? { isTyping: presence.isTyping }
+        : {}),
     };
     await deps.writePresence(path, docPayload);
     return;
@@ -2896,10 +2928,15 @@ export async function upsertRoomPresence(
 
   // API path: the server resolves the member from the ID token and
   // takes the name/avatar from the member doc — the client only says
-  // online.
+  // online (and, for a typing beat, whether it is typing).
   await apiFetch(`/api/rooms/${validRoomId}/presence`, {
     method: 'POST',
-    body: { isOnline: true },
+    body: {
+      isOnline: Boolean(presence.isOnline),
+      ...(presence.isTyping !== undefined
+        ? { isTyping: presence.isTyping }
+        : {}),
+    },
     fetchImpl: deps.fetchImpl,
     getIdToken: deps.getIdToken,
   });

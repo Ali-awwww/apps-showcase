@@ -21,6 +21,66 @@ export interface RoomPresenceRecord {
   avatarUrl?: string;
   roomCode: string;
   lastSeen: Date | null;
+  // SPEC-TYPING-1.0.0 §3.2: carried by the 30 s presence poll too,
+  // but the indicator reads from the 5 s version tick instead.
+  typingUntil?: Date | null;
+}
+
+// SPEC-TYPING-1.0.0 §3.4/§4.3/§5 — typing indicator: pure helpers,
+// no network. A beat lives 5 s; the client sends one at most every
+// 3 s while typing; the line shows at most two names.
+export const TYPING_TTL_MS = 5000;
+export const TYPING_HEARTBEAT_MS = 3000;
+export const TYPING_MAX_NAMES = 2;
+
+export interface TypingEntry {
+  memberId: string;
+  name: string;
+  typingUntil: string | Date | null;
+}
+
+export function isTypingActive(
+  typingUntil: string | Date | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!typingUntil) return false;
+  const ms =
+    typingUntil instanceof Date
+      ? typingUntil.getTime()
+      : Date.parse(typingUntil);
+  return Number.isFinite(ms) && ms > nowMs;
+}
+
+/** Throttle gate for typing beats: first beat at once, then one per heartbeat. */
+export function typingBeatDue(
+  lastSentMs: number | null,
+  nowMs: number,
+  intervalMs: number = TYPING_HEARTBEAT_MS
+): boolean {
+  return lastSentMs === null || nowMs - lastSentMs >= intervalMs;
+}
+
+/** Who the viewer should see typing: everyone except the viewer, still within TTL. */
+export function visibleTypingNames(
+  entries: TypingEntry[],
+  selfMemberId: string | null | undefined,
+  nowMs: number = Date.now()
+): string[] {
+  return entries
+    .filter(
+      (e) => e.memberId !== selfMemberId && isTypingActive(e.typingUntil, nowMs)
+    )
+    .map((e) => e.name);
+}
+
+/** One line, Arabic first, at most two names + «وآخرون». No text ever. */
+export function formatTypingText(names: string[]): string {
+  const shown = names.slice(0, TYPING_MAX_NAMES);
+  if (shown.length === 0) return '';
+  if (shown.length === 1) return `${shown[0]} يكتب...`;
+  if (names.length <= TYPING_MAX_NAMES)
+    return `${shown[0]} و${shown[1]} يكتبان...`;
+  return `${shown[0]} و${shown[1]} وآخرون يكتبون...`;
 }
 
 export interface RoomMemberPanelEntry {

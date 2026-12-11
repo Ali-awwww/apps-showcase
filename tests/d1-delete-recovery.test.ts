@@ -25,11 +25,14 @@ import { makeFakeKv } from './helpers/chatapi-fake';
 import { subscribeRoomMessages, type RoomVersion } from '../src/services/rooms';
 
 // F-QA2-1 (fix round D1-1.0.2): the local DB mirrors the migrated
-// production schema — 0001 plus the 0002 messages_version column.
+// production schema — 0001 plus the 0002 messages_version column,
+// plus 0005 (SPEC-TYPING-1.0.0 §7.8: presence.typing_until —
+// getRoomVersion now reads the presence rows).
 const SCHEMA = readFileSync(
   new URL('../migrations/0001_init.sql', import.meta.url),
   'utf-8'
-) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8');
+) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0005_typing_until.sql', import.meta.url), 'utf-8');
 
 const ROOM = 'room1';
 

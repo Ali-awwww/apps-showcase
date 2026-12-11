@@ -54,10 +54,13 @@ import {
   type RoomMediaType,
 } from '../lib/media';
 import {
+  formatTypingText,
   partitionRoomMembersForPanel,
   PRESENCE_CLOCK_TICK_MS,
   PRESENCE_HEARTBEAT_MS,
   PRESENCE_TIMEOUT_MS,
+  typingBeatDue,
+  visibleTypingNames,
   type RoomPresenceRecord,
 } from '../lib/presence';
 import { buildRoomShareUrl, copyText } from '../lib/share';
@@ -134,6 +137,7 @@ import {
   type RoomMemberRecord,
   type RoomMessageRecord,
   type RoomSearchResult,
+  type RoomTypingEntry,
 } from '../services/rooms';
 import type { CreatedRoomPayload } from './CreateRoomPage';
 
@@ -387,6 +391,9 @@ export function RoomPage({
   >(null);
   const [presences, setPresences] = useState<RoomPresenceRecord[]>([]);
   const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
+  // SPEC-TYPING-1.0.0 §4.3: who is typing, from the 5 s version tick
+  // (onVersion stores it on every tick, membersVersion or not).
+  const [typingList, setTypingList] = useState<RoomTypingEntry[]>([]);
   const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
   const lastSyncedProfileSigRef = useRef<string | null>(null);
   // SPEC-JOINCODE-1.0.0 D9: a verified code whose owner still needs
@@ -864,6 +871,10 @@ export function RoomPage({
       },
       {
         onVersion: (version) => {
+          // SPEC-TYPING-1.0.0 §4.3: the typing list rides every
+          // version tick — stored even on the first tick, before the
+          // membersVersion baseline below returns early.
+          setTypingList(version.typing ?? []);
           if (lastMembersVersion === null) {
             lastMembersVersion = version.membersVersion;
             return;
@@ -1019,6 +1030,76 @@ export function RoomPage({
     roomId,
   ]);
 
+  // SPEC-TYPING-1.0.0 §4.1/§4.2 — typing beats: one POST per 3 s
+  // while typing (throttled by ref, never per keystroke), one clear
+  // beat on send / empty box / leaving the chat view. Fire-and-forget,
+  // one attempt, never blocks typing or sending — a missed beat is
+  // covered by the next one, and the 5 s server expiry hides the
+  // indicator on its own.
+  const lastTypingBeatRef = useRef<number | null>(null);
+  const typingClearedRef = useRef(true);
+  const typingPresencePayload = () => {
+    if (!verifiedCode || !activeMember || activeMember.status !== 'approved') {
+      return null;
+    }
+    const avatar = normalizeAvatarIdentity({
+      avatarType:
+        activeMember.avatarType ?? authSession.profile?.avatarType,
+      avatarIcon:
+        activeMember.avatarIcon ?? authSession.profile?.avatarIcon,
+      avatarUrl: activeMember.avatarUrl ?? authSession.profile?.avatarUrl,
+    });
+    return {
+      code: verifiedCode,
+      memberId: activeMember.id,
+      name: activeMember.name,
+      isCreator: activeMember.isCreator,
+      avatarType: avatar.avatarType,
+      avatarIcon: avatar.avatarIcon,
+      avatarUrl: avatar.avatarUrl,
+    };
+  };
+  const noteTyping = () => {
+    if (gateStep !== 'unlocked' || roomView !== 'chat') return;
+    const nowMs = Date.now();
+    if (!typingBeatDue(lastTypingBeatRef.current, nowMs)) return;
+    const payload = typingPresencePayload();
+    if (!payload) return;
+    const { code, ...presence } = payload;
+    lastTypingBeatRef.current = nowMs;
+    typingClearedRef.current = false;
+    void upsertRoomPresence(roomId, code, {
+      ...presence,
+      isOnline: true,
+      isTyping: true,
+    }).catch(() => {
+      // A missed beat never blocks typing — the next one follows in 3 s.
+    });
+  };
+  const clearTyping = () => {
+    if (typingClearedRef.current) return;
+    const payload = typingPresencePayload();
+    if (!payload) return;
+    const { code, ...presence } = payload;
+    typingClearedRef.current = true;
+    lastTypingBeatRef.current = null;
+    void upsertRoomPresence(roomId, code, {
+      ...presence,
+      isOnline: true,
+      isTyping: false,
+    }).catch(() => {
+      // Best effort — the 5 s expiry hides the indicator on its own.
+    });
+  };
+
+  // SPEC-TYPING-1.0.0 §4.2: switching to the info view unmounts the
+  // composer but NOT the presence effect, so the indicator is cleared
+  // explicitly here.
+  useEffect(() => {
+    if (roomView === 'info') clearTyping();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomView]);
+
   // Room-scoped presence subscription & 1-minute heartbeat (zero tracking outside RoomPage).
   useEffect(() => {
     if (
@@ -1075,11 +1156,14 @@ export function RoomPage({
     }, PRESENCE_CLOCK_TICK_MS);
 
     const markOfflineNow = () => {
-      void markRoomPresenceOffline(roomId, verifiedCode, presencePayload).catch(
-        () => {
-          // Ignore best-effort leave error.
-        }
-      );
+      // SPEC-TYPING-1.0.0 §4.2: leaving clears the typing indicator
+      // in the same best-effort beat that marks the member offline.
+      void markRoomPresenceOffline(roomId, verifiedCode, {
+        ...presencePayload,
+        isTyping: false,
+      }).catch(() => {
+        // Ignore best-effort leave error.
+      });
     };
 
     window.addEventListener('pagehide', markOfflineNow);
@@ -1814,6 +1898,10 @@ export function RoomPage({
       return;
     }
 
+    // SPEC-TYPING-1.0.0 §4.2: the indicator clears the moment sending
+    // starts — not after the send succeeds.
+    clearTyping();
+
     const senderAvatar = normalizeAvatarIdentity({
       avatarType:
         activeMember.avatarType ?? authSession.profile?.avatarType,
@@ -2367,6 +2455,13 @@ export function RoomPage({
     );
   }
 
+  // SPEC-TYPING-1.0.0 §4.3/§5: the visible typists — everyone except
+  // the viewer, still within TTL. presenceNowMs re-ticks every 15 s,
+  // so an expired beat drops off even between version ticks.
+  const typingText = formatTypingText(
+    visibleTypingNames(typingList, activeMember?.id, presenceNowMs)
+  );
+
   // SPEC-FULLSCREEN-1.0.0 §3.2: the chat section is a flex column
   // that fills the remaining height (flex-1 min-h-0); the messages
   // area is the only scroller. The inner «المحادثة» title row is
@@ -2640,6 +2735,25 @@ export function RoomPage({
         <div ref={messagesEndRef} />
       </div>
 
+      {/* SPEC-TYPING-1.0.0 §4.3/§5: one typing line under the messages,
+          above the composer, in normal flow — never fixed, never
+          covering anything. Its height is always reserved (empty line
+          when nobody types) so the composer never jumps. Name only,
+          never a text preview. */}
+      <div
+        aria-live="polite"
+        className="min-h-[20px] text-xs sm:text-sm text-slate-400"
+      >
+        {typingText ? (
+          <span>
+            {typingText.slice(0, -3)}
+            <span className="animate-pulse" aria-hidden="true">
+              ...
+            </span>
+          </span>
+        ) : null}
+      </div>
+
       {/* SPEC-CHATSCREEN-FIX1-1.0.0: the composer is the last child of the
           «المحادثة» card, in normal flow at the card's bottom edge. It is
           NOT fixed, so it never leaves the card and never overlaps the
@@ -2806,8 +2920,16 @@ export function RoomPage({
                 id="chat-message-text"
                 value={messageText}
                 onChange={(e) => {
-                  setMessageText(e.target.value);
+                  const next = e.target.value;
+                  setMessageText(next);
                   if (sendError) setSendError(null);
+                  // SPEC-TYPING-1.0.0 §4.1/§4.2: a non-empty box beats
+                  // (throttled); an emptied box clears, once.
+                  if (next.trim() === '') {
+                    clearTyping();
+                  } else {
+                    noteTyping();
+                  }
                 }}
                 onKeyDown={handleMessageKeyDown}
                 maxLength={MESSAGE_CONSTRAINTS.textMaxLength}

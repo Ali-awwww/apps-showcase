@@ -308,11 +308,17 @@ export async function checkCoarseRateLimit(
 
 // Kill-switches live in platformConfig/chatapi (SPEC §8). Missing doc or
 // missing flag = OFF (fail closed). `flag` is 'readApiEnabled',
-// 'webhooksEnabled', 'writeApiEnabled' (SPEC-WRITEAPI §10) or
-// 'pushEnabled' (SPEC-NOTIF-1.1.0 §9 F5).
+// 'webhooksEnabled', 'writeApiEnabled' (SPEC-WRITEAPI §10),
+// 'pushEnabled' (SPEC-NOTIF-1.1.0 §9 F5) or 'typingEnabled'
+// (SPEC-TYPING-1.0.0 §6 — the typing indicator kill-switch).
 export async function isChatApiFlagEnabled(
   storeOrRest: ChatStore | FirestoreRestDeps,
-  flag: 'readApiEnabled' | 'webhooksEnabled' | 'writeApiEnabled' | 'pushEnabled'
+  flag:
+    | 'readApiEnabled'
+    | 'webhooksEnabled'
+    | 'writeApiEnabled'
+    | 'pushEnabled'
+    | 'typingEnabled'
 ): Promise<boolean> {
   const doc = await asStore(storeOrRest).getPlatformConfig();
   if (!doc) return false;

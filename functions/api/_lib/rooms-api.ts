@@ -21,6 +21,11 @@ import type { FirestoreDoc } from './firestore-rest.ts';
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
 const PRESENCE_TIMEOUT_MS = 120 * 1000;
+// SPEC-TYPING-1.0.0 §3.4 — the typing indicator's fixed constants.
+// A beat expires 5 s after it lands; a stored row fresher than
+// nowMs + 2.5 s is not rewritten (abuse cap on D1 writes).
+const TYPING_TTL_MS = 5000;
+const TYPING_MIN_WRITE_GAP_MS = 2500;
 
 export interface RoomsApiResult {
   status: number;
@@ -164,6 +169,12 @@ function presenceRecord(doc: FirestoreDoc): Record<string, unknown> {
     ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
     ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
     lastSeen: iso(d.lastSeen),
+    // SPEC-TYPING-1.0.0 §3.2: typingUntil (ISO, like lastSeen) only
+    // when non-zero — a row with no typing leaves the old presence
+    // payload byte-identical. Epoch 0 is the stored "not typing".
+    ...(d.typingUntil instanceof Date && d.typingUntil.getTime() !== 0
+      ? { typingUntil: iso(d.typingUntil) }
+      : {}),
   };
 }
 
@@ -331,6 +342,7 @@ export async function getRoomVersion(
   authHeader: string | null | undefined,
   deps: RoomsApiDeps = {}
 ): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
   try {
     const store = await resolveStore(env, deps);
     if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
@@ -369,9 +381,29 @@ export async function getRoomVersion(
         // A broken pointer never fails the version read.
       }
     }
+    // SPEC-TYPING-1.0.0 §3.3: who is typing, read off the presence
+    // rows on this same version tick — no new request, no new timer.
+    // The field is always present (possibly empty). Names come from
+    // the presence rows (resolved server-side from member docs); no
+    // text ever travels. When the flag is off, always [].
+    let typing: Array<{ memberId: string; name: string; typingUntil: string }> = [];
+    if (await isChatApiFlagEnabled(store, 'typingEnabled')) {
+      const rows = await store.listPresence(roomId, nowMs - PRESENCE_TIMEOUT_MS);
+      typing = rows
+        .filter(
+          (d) =>
+            d.data.typingUntil instanceof Date &&
+            d.data.typingUntil.getTime() > nowMs
+        )
+        .map((d) => ({
+          memberId: typeof d.data.memberId === 'string' ? d.data.memberId : d.id,
+          name: typeof d.data.name === 'string' ? d.data.name : '',
+          typingUntil: (d.data.typingUntil as Date).toISOString(),
+        }));
+    }
     return {
       status: 200,
-      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs },
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
@@ -1486,24 +1518,61 @@ export async function postRoomPresence(
       return err(403, 'أكمل عضويتك في التطبيق أولاً.');
     }
     const isOnline = body?.isOnline === true;
-    await store.upsertPresence(roomId, member.id, {
-      uid,
-      name: typeof member.data.name === 'string' ? member.data.name : '',
-      ...(typeof member.data.rank === 'string' ? { rank: member.data.rank } : {}),
-      isCreator: member.data.isCreator === true,
-      isOnline,
-      ...(typeof member.data.avatarType === 'string'
-        ? { avatarType: member.data.avatarType }
-        : {}),
-      ...(typeof member.data.avatarIcon === 'string'
-        ? { avatarIcon: member.data.avatarIcon }
-        : {}),
-      ...(typeof member.data.avatarUrl === 'string'
-        ? { avatarUrl: member.data.avatarUrl }
-        : {}),
-      roomCode: typeof room.data.code === 'string' ? room.data.code : '',
-      lastSeen: new Date(nowMs),
-    });
+    // SPEC-TYPING-1.0.0 §3.1: the beat carries isTyping (boolean only
+    // — never text). true sets typing_until to now + TTL, false clears
+    // it, absent leaves the stored value alone (the 60 s heartbeat
+    // must not wipe a live beat). When the flag is off, isTyping is
+    // ignored entirely. The upsert replaces the whole row, so the
+    // resolved value is always written explicitly.
+    const typingEnabled = await isChatApiFlagEnabled(store, 'typingEnabled');
+    const isTyping = typingEnabled ? body?.isTyping : undefined;
+    const storedTypingUntilMs = async (): Promise<number> => {
+      const rows = await store.listPresence(roomId, nowMs - PRESENCE_TIMEOUT_MS);
+      const mine = rows.find((d) => d.id === member.id);
+      return mine?.data.typingUntil instanceof Date
+        ? mine.data.typingUntil.getTime()
+        : 0;
+    };
+    let typingUntilMs: number;
+    let skipUpsert = false;
+    if (isTyping === true) {
+      const stored = await storedTypingUntilMs();
+      if (stored > nowMs + TYPING_MIN_WRITE_GAP_MS) {
+        // Fresh row: skip the D1 write — the beat is already visible
+        // until `stored`, and a fast client cannot force a write per
+        // keystroke. The skipped lastSeen bump is at most ~2.5 s
+        // stale; the 60 s heartbeat refreshes it.
+        skipUpsert = true;
+        typingUntilMs = stored;
+      } else {
+        typingUntilMs = nowMs + TYPING_TTL_MS;
+      }
+    } else if (isTyping === false) {
+      typingUntilMs = 0;
+    } else {
+      typingUntilMs = await storedTypingUntilMs();
+    }
+    if (!skipUpsert) {
+      await store.upsertPresence(roomId, member.id, {
+        uid,
+        name: typeof member.data.name === 'string' ? member.data.name : '',
+        ...(typeof member.data.rank === 'string' ? { rank: member.data.rank } : {}),
+        isCreator: member.data.isCreator === true,
+        isOnline,
+        ...(typeof member.data.avatarType === 'string'
+          ? { avatarType: member.data.avatarType }
+          : {}),
+        ...(typeof member.data.avatarIcon === 'string'
+          ? { avatarIcon: member.data.avatarIcon }
+          : {}),
+        ...(typeof member.data.avatarUrl === 'string'
+          ? { avatarUrl: member.data.avatarUrl }
+          : {}),
+        roomCode: typeof room.data.code === 'string' ? room.data.code : '',
+        typingUntil: new Date(typingUntilMs),
+        lastSeen: new Date(nowMs),
+      });
+    }
     return { status: 200, payload: { ok: true } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث الحضور حالياً.');

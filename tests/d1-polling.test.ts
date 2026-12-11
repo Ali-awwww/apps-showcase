@@ -401,7 +401,7 @@ describe('B2 — version tick on the 5 s message tick (SPEC-D1 §7.1)', () => {
       await flush();
       expect(state.calls.version).toBe(1);
       expect(versions).toEqual([
-        { roomId: 'room1', membersVersion: 3, messagesVersion: 2, latestMessageId: 'm2', latestMessageTs: '2026-12-10T10:01:00.000Z' },
+        { roomId: 'room1', membersVersion: 3, messagesVersion: 2, latestMessageId: 'm2', latestMessageTs: '2026-12-10T10:01:00.000Z', typing: [] },
       ]);
       await advance(5000);
       expect(state.calls.version).toBe(2);
@@ -463,6 +463,7 @@ describe('B2 — version tick on the 5 s message tick (SPEC-D1 §7.1)', () => {
       messagesVersion: 2,
       latestMessageId: 'm2',
       latestMessageTs: '2026-12-10T10:01:00.000Z',
+      typing: [],
     });
   });
 
