@@ -44,6 +44,8 @@ interface ExpectMatchers {
   toEqual(expected: unknown): void;
   toContain(item: unknown): void;
   toBeNull(): void;
+  toBeDefined(): void;
+  toBeUndefined(): void;
   toBeTruthy(): void;
   toBeFalsy(): void;
   toBeGreaterThan(n: number): void;
@@ -91,6 +93,13 @@ declare module '*?room-layout-mock' {
 // Same pattern for tests/chat-screen-comfort.test.ts
 // ('?chat-screen-comfort-mock').
 declare module '*?chat-screen-comfort-mock' {
+  const RoomPage: import('../src/pages/RoomPage').RoomPage;
+  export { RoomPage };
+}
+
+// Same pattern for tests/room-fullscreen.test.ts
+// ('?room-fullscreen-mock').
+declare module '*?room-fullscreen-mock' {
   const RoomPage: import('../src/pages/RoomPage').RoomPage;
   export { RoomPage };
 }

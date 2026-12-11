@@ -4,18 +4,16 @@ import {
   Clock,
   Copy,
   Download,
+  Info,
   KeyRound,
   Link2,
   Lock,
-  MessageSquare,
   Paperclip,
   QrCode,
   Send,
   Settings,
-  Share2,
   UserCheck,
   UserMinus,
-  Users,
   Wrench,
   X,
   XCircle,
@@ -314,10 +312,12 @@ export function RoomPage({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
 
-  const [membersPanelOpen, setMembersPanelOpen] = useState(false);
-  // SPEC-ROOMUX R1: share lives behind its own header button, exactly one
-  // panel open at a time (opening one closes the other).
-  const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  // SPEC-FULLSCREEN-1.0.0 §3.3: the room view — 'chat' (default) or
+  // 'info'. The component remounts per roomId (key={decodedRoomId} in
+  // App), so the view resets to chat when the room changes; leaving
+  // the room unmounts it. No new route: the browser back button from
+  // either view returns to the room list, as before.
+  const [roomView, setRoomView] = useState<'chat' | 'info'>('chat');
   // SPEC-ROOMUX R3.3: message actions — session-only state, never persisted
   // in the SCR resume (leaving mid-reply drops the target).
   const [replyTarget, setReplyTarget] = useState<{
@@ -389,8 +389,7 @@ export function RoomPage({
       resumeRestoredRef.current = null;
       resumeScrollDoneRef.current = false;
       setPresences([]);
-      setMembersPanelOpen(false);
-      setSharePanelOpen(false);
+      setRoomView('chat');
       setReplyTarget(null);
       setEditingMessageId(null);
       setConfirmingDeleteId(null);
@@ -1763,16 +1762,6 @@ export function RoomPage({
     }
   };
 
-  const toggleMembersPanel = () => {
-    setSharePanelOpen(false);
-    setMembersPanelOpen((prev) => !prev);
-  };
-
-  const toggleSharePanel = () => {
-    setMembersPanelOpen(false);
-    setSharePanelOpen((prev) => !prev);
-  };
-
   // SPEC-ROOMUX R3.3: reply / edit / delete handlers.
   const handleReplyToMessage = (msg: RoomMessageRecord) => {
     const snippet = msg.text
@@ -2041,11 +2030,78 @@ export function RoomPage({
     document.body.removeChild(link);
   };
 
+  // SPEC-FULLSCREEN-1.0.0 §3.2/§3.4: the top bars — one row each,
+  // shrink-0, so the content below owns the remaining height.
+  // The chat bar: back + the room name (a button that opens the info
+  // screen) with one status line (N عضو · M متواجد) + the info
+  // button. The gate bar (gate states + early returns): back + the
+  // room name when known, and the locked badge while the gate is
+  // closed — the same state indicator the old header card showed.
+  const topBarBackButtonClassName =
+    'min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] transition-colors shrink-0';
+  const chatTopBar = (
+    <header className="flex items-center gap-3 py-3 shrink-0">
+      <button
+        type="button"
+        onClick={onBackRooms}
+        aria-label="العودة إلى غرف الدردشة"
+        className={topBarBackButtonClassName}
+      >
+        <ArrowRight className="w-4 h-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        onClick={() => setRoomView('info')}
+        className="min-w-0 flex-1 text-right"
+      >
+        <span className="block font-display text-lg sm:text-xl font-extrabold text-white truncate">
+          {roomInfo?.name}
+        </span>
+        <span className="block text-xs text-slate-400 font-mono-tabular">
+          {partitionedMembers.all.length} عضو ·{' '}
+          {partitionedMembers.online.length} متواجد
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setRoomView('info')}
+        aria-label="معلومات الغرفة"
+        className={topBarBackButtonClassName}
+      >
+        <Info className="w-5 h-5" aria-hidden="true" />
+      </button>
+    </header>
+  );
+  const gateTopBar = (
+    <header className="flex items-center gap-3 py-3 shrink-0">
+      <button
+        type="button"
+        onClick={onBackRooms}
+        aria-label="العودة إلى غرف الدردشة"
+        className={topBarBackButtonClassName}
+      >
+        <ArrowRight className="w-4 h-4" aria-hidden="true" />
+      </button>
+      <span className="min-w-0 flex-1 font-display text-lg sm:text-xl font-extrabold text-white truncate">
+        {roomInfo?.name}
+      </span>
+      {roomInfo && gateStep !== 'unlocked' && (
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 shrink-0">
+          <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
+          <span>غرفة برمز دخول</span>
+        </span>
+      )}
+    </header>
+  );
+
   if (infoStatus === 'loading') {
     return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="cyber-card rounded-2xl p-8 text-center text-slate-300">
-          جاري تحميل بيانات الغرفة...
+      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+        {gateTopBar}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <div className="cyber-card rounded-2xl p-8 text-center text-slate-300">
+            جاري تحميل بيانات الغرفة...
+          </div>
         </div>
       </main>
     );
@@ -2053,8 +2109,10 @@ export function RoomPage({
 
   if (infoStatus === 'not_found') {
     return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="cyber-card rounded-2xl p-8 text-center space-y-5">
+      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+        {gateTopBar}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <div className="cyber-card rounded-2xl p-8 text-center space-y-5">
           <h1 className="font-display text-2xl font-bold text-white">
             الغرفة غير موجودة
           </h1>
@@ -2084,6 +2142,7 @@ export function RoomPage({
               العودة إلى الرئيسية
             </button>
           </div>
+          </div>
         </div>
       </main>
     );
@@ -2091,8 +2150,10 @@ export function RoomPage({
 
   if (infoStatus === 'error') {
     return (
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="cyber-card rounded-2xl p-8 text-center space-y-4">
+      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+        {gateTopBar}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <div className="cyber-card rounded-2xl p-8 text-center space-y-4">
           <h1 className="font-display text-xl font-bold text-white">
             تعذر تحميل بيانات الغرفة
           </h1>
@@ -2106,28 +2167,23 @@ export function RoomPage({
           >
             العودة إلى غرف الدردشة
           </button>
+          </div>
         </div>
       </main>
     );
   }
 
+  // SPEC-FULLSCREEN-1.0.0 §3.2: the chat section is a flex column
+  // that fills the remaining height (flex-1 min-h-0); the messages
+  // area is the only scroller. The inner «المحادثة» title row is
+  // gone — the new top bar above owns the title — but the section
+  // keeps aria-label="المحادثة" so the existing selectors keep
+  // working.
   const chatSection = (
     <section
       aria-label="المحادثة"
-      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5"
+      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5 flex-1 min-h-0 flex flex-col"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-400/15">
-        <div className="flex items-center gap-2 text-white font-display font-bold text-lg sm:text-xl">
-          <MessageSquare className="w-5 h-5 text-[#00b4ff]" aria-hidden="true" />
-          <h2>المحادثة</h2>
-        </div>
-        <div className="text-xs text-slate-400 font-mono-tabular">
-          {messages.length > 0
-            ? `${messages.length} رسالة · من الأقدم إلى الأحدث`
-            : 'من الأقدم إلى الأحدث'}
-        </div>
-      </div>
-
       {messagesError && (
         <div
           role="alert"
@@ -2138,15 +2194,18 @@ export function RoomPage({
       )}
 
       {/* SPEC-CHATSCREEN-FIX1-1.0.0: the messages area is its own scroll
-          container inside the dotted panel. The bottom padding matches
-          the top padding because the composer sits BELOW this container
-          in the card's flow, not over it — no clearance is needed. */}
+          container inside the dotted panel. It fills the remaining
+          height (flex-1 min-h-0) — the old computed max-h
+          (100dvh-320px) is gone; the flex chain owns the height now.
+          The bottom padding matches the top padding because the
+          composer sits BELOW this container in the card's flow, not
+          over it — no clearance is needed. */}
       <div
         ref={messagesListRef}
         onScroll={(e) => {
           messagesScrollTopRef.current = e.currentTarget.scrollTop;
         }}
-        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-3 sm:pb-4 min-h-[260px] max-h-[calc(100dvh-320px)]"
+        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-3 sm:pb-4 flex-1 min-h-0"
         aria-live="polite"
       >
         {messagesLoading && messages.length === 0 ? (
@@ -2617,7 +2676,9 @@ export function RoomPage({
         </h2>
         <button
           type="button"
-          onClick={() => setSharePanelOpen(false)}
+          // SPEC-FULLSCREEN-1.0.0 §3.3: the share section now lives
+          // inside the info screen — closing it returns to the chat.
+          onClick={() => setRoomView('chat')}
           aria-label="إغلاق لوحة المشاركة"
           className="min-h-[36px] min-w-[36px] px-2.5 py-1 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-300 hover:text-white hover:border-[#00b4ff] inline-flex items-center justify-center transition-colors shrink-0"
         >
@@ -2776,186 +2837,133 @@ export function RoomPage({
     </section>
   );
 
-  // SPEC-CHATSCREEN R4: ONE shared style for the three action buttons
-  // (الإعدادات / طلبات الدخول / إنشاء غرفة أخرى). The back button keeps
-  // its own different style.
+  // SPEC-CHATSCREEN R4: ONE shared style for the room action buttons.
+  // SPEC-FULLSCREEN-1.0.0 §1.4: «إنشاء غرفة أخرى» is deleted from the
+  // room view (creation stays on the room list); the settings button
+  // in the info screen reuses this style, full-width.
   const roomActionButtonClassName =
     'inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-semibold transition-colors';
 
-  return (
-    <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+  // SPEC-FULLSCREEN-1.0.0 §3.3: the info screen reuses shareSection and
+  // RoomMembersPanel unchanged (same props, same handlers) — only the
+  // container moved from the header card to this view. canShowInfo is
+  // the same gate the old header buttons used: the info button (and
+  // the name tap) only exists when the room is unlocked, the identity
+  // is set up and the account is not suspended — share needs
+  // verifiedCode and members need membership.
+  const canShowInfo =
+    gateStep === 'unlocked' &&
+    !needsOnboarding &&
+    isAuthenticatedSession(authSession) &&
+    !isSuspendedSession(authSession);
+
+  const infoScreen = (
+    <>
+      <div className="flex items-center gap-3 py-3 shrink-0">
         <button
           type="button"
-          onClick={onBackRooms}
-          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] text-sm font-medium transition-colors"
+          onClick={() => setRoomView('chat')}
+          aria-label="العودة إلى الدردشة"
+          className={topBarBackButtonClassName}
         >
           <ArrowRight className="w-4 h-4" aria-hidden="true" />
-          <span>العودة إلى غرف الدردشة</span>
         </button>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {isCreatorActive && gateStep === 'unlocked' && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenSettings(roomId)}
-                className={roomActionButtonClassName}
-              >
-                <Settings className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                <span>الإعدادات</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOpenJoinRequests(roomId)}
-                className={roomActionButtonClassName}
-              >
-                <UserCheck className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                <span>
-                  طلبات الدخول{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
-                </span>
-              </button>
-            </>
+        <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
+          معلومات الغرفة
+        </h1>
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto pb-6 space-y-6">
+        <section className="cyber-card rounded-2xl p-5 sm:p-6 space-y-2">
+          <h2 className="font-display text-2xl font-extrabold text-white break-words">
+            {roomInfo?.name}
+          </h2>
+          {roomInfo?.description && (
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+              {roomInfo.description}
+            </p>
           )}
+          <p className="text-xs text-slate-400 font-mono-tabular">
+            {partitionedMembers.all.length} عضو ·{' '}
+            {partitionedMembers.online.length} متواجد
+          </p>
+        </section>
 
+        {shareSection}
+
+        <RoomMembersPanel
+          entries={partitionedMembers.all}
+          onClose={() => setRoomView('chat')}
+          members={members}
+          isCreator={isCreatorActive}
+          pendingRequestsCount={pendingRequestsCount}
+          memberBusyId={memberBusyId}
+          memberActionError={memberActionError}
+          onOpenJoinRequests={() => onOpenJoinRequests(roomId)}
+          onRemoveMember={(member) =>
+            void handleCreatorRemoveMember(member)
+          }
+          activeMemberId={activeMember?.id}
+          activeMemberIconId={
+            activeMember?.avatarType === 'icon'
+              ? activeMember.avatarIcon
+              : undefined
+          }
+          usedIconIds={usedIconIds}
+          myIconTaken={myIconTaken}
+          iconBusy={iconBusy}
+          iconError={iconError}
+          onChangeIcon={(iconId) => void handleChangeMyIcon(iconId)}
+        />
+
+        {isCreatorActive && (
           <button
             type="button"
-            onClick={onCreateAnother}
-            className={roomActionButtonClassName}
+            onClick={() => onOpenSettings(roomId)}
+            className={`${roomActionButtonClassName} w-full justify-center`}
           >
-            <span>إنشاء غرفة أخرى</span>
+            <Settings className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
+            <span>الإعدادات</span>
           </button>
-        </div>
+        )}
       </div>
+    </>
+  );
 
-      <section className="cyber-card rounded-2xl px-4 sm:px-6 py-3 sm:py-4 relative overflow-hidden">
-        <div
-          className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
-          aria-hidden="true"
-        />
-
-        {/* SPEC-CHATSCREEN R3.1: the «تم فتح الغرفة» badge is gone. The
-            locked-state badge stays — it is a state indicator for a locked
-            room, not the removed badge. */}
-        {gateStep !== 'unlocked' && (
-          <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-300 pb-1">
-            <Lock className="w-4 h-4 text-amber-300" aria-hidden="true" />
-            <span>غرفة برمز دخول</span>
-          </div>
-        )}
-
-        {/* SPEC-CHATSCREEN R3.2: ONE line — room name (truncates instead of
-            pushing the buttons off-screen) + members + share buttons. */}
-        <div className="flex items-center gap-3">
-          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white min-w-0 flex-1 truncate">
-            {roomInfo?.name}
-          </h1>
-              {gateStep === 'unlocked' &&
-                !needsOnboarding &&
-                isAuthenticatedSession(authSession) &&
-                !isSuspendedSession(authSession) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={toggleMembersPanel}
-                      aria-expanded={membersPanelOpen}
-                      aria-controls="room-members-panel"
-                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0"
-                  >
-                    <Users className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                    <span>الأعضاء</span>
-                    <span className="text-xs font-mono-tabular text-slate-200">
-                      {partitionedMembers.all.length}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-xs font-mono-tabular text-emerald-300">
-                      <span
-                        className="w-2 h-2 rounded-full bg-emerald-400 inline-block"
-                        aria-hidden="true"
-                      />
-                      {partitionedMembers.online.length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleSharePanel}
-                    aria-expanded={sharePanelOpen}
-                    aria-controls="room-share-panel"
-                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-sky-400/40 bg-[#081530] hover:border-[#00b4ff] text-sky-100 hover:text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shrink-0"
-                  >
-                    <Share2 className="w-4 h-4 text-[#00b4ff]" aria-hidden="true" />
-                    <span>مشاركة</span>
-                  </button>
-                  </>
-                )}
-        </div>
-        {roomInfo?.description && (
-          <p className="text-sm sm:text-base text-slate-300 leading-relaxed pt-2">
-            {roomInfo.description}
-          </p>
-        )}
-
-        {membersPanelOpen &&
-          gateStep === 'unlocked' &&
-          !needsOnboarding &&
-          isAuthenticatedSession(authSession) &&
-          !isSuspendedSession(authSession) && (
-            <RoomMembersPanel
-              entries={partitionedMembers.all}
-              onClose={() => setMembersPanelOpen(false)}
-              members={members}
-              isCreator={isCreatorActive}
-              pendingRequestsCount={pendingRequestsCount}
-              memberBusyId={memberBusyId}
-              memberActionError={memberActionError}
-              onOpenJoinRequests={() => onOpenJoinRequests(roomId)}
-              onRemoveMember={(member) =>
-                void handleCreatorRemoveMember(member)
-              }
-              activeMemberId={activeMember?.id}
-              activeMemberIconId={
-                activeMember?.avatarType === 'icon'
-                  ? activeMember.avatarIcon
-                  : undefined
-              }
-              usedIconIds={usedIconIds}
-              myIconTaken={myIconTaken}
-              iconBusy={iconBusy}
-              iconError={iconError}
-              onChangeIcon={(iconId) => void handleChangeMyIcon(iconId)}
-            />
-          )}
-
-        {sharePanelOpen &&
-          gateStep === 'unlocked' &&
-          !needsOnboarding &&
-          isAuthenticatedSession(authSession) &&
-          !isSuspendedSession(authSession) && (
-            <div
-              id="room-share-panel"
-              role="region"
-              aria-label="لوحة مشاركة الغرفة"
-              className="mt-6 pt-5 border-t border-sky-400/20"
-            >
-              {shareSection}
-            </div>
-          )}
-      </section>
-
-      {!authSession.authReady ? (
-        <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">
-          جاري التحقق من الحساب...
-        </section>
-      ) : !isAuthenticatedSession(authSession) ? (
-        <AuthGatePanel
-          authSession={authSession}
-          title="تسجيل الدخول للانضمام إلى الغرفة"
-          subtitle="يلزم تسجيل الدخول بحسابك قبل إدخال رمز الغرفة أو المشاركة في الدردشة."
-        />
-      ) : isSuspendedSession(authSession) ? (
-        <SuspendedAccountNotice username={authSession.profile?.username} />
+  return (
+    <main className="h-full min-h-0 w-full max-w-4xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+      {roomView === 'info' && canShowInfo ? (
+        infoScreen
       ) : (
         <>
+          {canShowInfo ? chatTopBar : gateTopBar}
+
+      {/* SPEC-FULLSCREEN-1.0.0 §3.4: gate content is centred in the
+          remaining height (one screen at a time, one status line);
+          the chat is the only branch that fills the height with its
+          own flex column. */}
+      {!authSession.authReady ? (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <section className="cyber-card rounded-2xl p-8 text-center text-slate-300">
+            جاري التحقق من الحساب...
+          </section>
+        </div>
+      ) : !isAuthenticatedSession(authSession) ? (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <AuthGatePanel
+            authSession={authSession}
+            title="تسجيل الدخول للانضمام إلى الغرفة"
+            subtitle="يلزم تسجيل الدخول بحسابك قبل إدخال رمز الغرفة أو المشاركة في الدردشة."
+          />
+        </div>
+      ) : isSuspendedSession(authSession) ? (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <SuspendedAccountNotice username={authSession.profile?.username} />
+        </div>
+      ) : gateStep === 'unlocked' && !needsOnboarding ? (
+        chatSection
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="min-h-full flex flex-col justify-center gap-6 py-4">
           {gateStep === 'code' && (
         <section className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1.5">
@@ -3278,10 +3286,9 @@ export function RoomPage({
         </section>
       )}
 
-      {/* SPEC-ROOMUX R1.1: the chat is the ONLY section in the page scroll
-          flow. Members and share live behind header buttons and never
-          appear by scrolling. */}
-      {!needsOnboarding && gateStep === 'unlocked' && chatSection}
+          </div>
+        </div>
+      )}
         </>
       )}
     </main>

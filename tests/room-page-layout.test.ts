@@ -561,26 +561,31 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
     expect(document.body.textContent).toContain('مرحبا بكم في الغرفة');
   });
 
-  test('header has «الأعضاء» (with the correct count) and «مشاركة» buttons', async () => {
+  test('top bar has the info button and the member counts (5 members)', async () => {
     await mountRoomPage();
-    const membersBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-controls="room-members-panel"]'
+    const infoBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="معلومات الغرفة"]'
     );
-    expect(membersBtn).not.toBeNull();
-    expect(membersBtn!.textContent).toContain('الأعضاء');
-    // 5 distinct people (SCR E count), not the raw doc count.
-    expect(membersBtn!.textContent).toContain('5');
-    const shareBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-controls="room-share-panel"]'
-    );
-    expect(shareBtn).not.toBeNull();
-    expect(shareBtn!.textContent).toContain('مشاركة');
+    expect(infoBtn).not.toBeNull();
+    // One status line: 5 distinct people (SCR E count), not the raw doc
+    // count — now in the top bar, not a header «الأعضاء» button.
+    const topBar = infoBtn!.parentElement!;
+    expect(topBar.textContent).toContain('غرفة الاختبار');
+    expect(topBar.textContent).toContain('5 عضو');
+    expect(topBar.textContent).toContain('متواجد');
+    // The old header buttons are gone from the chat view.
+    expect(
+      document.querySelector('button[aria-controls="room-members-panel"]')
+    ).toBeNull();
+    expect(
+      document.querySelector('button[aria-controls="room-share-panel"]')
+    ).toBeNull();
   });
 
-  test('«الأعضاء» opens the panel with the FULL members list + creator controls; share stays closed', async () => {
+  test('info opens the info screen with the FULL members list + creator controls; chat hides', async () => {
     await mountRoomPage();
     await click(
-      document.querySelector('button[aria-controls="room-members-panel"]')!
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
     );
     const panel = document.querySelector('#room-members-panel');
     expect(panel).not.toBeNull();
@@ -598,40 +603,35 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
       )
     ).toBe(true);
     expect(panel!.textContent).toContain('طلبات الدخول');
-    // Exactly one panel at a time: the share panel is not open.
-    expect(document.querySelector('#room-share-panel')).toBeNull();
-    // The close control hides it again.
+    // One screen at a time: the chat is gone while info is open.
+    expect(document.querySelector('section[aria-label="المحادثة"]')).toBeNull();
+    // The close control returns to the chat.
     await click(
       panel!.querySelector('button[aria-label="إغلاق لوحة الأعضاء"]')!
     );
+    expect(document.querySelector('section[aria-label="المحادثة"]')).not.toBeNull();
     expect(document.querySelector('#room-members-panel')).toBeNull();
   });
 
-  test('«مشاركة» opens the share panel with the three cards unchanged; members closes', async () => {
+  test('info screen carries the three share cards; closing share returns to chat', async () => {
     await mountRoomPage();
     await click(
-      document.querySelector('button[aria-controls="room-members-panel"]')!
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
     );
-    expect(document.querySelector('#room-members-panel')).not.toBeNull();
+    expect(document.body.textContent).toContain('طرق مشاركة الغرفة');
+    expect(document.body.textContent).toContain(ROOM_CODE);
+    expect(document.body.textContent).toContain('نسخ الرمز');
+    expect(document.body.textContent).toContain('تحميل الصورة');
+    expect(document.body.textContent).toContain('نسخ الرابط');
+    // The share close button returns to the chat.
     await click(
-      document.querySelector('button[aria-controls="room-share-panel"]')!
+      document.querySelector('button[aria-label="إغلاق لوحة المشاركة"]')!
     );
-    // Opening share closes members (mutually exclusive).
-    expect(document.querySelector('#room-members-panel')).toBeNull();
-    const panel = document.querySelector('#room-share-panel');
-    expect(panel).not.toBeNull();
-    expect(panel!.textContent).toContain('طرق مشاركة الغرفة');
-    expect(panel!.textContent).toContain(ROOM_CODE);
-    expect(panel!.textContent).toContain('نسخ الرمز');
-    expect(panel!.textContent).toContain('تحميل الصورة');
-    expect(panel!.textContent).toContain('نسخ الرابط');
-    await click(
-      panel!.querySelector('button[aria-label="إغلاق لوحة المشاركة"]')!
-    );
-    expect(document.querySelector('#room-share-panel')).toBeNull();
+    expect(document.querySelector('section[aria-label="المحادثة"]')).not.toBeNull();
+    expect(document.body.textContent).not.toContain('طرق مشاركة الغرفة');
   });
 
-  test('opening/closing a panel does not reset the draft or the messages', async () => {
+  test('opening/closing the info screen does not reset the draft or the messages', async () => {
     await mountRoomPage();
     const input = document.querySelector<HTMLTextAreaElement>('#chat-message-text')!;
     await act(async () => {
@@ -641,10 +641,10 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
       document.querySelector<HTMLTextAreaElement>('#chat-message-text')!.value
     ).toBe('مسودة لا تضيع');
     await click(
-      document.querySelector('button[aria-controls="room-members-panel"]')!
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
     );
     await click(
-      document.querySelector('button[aria-controls="room-share-panel"]')!
+      document.querySelector('button[aria-label="العودة إلى الدردشة"]')!
     );
     expect(
       document.querySelector<HTMLTextAreaElement>('#chat-message-text')!.value
@@ -655,7 +655,7 @@ describe('room page layout (SPEC-ROOMUX R1)', () => {
   test('creator controls in the panel call through (remove only; no rank control)', async () => {
     await mountRoomPage();
     await click(
-      document.querySelector('button[aria-controls="room-members-panel"]')!
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
     );
     const panel = document.querySelector('#room-members-panel')!;
     // RANKS-REMOVAL: no rank <select> exists anywhere in the panel.

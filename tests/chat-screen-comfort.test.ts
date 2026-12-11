@@ -570,14 +570,6 @@ function pageButtonWithText(text: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
-function headerCard(): HTMLElement {
-  const h1 = document.querySelector('h1');
-  if (!h1) throw new Error('room name h1 not rendered');
-  const section = h1.closest('section');
-  if (!section) throw new Error('header card not found');
-  return section as HTMLElement;
-}
-
 describe('message bubbles (SPEC-CHATSCREEN R1)', () => {
   test('own messages sit right with a blue tint, others left with grey', async () => {
     await mountRoomPage();
@@ -774,37 +766,54 @@ describe('compact one-line header (SPEC-CHATSCREEN R3)', () => {
     expect(document.body.textContent).toContain('غرفة برمز دخول');
   });
 
-  test('room name + members + share sit on one non-wrapping row, header is compact', async () => {
+  test('room name + counts + info sit on one non-wrapping top-bar row; the description lives in info', async () => {
     await mountRoomPage();
-    const h1 = document.querySelector('h1')!;
-    expect(h1.textContent).toContain('غرفة الاختبار');
-    const row = h1.parentElement!;
+    const infoBtn = document.querySelector(
+      'button[aria-label="معلومات الغرفة"]'
+    )!;
+    const row = infoBtn.parentElement!;
     expect(row.className).toContain('flex');
     expect(row.className).not.toContain('flex-wrap');
-    expect(row.textContent).toContain('الأعضاء');
-    expect(row.textContent).toContain('مشاركة');
-    // Compact padding, not the old tall card padding.
-    expect(headerCard().className).toContain('py-3');
-    expect(headerCard().className).not.toContain('p-6');
-    // The description still renders below the one line, unchanged.
+    expect(row.textContent).toContain('غرفة الاختبار');
+    expect(row.textContent).toContain('5 عضو');
+    // No header card any more: no «الأعضاء»/«مشاركة» buttons and no
+    // description in the chat view — both live in the info screen.
+    expect(
+      document.querySelector('button[aria-controls="room-members-panel"]')
+    ).toBeNull();
+    expect(document.body.textContent).not.toContain('وصف الغرفة');
+    await click(infoBtn);
     expect(document.body.textContent).toContain('وصف الغرفة');
   });
 });
 
 describe('one unified action-button style (SPEC-CHATSCREEN R4)', () => {
-  test('الإعدادات / طلبات الدخول / إنشاء غرفة أخرى share one identical className', async () => {
+  test('the info-screen settings button keeps the shared action-button style; «إنشاء غرفة أخرى» is gone', async () => {
     cannedRequests = [{ decision: null }, { decision: null }];
     await mountRoomPage();
+    // SPEC-FULLSCREEN §1.4: «إنشاء غرفة أخرى» is deleted from the
+    // room view (creation stays on the room list).
+    expect(document.body.textContent).not.toContain('إنشاء غرفة أخرى');
+    await click(
+      document.querySelector('button[aria-label="معلومات الغرفة"]')!
+    );
     const settings = pageButtonWithText('الإعدادات');
-    const requests = pageButtonWithText('طلبات الدخول');
-    const create = pageButtonWithText('إنشاء غرفة أخرى');
-    expect(settings.className).toBe(requests.className);
-    expect(settings.className).toBe(create.className);
-    // The join-requests count badge still renders inside the unified button.
+    // The settings button reuses the shared action-button style,
+    // full-width in the info screen.
+    expect(settings.className).toContain('border-sky-400/40');
+    expect(settings.className).toContain('bg-[#081530]');
+    expect(settings.className).toContain('w-full');
+    // The join-requests count badge still renders inside the panel's
+    // button.
+    const requests = Array.from(
+      document.querySelectorAll('#room-members-panel button')
+    ).find((b) => b.textContent?.includes('طلبات الدخول'))!;
     expect(requests.textContent).toContain('(2)');
-    // The back button is NOT one of the three — it keeps its own style.
-    const back = pageButtonWithText('العودة إلى غرف الدردشة');
-    expect(back.className).not.toBe(settings.className);
+    // The back button is NOT an action button — it keeps its own style.
+    const back = document.querySelector(
+      'button[aria-label="العودة إلى الدردشة"]'
+    )!;
+    expect(back.className).not.toContain('bg-[#081530]');
   });
 });
 
@@ -878,9 +887,11 @@ describe('composer in-flow clearance (SPEC-CHATSCREEN-FIX1)', () => {
     const cls = messagesWrapper().className;
     expect(cls).not.toContain('pb-32');
     expect(cls).toContain('pb-3');
-    // Viewport-relative max-height, re-derived for the in-flow composer
-    // (was 100dvh-380px, which over-reserved for the floating bar).
-    expect(cls).toContain('max-h-[calc(100dvh-320px)]');
+    // SPEC-FULLSCREEN §3.2: the flex chain owns the height now — the
+    // viewport-relative max-height is gone.
+    expect(cls).toContain('flex-1');
+    expect(cls).toContain('min-h-0');
+    expect(cls).not.toContain('max-h-[');
     expect(messagesEndDiv()).not.toBeNull();
   });
 
@@ -888,7 +899,10 @@ describe('composer in-flow clearance (SPEC-CHATSCREEN-FIX1)', () => {
     await mountRoomPage();
     const main = document.querySelector('main')!;
     expect(main.className).not.toContain('pb-40');
-    expect(main.className).toContain('pb-12');
+    // SPEC-FULLSCREEN §3.2: no pt-8/pb-12 on the room main any more —
+    // the top bar and the composer own their margins.
+    expect(main.className).not.toContain('pb-12');
+    expect(main.className).toContain('h-full');
   });
 
   test('KEEP: send still works from the moved composer', async () => {

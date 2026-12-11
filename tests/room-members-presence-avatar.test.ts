@@ -98,7 +98,7 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
     expect(firstVisitHtml).toContain('رفع صورة من جهازك');
     expect(firstVisitHtml).toContain('تخطي');
     expect(firstVisitHtml).toContain('حفظ والمتابعة');
-    // Chat & header Members button remain hidden until onboarding is saved or skipped
+    // Chat & the top-bar info button remain hidden until onboarding is saved or skipped
     expect(firstVisitHtml).not.toContain('id="chat-message-text"');
 
     // Second entry after saving an icon/photo OR skipping -> roomProfileCompleted = true
@@ -144,7 +144,10 @@ describe('Prompt 13: One-time room onboarding, icon & photo avatars, and room me
 
     expect(secondVisitHtml).not.toContain('اختر اسمك وصورتك قبل المتابعة');
     expect(secondVisitHtml).toContain('id="chat-message-text"');
-    expect(secondVisitHtml).toContain('الأعضاء');
+    // SPEC-FULLSCREEN-1.0.0 §3.2: the header «الأعضاء» button is gone —
+    // the top bar carries the info button and the member counts.
+    expect(secondVisitHtml).toContain('aria-label="معلومات الغرفة"');
+    expect(secondVisitHtml).toContain('عضو');
   });
 
   test('choosing a preset icon saves displayName + icon cleanly without invoking Storage upload', async () => {

@@ -231,6 +231,17 @@ export function canonicalNewHash(hash: string): string | null {
   return normaliseNewPath(cleanHashPath(hash)) ? '#/new' : null;
 }
 
+// SPEC-FULLSCREEN-1.0.0 §3.1: the shell-hide rule, extracted as a PURE
+// exported helper on the canonicalNewHash pattern, so it is
+// unit-testable. True only for a bare /room/<id> route — the route
+// state parseHashRoute() produces for a room (trailing slashes
+// stripped, /settings normalised to its own route). False for /rooms,
+// /room/ (empty id), /room/<id>/settings, / and every other route:
+// those keep the normal shell (Navbar / Footer / GeminiChatbot).
+export function isFullscreenChatRoute(route: string): boolean {
+  return /^\/room\/[^/]+$/.test(route);
+}
+
 // Cycle 23, 544: the canonical /app/ rewrite decision, extracted as a
 // PURE exported helper on the 543 pattern, so it is unit-testable.
 // Returns '#/app/<canonical-slug>' when the hash resolves (per the
@@ -942,17 +953,41 @@ export default function App() {
     return <NotFoundPage onBackHome={() => navigate('/')} />;
   };
 
+  // SPEC-FULLSCREEN-1.0.0 §3.1: a bare /room/<id> route renders the
+  // chat full-screen — no Navbar, no Footer, no floating assistant,
+  // and the root owns the viewport height (h-dvh, no page scroll) so
+  // the room column below can fill it. Every other route keeps the
+  // normal shell exactly as before.
+  const isFullscreenChat = isFullscreenChatRoute(route);
   return (
-    <div className="min-h-screen flex flex-col relative text-slate-100 pb-14 sm:pb-0">
+    <div
+      className={
+        isFullscreenChat
+          ? 'h-dvh overflow-hidden flex flex-col relative text-slate-100'
+          : 'min-h-screen flex flex-col relative text-slate-100 pb-14 sm:pb-0'
+      }
+    >
       <CyberBackground />
-      <Navbar
-        currentPath={route}
-        authSession={authSession}
-        onNavigate={navigate}
-      />
-      <div className="flex-1">{renderPage()}</div>
-      <Footer />
-      <GeminiChatbot releases={releases} readmes={readmes} route={route} />
+      {!isFullscreenChat && (
+        <Navbar
+          currentPath={route}
+          authSession={authSession}
+          onNavigate={navigate}
+        />
+      )}
+      <div
+        className={
+          isFullscreenChat ? 'flex-1 min-h-0 flex flex-col' : 'flex-1'
+        }
+      >
+        {renderPage()}
+      </div>
+      {!isFullscreenChat && (
+        <Footer />
+      )}
+      {!isFullscreenChat && (
+        <GeminiChatbot releases={releases} readmes={readmes} route={route} />
+      )}
     </div>
   );
 }

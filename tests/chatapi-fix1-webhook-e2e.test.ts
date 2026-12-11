@@ -21,7 +21,7 @@ const ISS = `https://securetoken.google.com/${PROJECT}`;
 const T0 = new Date(NOW - 60000);
 
 function b64url(buf: ArrayBuffer | Uint8Array): string {
-  return Buffer.from(buf)
+  return Buffer.from(new Uint8Array(buf))
     .toString('base64')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
