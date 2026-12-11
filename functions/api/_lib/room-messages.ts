@@ -962,7 +962,7 @@ export async function handleSendMessage(
           mentions,
           viaApi: true,
         },
-        { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
+        { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs, env }
       );
       webhooks = after.webhooks;
     } catch {

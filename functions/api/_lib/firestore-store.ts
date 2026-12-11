@@ -14,7 +14,7 @@ import {
   type FirestoreDoc,
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, PushSubscriptionRecord, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
 import { MAX_USER_ROOM_LINKS, decodePageCursor, docTsMs } from './chat-store.ts';
 
 function sortedMessages(docs: FirestoreDoc[]): FirestoreDoc[] {
@@ -106,6 +106,56 @@ export class FirestoreChatStore implements ChatStore {
       uid,
       updatedAt: new Date(updatedAtMs),
     });
+  }
+
+  // --- push notifications (SPEC-NOTIF-1.1.0 §8/§12) ----------------------
+  // Deliberately unimplemented: push subscriptions live in D1 only
+  // (migration 0004). Writing them to Firestore would create the
+  // Firestore rows the spec forbids — Firestore is an untouched
+  // archive. Production never reaches this store (the fallback flag
+  // is off); the push fan-out treats a throw here as a skipped step.
+  private pushUnsupported(): never {
+    throw new Error('Push subscriptions are stored in D1 only (SPEC-NOTIF-1.1.0 §8)');
+  }
+  listPushSubscriptions(_uid: string): Promise<PushSubscriptionRecord[]> {
+    this.pushUnsupported();
+  }
+  listPushSubscriptionsForUsers(
+    _uids: string[]
+  ): Promise<Record<string, PushSubscriptionRecord[]>> {
+    this.pushUnsupported();
+  }
+  upsertPushSubscription(
+    _sub: { endpoint: string; uid: string; p256dh: string; auth: string },
+    _nowMs: number
+  ): Promise<void> {
+    this.pushUnsupported();
+  }
+  deletePushSubscription(_endpoint: string): Promise<void> {
+    this.pushUnsupported();
+  }
+  deletePushSubscriptionsForUser(_uid: string): Promise<void> {
+    this.pushUnsupported();
+  }
+  getPushSetting(_uid: string): Promise<boolean | null> {
+    this.pushUnsupported();
+  }
+  putPushSetting(_uid: string, _enabled: boolean, _nowMs: number): Promise<void> {
+    this.pushUnsupported();
+  }
+  getPushMute(_uid: string, _roomId: string): Promise<boolean | null> {
+    this.pushUnsupported();
+  }
+  putPushMute(
+    _uid: string,
+    _roomId: string,
+    _muted: boolean,
+    _nowMs: number
+  ): Promise<void> {
+    this.pushUnsupported();
+  }
+  deletePushMute(_uid: string, _roomId: string): Promise<void> {
+    this.pushUnsupported();
   }
 
   getUser(uid: string): Promise<FirestoreDoc | null> {

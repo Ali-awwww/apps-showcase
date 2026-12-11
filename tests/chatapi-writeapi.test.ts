@@ -1195,7 +1195,10 @@ describe('WRITEAPI cases 21–22 — notify regression / KV failure', () => {
     expect((first.payload as any).deduped).toBe(false);
     expect((first.payload as any).webhooks.attempted).toBe(1);
     expect((first.payload as any).webhooks.delivered).toBe(1);
-    expect((first.payload as any).fcm).toEqual({ status: 'not-built', sent: 0 });
+    // SPEC-NOTIF-1.1.0 §9 F2 — the old fcm: not-built boundary is
+    // replaced by the real push outcome (disabled here: the flag is off).
+    expect((first.payload as any).push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+    expect((first.payload as any).fcm).toBeUndefined();
     expect(delivered.length).toBe(1);
     const pointer = JSON.parse(world.store.get('room-latest:room1') ?? 'null');
     expect(pointer).toEqual({ messageId: 'msg1', ts: NOW });

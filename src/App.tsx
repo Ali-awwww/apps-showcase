@@ -41,6 +41,7 @@ import {
   fetchAllRepoReadmes,
   fetchServerReadmes,
 } from './services/readme';
+import { refreshPushSubscription, installPushSubscriptionChangeListener } from './services/pushNotifications';
 import { AppDefinition, ReadmesMap, ReleasesMap } from './types/app';
 
 // Cycle 17, 498 (HIGH — the 496 lowercasing regression): the slug
@@ -516,6 +517,12 @@ export default function App() {
     return subscribeAuthSession(setAuthSession);
   }, []);
 
+  // SPEC-NOTIF-1.1.0 §9 F3 — when the service worker reports a rotated
+  // push subscription, re-save it from the page (which holds the token).
+  useEffect(() => {
+    installPushSubscriptionChangeListener();
+  }, []);
+
   useEffect(() => {
     const uid = authSession.user?.uid;
     if (
@@ -530,6 +537,17 @@ export default function App() {
     }
     return subscribeUserRooms(uid, setUserRooms);
   }, [authSession]);
+
+  // SPEC-NOTIF-1.1.0 §9 F1 — renewal: on every sign-in, re-save the
+  // current push subscription so last_seen_at moves (and a changed
+  // endpoint replaces the old row). Best effort, never blocks the app.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!authSession.user?.uid || authSession.isOrphanAccount || isSuspendedSession(authSession)) {
+      return;
+    }
+    void refreshPushSubscription();
+  }, [authSession.user?.uid]);
 
   useEffect(() => {
     // Cycle 24, 547 (RESEARCH-24 approach (b), generalised): on first

@@ -1,14 +1,16 @@
-// SPEC-WRITEAPI-1.0.0 §8.1 — one shared post-write step, used by both
-// /api/notify (after its authorship check) and the write API (after a
-// successful create). The write handler never calls /api/notify over
-// HTTP — notify rejects chat_ tokens by design, and a self-fetch would
-// be a second network hop for no reason.
+// SPEC-WRITEAPI-1.0.0 §8.1 + SPEC-NOTIF-1.1.0 §9 F2 — one shared
+// post-write step, used by both /api/notify (after its authorship
+// check) and the write API (after a successful create). The write
+// handler never calls /api/notify over HTTP — notify rejects chat_
+// tokens by design, and a self-fetch would be a second network hop
+// for no reason.
 //
 // Steps: (1) KV dedupe check notify:{messageId} — if present, return
 // { deduped: true }; (2) KV put room-latest:{roomId} (the read-API
 // fast-path pointer); (3) KV put notify:{messageId} = '1' (24 h TTL);
 // (4) if webhooksEnabled, fanOutMessageWebhooks with the message
-// (including viaApi when true).
+// (including viaApi when true); (5) if pushEnabled, fanOutPushNotifications
+// (Web Push to approved members except the sender).
 //
 // The helper does NOT swallow fan-out failures: they propagate, and
 // the CALLER decides what that means — notify.ts answers 500 (the
@@ -17,6 +19,9 @@
 // webhooks: { status: 'error' } (a stored send must never look like a
 // failure, or the bot retries and duplicates). KV put failures are
 // best-effort here (the read path falls back to Firestore directly).
+// The PUSH step is the exception: it never propagates — a push
+// failure is best-effort by design (the message itself is already in
+// the room), so it is caught, counted, and reported as skipped.
 import { isChatApiFlagEnabled } from './notify-guard.ts';
 import { asStore, type ChatStore } from './chat-store.ts';
 import type { FirestoreRestDeps } from './firestore-rest.ts';
@@ -24,6 +29,10 @@ import {
   fanOutMessageWebhooks,
   type FanOutResult,
 } from './webhook-fanout.ts';
+import {
+  fanOutPushNotifications,
+  type PushFanOutResult,
+} from './push-fanout.ts';
 
 export interface AfterMessageWrittenMessage {
   id: string;
@@ -39,12 +48,24 @@ export interface AfterMessageWrittenDeps {
   deliverFetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   nowMs?: number;
+  // The Pages env (VAPID_PRIVATE_KEY lives here). The write handler
+  // and notify.ts both pass their env through.
+  env?: any;
+}
+
+export interface PushStepResult {
+  status: 'sent' | 'disabled' | 'skipped';
+  sent: number;
+  failed: number;
 }
 
 export interface AfterMessageWrittenResult {
   deduped: boolean;
   webhooks: FanOutResult | { skipped: true };
+  push: PushStepResult;
 }
+
+const PUSH_SKIPPED: PushStepResult = { status: 'skipped', sent: 0, failed: 0 };
 
 export async function afterMessageWritten(
   storeOrRest: ChatStore | FirestoreRestDeps | any,
@@ -60,7 +81,7 @@ export async function afterMessageWritten(
   if (kv && typeof kv.get === 'function') {
     try {
       if (await kv.get(dedupeKey)) {
-        return { deduped: true, webhooks: { skipped: true } };
+        return { deduped: true, webhooks: { skipped: true }, push: PUSH_SKIPPED };
       }
     } catch {
       // A broken KV read never blocks the post-write step.
@@ -85,5 +106,26 @@ export async function afterMessageWritten(
       nowMs,
     });
   }
-  return { deduped: false, webhooks };
+  // SPEC-NOTIF-1.1.0 §7 — step (5): the push fan-out. Fail closed on
+  // the flag (absent = disabled); a push failure never propagates and
+  // never fails the message — it is recorded and the step reports
+  // 'skipped' with zero sends.
+  let push: PushStepResult = { status: 'disabled', sent: 0, failed: 0 };
+  if (await isChatApiFlagEnabled(store, 'pushEnabled')) {
+    try {
+      const fanout: PushFanOutResult = await fanOutPushNotifications(
+        store,
+        kv,
+        deps.env,
+        roomId,
+        roomName,
+        message,
+        { deliverFetch: deps.deliverFetch, nowMs }
+      );
+      push = { status: 'sent', sent: fanout.sent, failed: fanout.failed };
+    } catch {
+      push = PUSH_SKIPPED;
+    }
+  }
+  return { deduped: false, webhooks, push };
 }

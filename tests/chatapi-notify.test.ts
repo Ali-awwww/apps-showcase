@@ -1,13 +1,35 @@
 // SPEC-CHATAPI-1.0.0 §3.2 (M7) / §9 F4 — /api/notify: sender-only,
 // dedupe, KV pointer update, webhook fan-out gated on the kill-switch,
-// FCM boundary (not-built, never silent).
+// push outcome (SPEC-NOTIF-1.1.0 §9 F2) replacing the old
+// fcm: not-built boundary.
+import { readFileSync } from 'node:fs';
 import { handleNotify } from '../functions/api/notify';
+import { D1ChatStore } from '../functions/api/_lib/d1-store';
+import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
 import {
   TEST_ENV,
   guardDepsFor,
   makeFakeKv,
   newFakeDb,
 } from './helpers/chatapi-fake';
+
+const D1_SCHEMA = ['0001_init', '0002_messages_version', '0003_creator_uid_index', '0004_push_subscriptions']
+  .map((m) => readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), 'utf-8'))
+  .join('\n');
+
+const P256DH =
+  'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+const AUTH = 'BTBZMqHH6r4Tts7J_aSIgg';
+
+async function vapidEnv(): Promise<Record<string, unknown>> {
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  return { ...TEST_ENV, VAPID_PRIVATE_KEY: JSON.stringify(jwk) };
+}
 
 function seed(db: ReturnType<typeof newFakeDb>) {
   db.docs.set('rooms/room1', { name: 'غرفة الاختبار' });
@@ -64,12 +86,13 @@ describe('handleNotify', () => {
     expect(missing.status).toBe(404);
   });
 
-  test('updates the KV pointer, dedupes the second call, marks FCM not-built', async () => {
+  test('updates the KV pointer, dedupes the second call, push disabled when the flag is off', async () => {
     const db = newFakeDb();
     seed(db);
     const { kv, store, puts } = makeFakeKv();
     const deps = guardDepsFor(db, kv);
-    // webhooksEnabled OFF by default → fan-out skipped.
+    // webhooksEnabled OFF by default → fan-out skipped; pushEnabled
+    // OFF by default (fail closed) → push disabled, nothing sent.
     const first = await handleNotify(
       TEST_ENV,
       { roomId: 'room1', messageId: 'msg1' },
@@ -80,7 +103,8 @@ describe('handleNotify', () => {
     expect(first.payload.ok).toBe(true);
     expect(first.payload.deduped).toBe(false);
     expect(first.payload.webhooks).toEqual({ skipped: true });
-    expect(first.payload.fcm).toEqual({ status: 'not-built', sent: 0 });
+    expect(first.payload.push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+    expect(first.payload.fcm).toBeUndefined();
     expect(puts).toContain('room-latest:room1');
     const pointer = JSON.parse(store.get('room-latest:room1') ?? '{}');
     expect(pointer.messageId).toBe('msg1');
@@ -91,6 +115,7 @@ describe('handleNotify', () => {
       deps
     );
     expect(second.payload.deduped).toBe(true);
+    expect(second.payload.push).toEqual({ status: 'skipped', sent: 0, failed: 0 });
   });
 
   test('fans out to webhooks when webhooksEnabled, INCLUDING the sender (SPEC-FIX3 §4.1)', async () => {
@@ -191,5 +216,138 @@ describe('handleNotify', () => {
     const webhooks = second.payload.webhooks as any;
     expect(webhooks.attempted).toBe(0);
     expect(calls).toBe(1);
+  });
+});
+
+describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
+  async function seedD1(pushEnabled: boolean) {
+    const d1 = createSqliteD1(D1_SCHEMA);
+    const store = new D1ChatStore(d1);
+    await store.putRoom('room1', {
+      name: 'غرفة الاختبار',
+      code: 'ROOM1CODE',
+      creatorToken: 'tok1',
+      createdAt: new Date(1000),
+    });
+    await store.putRoomMember('room1', 'mem1', { userId: 'uid1', status: 'approved', createdAt: new Date(1000) });
+    await store.putRoomMember('room1', 'mem2', { userId: 'uid2', status: 'approved', createdAt: new Date(1000) });
+    await store.createMessage('room1', 'msg1', {
+      senderUid: 'uid1',
+      senderName: 'علي',
+      text: 'مرحباً بالجميع',
+      ts: new Date(1779000000000),
+      mentions: [],
+    });
+    await store.putPlatformConfig(
+      'chatapi',
+      { webhooksEnabled: false, pushEnabled },
+      1780000000000
+    );
+    await store.upsertPushSubscription(
+      { endpoint: 'https://push.example.net/push/u2', uid: 'uid2', p256dh: P256DH, auth: AUTH },
+      1000
+    );
+    return { d1, store };
+  }
+
+  test('pushEnabled sends one Web Push to the other member (SC3: never the sender)', async () => {
+    const { d1, store } = await seedD1(true);
+    try {
+      const { kv } = makeFakeKv();
+      const deps = guardDepsFor(newFakeDb(), kv);
+      const delivered: string[] = [];
+      const env = await vapidEnv();
+      const res = await handleNotify(env, { roomId: 'room1', messageId: 'msg1' }, 'Bearer id-uid1', {
+        ...deps,
+        store,
+        deliverFetch: (async (url: string) => {
+          delivered.push(url);
+          return { status: 201 };
+        }) as unknown as typeof fetch,
+        sleep: async () => {},
+      });
+      expect(res.status).toBe(200);
+      expect(res.payload.push).toEqual({ status: 'sent', sent: 1, failed: 0 });
+      expect(delivered).toEqual(['https://push.example.net/push/u2']);
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('pushEnabled=false sends nothing to anyone (SC7)', async () => {
+    const { d1, store } = await seedD1(false);
+    try {
+      const { kv } = makeFakeKv();
+      const deps = guardDepsFor(newFakeDb(), kv);
+      const delivered: string[] = [];
+      const env = await vapidEnv();
+      const res = await handleNotify(env, { roomId: 'room1', messageId: 'msg1' }, 'Bearer id-uid1', {
+        ...deps,
+        store,
+        deliverFetch: (async (url: string) => {
+          delivered.push(url);
+          return { status: 201 };
+        }) as unknown as typeof fetch,
+        sleep: async () => {},
+      });
+      expect(res.status).toBe(200);
+      expect(res.payload.push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+      expect(delivered).toEqual([]);
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('a failing push service still answers 200 — the message is never failed by push (SC12)', async () => {
+    const { d1, store } = await seedD1(true);
+    try {
+      const { kv } = makeFakeKv();
+      const deps = guardDepsFor(newFakeDb(), kv);
+      const env = await vapidEnv();
+      const res = await handleNotify(env, { roomId: 'room1', messageId: 'msg1' }, 'Bearer id-uid1', {
+        ...deps,
+        store,
+        deliverFetch: (async () => ({ status: 500 })) as unknown as typeof fetch,
+        sleep: async () => {},
+      });
+      expect(res.status).toBe(200);
+      expect(res.payload.ok).toBe(true);
+      expect(res.payload.push).toEqual({ status: 'sent', sent: 0, failed: 1 });
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('a second notify for the same message never re-sends push (SC8)', async () => {
+    const { d1, store } = await seedD1(true);
+    try {
+      const { kv } = makeFakeKv();
+      const deps = guardDepsFor(newFakeDb(), kv);
+      const env = await vapidEnv();
+      let calls = 0;
+      const deliverFetch = (async () => {
+        calls++;
+        return { status: 201 };
+      }) as unknown as typeof fetch;
+      const auth = 'Bearer id-uid1';
+      const first = await handleNotify(env, { roomId: 'room1', messageId: 'msg1' }, auth, {
+        ...deps,
+        store,
+        deliverFetch,
+        sleep: async () => {},
+      });
+      expect((first.payload.push as any).sent).toBe(1);
+      const second = await handleNotify(env, { roomId: 'room1', messageId: 'msg1' }, auth, {
+        ...deps,
+        store,
+        deliverFetch,
+        sleep: async () => {},
+      });
+      expect(second.payload.deduped).toBe(true);
+      expect(second.payload.push).toEqual({ status: 'skipped', sent: 0, failed: 0 });
+      expect(calls).toBe(1);
+    } finally {
+      d1.close();
+    }
   });
 });

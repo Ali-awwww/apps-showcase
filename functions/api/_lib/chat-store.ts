@@ -151,8 +151,50 @@ export interface UserRoomLinks {
 
 export const MAX_USER_ROOM_LINKS = 100;
 
+// SPEC-NOTIF-1.1.0 §8 — one push subscription = one device. The row is
+// transport-neutral (endpoint + p256dh + auth); fcm_token is reserved
+// for the later FCM upgrade and NULL in v1.
+export interface PushSubscriptionRecord {
+  endpoint: string;
+  uid: string;
+  p256dh: string;
+  auth: string;
+  fcmToken: string | null;
+  createdAtMs: number;
+  lastSeenAtMs: number;
+}
+
 export interface ChatStore {
   readonly kind: 'firestore' | 'd1';
+
+  // --- push notifications (SPEC-NOTIF-1.1.0 §8) -------------------------
+  // Stored in D1 only (migration 0004). The Firestore reference store
+  // has no push tables and these methods throw there — Firestore is an
+  // untouched archive, never a push backend.
+  listPushSubscriptions(uid: string): Promise<PushSubscriptionRecord[]>;
+  // Grouped by uid; uids with no subscriptions are absent from the map.
+  listPushSubscriptionsForUsers(
+    uids: string[]
+  ): Promise<Record<string, PushSubscriptionRecord[]>>;
+  // Insert, or refresh last_seen_at (+keys) when the endpoint exists.
+  upsertPushSubscription(
+    sub: { endpoint: string; uid: string; p256dh: string; auth: string },
+    nowMs: number
+  ): Promise<void>;
+  deletePushSubscription(endpoint: string): Promise<void>;
+  deletePushSubscriptionsForUser(uid: string): Promise<void>;
+  // null = no row = enabled (subscribing itself means consent).
+  getPushSetting(uid: string): Promise<boolean | null>;
+  putPushSetting(uid: string, enabled: boolean, nowMs: number): Promise<void>;
+  // null = no row = not muted.
+  getPushMute(uid: string, roomId: string): Promise<boolean | null>;
+  putPushMute(
+    uid: string,
+    roomId: string,
+    muted: boolean,
+    nowMs: number
+  ): Promise<void>;
+  deletePushMute(uid: string, roomId: string): Promise<void>;
 
   // --- platform config -------------------------------------------------
   getPlatformConfig(): Promise<FirestoreDoc | null>;

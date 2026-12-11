@@ -9,6 +9,13 @@
 // deploy can never serve the previous bundle's assets.
 const CACHE = 'apps-showcase-__BUILD_VERSION__';
 
+// SPEC-NOTIF-1.1.0 §4/§9 F3 (B11) — the VAPID public key, public by
+// design (the same value as VAPID_PUBLIC_KEY in
+// src/services/pushNotifications.ts). Keep the two in sync: it is used
+// here to re-subscribe on pushsubscriptionchange.
+const VAPID_PUBLIC_KEY =
+  'BGzwYd2emyGR_kqQPx2eqtL4dupDNP7QIQ-at4rV-2QBv6pBU_B1MfzyTfrOsb_juFHjNLl3IKKGnu2IDmIFrDs';
+
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
@@ -39,5 +46,98 @@ self.addEventListener('fetch', (event) => {
         return hit || fetchPromise;
       })
     )
+  );
+});
+
+// --- Web Push notifications (SPEC-NOTIF-1.1.0 §9 F2/F3) ------------------
+// The encrypted payload is { roomId, messageId, senderName, roomName }
+// — never the message text. The notification shows the sender + room
+// as the title and the generic «رسالة جديدة» as the body, one visible
+// notification per room (tag: room:{roomId}).
+//
+// Suppression (§10-3): when any client of this site is VISIBLE, no
+// system notification is shown at all — the open site is the normal
+// mode, and the message arrives inside it via polling. A hidden tab
+// does not suppress.
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  const roomId = typeof data.roomId === 'string' ? data.roomId : '';
+  const senderName = typeof data.senderName === 'string' ? data.senderName : '';
+  const roomName = typeof data.roomName === 'string' ? data.roomName : '';
+  if (!roomId) return;
+  const title = senderName && roomName ? `${senderName} في ${roomName}` : 'رسالة جديدة';
+  const options = {
+    body: 'رسالة جديدة',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: `room:${roomId}`,
+    data: { roomId, url: `/#/room/${roomId}` },
+  };
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clients) => {
+        // Any visible client suppresses the system notification.
+        if (clients.some((c) => c.visibilityState === 'visible')) return;
+        return self.registration.showNotification(title, options);
+      })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  const target = new URL(url, self.location.origin).href;
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clients) => {
+        // Focus a tab already on this room; else navigate an open site
+        // tab to it; else open a new tab on the room.
+        const sameRoom = clients.find((c) => c.url === target);
+        if (sameRoom) return sameRoom.focus();
+        const siteTab = clients.find((c) => new URL(c.url).origin === self.location.origin);
+        if (siteTab) return siteTab.navigate(target).then((c) => c.focus());
+        return self.clients.openWindow(target);
+      })
+  );
+});
+
+// The push service rotated the subscription: re-subscribe with the same
+// VAPID key. The new subscription cannot be saved from here (the route
+// needs a Firebase ID token the worker does not hold), so the page is
+// asked to save it when one is open; otherwise the next app open
+// re-saves it via refreshPushSubscription, which also deletes the
+// stale endpoint row (and a 410/404 on the next send cleans it up).
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    self.registration.pushManager
+      .subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+      })
+      .then((sub) =>
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+          for (const client of clients) {
+            client.postMessage({ type: 'push-subscription-changed', endpoint: sub.endpoint });
+          }
+        })
+      )
+      .catch(() => {})
   );
 });

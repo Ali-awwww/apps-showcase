@@ -16,7 +16,7 @@ import {
   type D1Value,
 } from './d1.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, PushSubscriptionRecord, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
 import { MAX_USER_ROOM_LINKS, decodePageCursor } from './chat-store.ts';
 
 function toMs(v: unknown): number | null {
@@ -282,6 +282,117 @@ export class D1ChatStore implements ChatStore {
       ['value_json', JSON.stringify({ uid })],
       ['updated_at', updatedAtMs],
     ]);
+  }
+
+  // --- push notifications (SPEC-NOTIF-1.1.0 §8, migration 0004) ------------
+  private static pushSubRow(r: Record<string, unknown>): PushSubscriptionRecord {
+    return {
+      endpoint: String(r.endpoint),
+      uid: String(r.uid),
+      p256dh: String(r.p256dh),
+      auth: String(r.auth),
+      fcmToken: typeof r.fcm_token === 'string' ? r.fcm_token : null,
+      createdAtMs: (r.created_at as number) ?? 0,
+      lastSeenAtMs: (r.last_seen_at as number) ?? 0,
+    };
+  }
+  async listPushSubscriptions(uid: string): Promise<PushSubscriptionRecord[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM push_subscriptions WHERE uid = ? ORDER BY created_at ASC')
+      .bind(uid)
+      .all<Record<string, unknown>>();
+    return results.map(D1ChatStore.pushSubRow);
+  }
+  async listPushSubscriptionsForUsers(
+    uids: string[]
+  ): Promise<Record<string, PushSubscriptionRecord[]>> {
+    const out: Record<string, PushSubscriptionRecord[]> = {};
+    if (uids.length === 0) return out;
+    const placeholders = uids.map(() => '?').join(', ');
+    const { results } = await this.db
+      .prepare(
+        `SELECT * FROM push_subscriptions WHERE uid IN (${placeholders}) ORDER BY created_at ASC`
+      )
+      .bind(...uids)
+      .all<Record<string, unknown>>();
+    for (const row of results.map(D1ChatStore.pushSubRow)) {
+      (out[row.uid] ??= []).push(row);
+    }
+    return out;
+  }
+  async upsertPushSubscription(
+    sub: { endpoint: string; uid: string; p256dh: string; auth: string },
+    nowMs: number
+  ): Promise<void> {
+    // ON CONFLICT keeps the original created_at; only the keys, the
+    // owner and last_seen_at move. INSERT OR REPLACE would reset
+    // created_at on every refresh.
+    await this.db
+      .prepare(
+        `INSERT INTO push_subscriptions (endpoint, uid, p256dh, auth, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           uid = excluded.uid,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth,
+           last_seen_at = excluded.last_seen_at`
+      )
+      .bind(sub.endpoint, sub.uid, sub.p256dh, sub.auth, nowMs, nowMs)
+      .run();
+  }
+  async deletePushSubscription(endpoint: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM push_subscriptions WHERE endpoint = ?')
+      .bind(endpoint)
+      .run();
+  }
+  async deletePushSubscriptionsForUser(uid: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM push_subscriptions WHERE uid = ?')
+      .bind(uid)
+      .run();
+  }
+  async getPushSetting(uid: string): Promise<boolean | null> {
+    const row = await this.db
+      .prepare('SELECT enabled FROM push_settings WHERE uid = ?')
+      .bind(uid)
+      .first<{ enabled: number }>();
+    if (!row) return null;
+    return row.enabled === 1;
+  }
+  async putPushSetting(uid: string, enabled: boolean, nowMs: number): Promise<void> {
+    await insertOrReplace(this.db, 'push_settings', [
+      ['uid', uid],
+      ['enabled', enabled ? 1 : 0],
+      ['updated_at', nowMs],
+    ]);
+  }
+  async getPushMute(uid: string, roomId: string): Promise<boolean | null> {
+    const row = await this.db
+      .prepare('SELECT muted FROM push_mutes WHERE uid = ? AND room_id = ?')
+      .bind(uid, roomId)
+      .first<{ muted: number }>();
+    if (!row) return null;
+    return row.muted === 1;
+  }
+  async putPushMute(
+    uid: string,
+    roomId: string,
+    muted: boolean,
+    nowMs: number
+  ): Promise<void> {
+    await insertOrReplace(this.db, 'push_mutes', [
+      ['uid', uid],
+      ['room_id', roomId],
+      ['muted', muted ? 1 : 0],
+      ['updated_at', nowMs],
+    ]);
+  }
+  async deletePushMute(uid: string, roomId: string): Promise<void> {
+    await this.db
+      .prepare('DELETE FROM push_mutes WHERE uid = ? AND room_id = ?')
+      .bind(uid, roomId)
+      .run();
   }
 
   // --- users + username claims -----------------------------------------------
@@ -2108,6 +2219,11 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM webhooks WHERE uid = ?').bind(uid),
       this.db.prepare('DELETE FROM room_messages WHERE sender_uid = ?').bind(uid),
       this.db.prepare('DELETE FROM decisions WHERE uid = ?').bind(uid),
+      // SPEC-NOTIF-1.1.0 §8 — a deleted account's devices stop
+      // receiving push at once (subscriptions + settings + mutes).
+      this.db.prepare('DELETE FROM push_subscriptions WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM push_settings WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM push_mutes WHERE uid = ?').bind(uid),
       ...(memberIds.length > 0
         ? [
             this.db

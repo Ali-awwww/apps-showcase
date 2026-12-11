@@ -1,5 +1,7 @@
 import {
   ArrowRight,
+  Bell,
+  BellOff,
   Check,
   Clock,
   Copy,
@@ -91,6 +93,12 @@ import {
   usedIconsFromMembers,
 } from '../services/iconClaims';
 import { notifyMessageCreated } from '../services/notify';
+import {
+  getRoomMute,
+  isPushSupported,
+  maybeAskPushPermission,
+  setRoomMute,
+} from '../services/pushNotifications';
 import {
   clearVisitorSessionForRoom,
   creatorMemberFromUserRoom,
@@ -321,6 +329,40 @@ export function RoomPage({
   // the room unmounts it. No new route: the browser back button from
   // either view returns to the room list, as before.
   const [roomView, setRoomView] = useState<'chat' | 'info'>('chat');
+
+  // SPEC-NOTIF-1.1.0 §10-1 (B12) — per-room mute (the bell in the chat
+  // header). Loaded when the chat unlocks; null while unknown.
+  const [roomMuted, setRoomMuted] = useState<boolean | null>(null);
+  const [muteBusy, setMuteBusy] = useState(false);
+  useEffect(() => {
+    if (gateStep !== 'unlocked' || !isPushSupported()) return;
+    let cancelled = false;
+    getRoomMute(roomId)
+      .then((muted) => {
+        if (!cancelled) setRoomMuted(muted);
+      })
+      .catch(() => {
+        if (!cancelled) setRoomMuted(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gateStep, roomId]);
+
+  const toggleRoomMute = async () => {
+    if (muteBusy || roomMuted === null) return;
+    setMuteBusy(true);
+    try {
+      setRoomMuted(await setRoomMute(roomId, !roomMuted));
+    } catch {
+      // The bell keeps its previous state; the error stays silent —
+      // muting is a preference, never a blocking action.
+    } finally {
+      setMuteBusy(false);
+    }
+  };
+
   // SPEC-ROOMUX R3.3: message actions — session-only state, never persisted
   // in the SCR resume (leaving mid-reply drops the target).
   const [replyTarget, setReplyTarget] = useState<{
@@ -1329,6 +1371,9 @@ export function RoomPage({
       };
       setActiveMember(member);
       setGateStep('unlocked');
+      // SPEC-NOTIF-1.1.0 §9 F1 — ask once, after the first room join.
+      // Never re-asked automatically after a refusal.
+      void maybeAskPushPermission();
       void upsertUserRoomEntry(uid, {
         roomId,
         roomName: roomInfo?.name || syncedUserRoom?.roomName || roomId,
@@ -2203,6 +2248,22 @@ export function RoomPage({
       >
         <Info className="w-5 h-5" aria-hidden="true" />
       </button>
+      {roomMuted !== null && (
+        <button
+          type="button"
+          onClick={() => void toggleRoomMute()}
+          disabled={muteBusy}
+          aria-label={roomMuted ? 'إلغاء كتم إشعارات هذه الغرفة' : 'كتم إشعارات هذه الغرفة'}
+          aria-pressed={roomMuted}
+          className={topBarBackButtonClassName}
+        >
+          {roomMuted ? (
+            <BellOff className="w-5 h-5" aria-hidden="true" />
+          ) : (
+            <Bell className="w-5 h-5" aria-hidden="true" />
+          )}
+        </button>
+      )}
     </header>
   );
   const gateTopBar = (

@@ -19,11 +19,14 @@ import {
 } from './helpers/chatapi-fake';
 
 // F-QA2-1: the local DB mirrors the migrated production schema — 0001
-// plus the 0002 messages_version column.
+// plus the 0002 messages_version column, the 0003 creator index, and
+// the 0004 push tables (deleteUserCascade purges those rows too).
 const SCHEMA = readFileSync(
   new URL('../migrations/0001_init.sql', import.meta.url),
   'utf-8'
-) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8');
+) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0003_creator_uid_index.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8');
 
 const NOW = 1780000000000;
 const DEV_UID = 'uid9';

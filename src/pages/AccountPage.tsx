@@ -12,8 +12,10 @@ import { AuthGatePanel } from '../components/AuthGatePanel';
 import { BotTokensPanel } from '../components/BotTokensPanel';
 import { WebhooksPanel } from '../components/WebhooksPanel';
 import { MemberAvatar } from '../components/MemberAvatar';
+import { PushNotificationsSection } from '../components/PushNotificationsSection';
 import { RoomIdentityForm } from '../components/RoomIdentityForm';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
+import { unsubscribePush } from '../services/pushNotifications';
 import {
   isAuthenticatedSession,
   isDeveloperSession,
@@ -63,6 +65,10 @@ export function AccountPage({
     if (isLoggingOut) return;
     setIsLoggingOut(true);
     try {
+      // SPEC-NOTIF-1.1.0 §9 F4 — unsubscribe this device first, so a
+      // signed-out device never receives this account's notifications.
+      // Best effort: logout itself never waits on a push failure.
+      await unsubscribePush();
       await logoutAccount();
     } finally {
       setIsLoggingOut(false);
@@ -212,6 +218,9 @@ export function AccountPage({
               onSaved={() => {}}
             />
           </section>
+
+          {/* SPEC-NOTIF-1.1.0 §10-1 (B7) — the per-user master switch. */}
+          <PushNotificationsSection />
 
           {/* SPEC-CHATAPI-1.0.0 §9 F1/F4 — «للوكلاء»: static read tokens
               (slice 1) + webhooks (slice 5). */}

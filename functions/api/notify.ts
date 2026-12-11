@@ -1,15 +1,15 @@
-// SPEC-CHATAPI-1.0.0 §3.2 (M7) + SPEC-NOTIF-1.0.0 §9 F2 —
+// SPEC-CHATAPI-1.0.0 §3.2 (M7) + SPEC-NOTIF-1.1.0 §9 F2 —
 // POST /api/notify { roomId, messageId } + Firebase ID token, called
 // by the sender's client right after a message write succeeds.
 // The function: verifies the caller IS the message author, dedupes by
 // messageId (KV), updates the read-API fast-path pointer
-// room-latest:{roomId} (SPEC-CHATAPI §9 F2), and fans out to webhooks
-// (SPEC-CHATAPI §9 F4) when webhooksEnabled.
-// BOUNDARY (recorded): FCM is NOT sent here — SPEC-NOTIF builds the
-// FCM send later; this function returns fcm: { status: 'not-built' }
-// so the gap is visible, not silent. A failed /api/notify call never
-// blocks the message itself (the client retries silently in the
-// background; the next poll reads the message from Firestore anyway).
+// room-latest:{roomId} (SPEC-CHATAPI §9 F2), fans out to webhooks
+// (SPEC-CHATAPI §9 F4) when webhooksEnabled, and sends Web Push
+// notifications (SPEC-NOTIF-1.1.0) when pushEnabled. The response
+// carries the real push outcome in `push: { status, sent, failed }`.
+// A failed /api/notify call never blocks the message itself (the client
+// retries silently in the background; the next poll reads the message
+// from Firestore anyway).
 import { isStoreError } from './_lib/chat-store.ts';
 import { isApprovedMemberOrCreator } from './_lib/membership.ts';
 import {
@@ -116,12 +116,12 @@ export async function handleNotify(
         mentions,
         ...(message.data.viaApi === true ? { viaApi: true as const } : {}),
       },
-      { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs }
+      { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs, env }
     );
     if (after.deduped) {
       return {
         status: 200,
-        payload: { ok: true, deduped: true, fcm: { status: 'not-built', sent: 0 } },
+        payload: { ok: true, deduped: true, push: { status: 'skipped', sent: 0, failed: 0 } },
       };
     }
 
@@ -131,9 +131,12 @@ export async function handleNotify(
         ok: true,
         deduped: false,
         webhooks: after.webhooks,
-        // BOUNDARY: FCM comes with the SPEC-NOTIF build; this function
-        // deliberately sends no push notification yet.
-        fcm: { status: 'not-built', sent: 0 },
+        // SPEC-NOTIF-1.1.0 §9 F2 — the real push outcome replaces the
+        // old fcm: { status: 'not-built' } boundary. A push failure
+        // never fails this call: afterMessageWritten swallows it and
+        // reports push.status 'skipped' (or 'disabled' when the
+        // kill-switch is off).
+        push: after.push,
       },
     };
   } catch (e) {
