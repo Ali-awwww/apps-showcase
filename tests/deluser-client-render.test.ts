@@ -56,6 +56,7 @@ function cannedDashboard() {
         status: 'active',
         createdAt: null,
         rooms: [],
+        roomsTotal: 0,
       },
       {
         uid: 'uid2',
@@ -65,7 +66,9 @@ function cannedDashboard() {
         isDeveloper: false,
         status: 'active',
         createdAt: null,
-        rooms: [],
+        // 1 room shown of a true total of 3 (capped list → "+N more").
+        rooms: [{ roomId: 'room1', roomName: 'Room One', role: 'creator' }],
+        roomsTotal: 3,
       },
       {
         uid: 'uid3',
@@ -76,6 +79,7 @@ function cannedDashboard() {
         status: 'suspended',
         createdAt: null,
         rooms: [],
+        roomsTotal: 0,
       },
     ],
     logs: [],
@@ -85,6 +89,20 @@ function cannedDashboard() {
 
 const dashboardCalls: unknown[][] = [];
 const deleteCalls: Array<{ targetUser: { uid: string } }> = [];
+let failNextDashboardLoad = false;
+
+type DeleteImpl = (input: {
+  targetUser: { uid: string };
+}) => Promise<unknown>;
+const defaultDeleteImpl: DeleteImpl = async (input) => ({
+  uid: input.targetUser.uid,
+  username: 'bob',
+  counts: {},
+  authDeleted: true,
+  logId: 'log1',
+});
+let deleteImpl: DeleteImpl = defaultDeleteImpl;
+let statusImpl: (input: unknown) => Promise<unknown> = async () => {};
 
 // Snapshots of the REAL module, taken BEFORE the mock is registered
 // (same fix-round pattern as chat-screen-comfort.test.ts).
@@ -92,22 +110,27 @@ const realDeveloper: Record<string, unknown> = {
   ...(await import('../src/services/developer')),
 };
 
+// The real error class, for the 409 notice test.
+const DeveloperDeleteUserBlockedError = realDeveloper.DeveloperDeleteUserBlockedError as new (
+  message: string,
+  rooms: Array<{ id: string; name: string }>
+) => Error;
+
 mock.module('../src/services/developer', () => ({
   ...realDeveloper,
   fetchDeveloperDashboardData: async (...args: unknown[]) => {
     dashboardCalls.push(args);
+    if (failNextDashboardLoad) {
+      failNextDashboardLoad = false;
+      throw new Error('network down');
+    }
     return cannedDashboard();
   },
   developerDeleteUser: async (input: { targetUser: { uid: string } }) => {
     deleteCalls.push(input);
-    return {
-      uid: input.targetUser.uid,
-      username: 'bob',
-      counts: {},
-      authDeleted: true,
-      logId: 'log1',
-    };
+    return deleteImpl(input);
   },
+  developerSetAccountStatus: async (input: unknown) => statusImpl(input),
 }));
 
 const { act, createElement } = await import('react');
@@ -190,6 +213,9 @@ afterEach(async () => {
   container = null;
   dashboardCalls.length = 0;
   deleteCalls.length = 0;
+  deleteImpl = defaultDeleteImpl;
+  statusImpl = async () => {};
+  failNextDashboardLoad = false;
   dom.window.localStorage.clear();
 });
 
@@ -221,7 +247,8 @@ describe('delete button render (SPEC-DELUSER §6.2)', () => {
     expect(document.body.textContent).toContain('نهائياً');
     expect(document.body.textContent).toContain('لا يمكن التراجع');
     expect(buttonsWithText('تأكيد الحذف')).toHaveLength(1);
-    expect(buttonsWithText('إلغاء')).toHaveLength(1);
+    // Two «إلغاء»: the flipped delete toggle + the confirm-box cancel.
+    expect(buttonsWithText('إلغاء')).toHaveLength(2);
     expect(deleteCalls).toHaveLength(0);
   });
 
@@ -248,5 +275,127 @@ describe('delete button render (SPEC-DELUSER §6.2)', () => {
     await click(buttonsWithText('إلغاء')[0]);
     expect(buttonsWithText('تأكيد الحذف')).toHaveLength(0);
     expect(deleteCalls).toHaveLength(0);
+  });
+
+  test('rooms render: true count + name chip + role badge; empty state when none', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    // bob: 1 room shown of a true total of 3.
+    expect(document.body.textContent).toContain('الغرف التي فيها (3):');
+    expect(document.body.textContent).toContain('Room One');
+    expect(document.body.textContent).toContain('منشئ');
+    expect(document.body.textContent).toContain('+2 غرف أخرى');
+    // carol (and the developer row) are genuinely in no room.
+    expect(document.body.textContent).toContain('لا ينتمي إلى أي غرفة حالياً.');
+  });
+
+  test('first tap flips the toggle to «إلغاء» and opens the confirm with the new wording', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    await click(buttonsWithText('حذف الحساب')[0]);
+    // The toggle itself visibly changed.
+    expect(buttonsWithText('حذف الحساب')).toHaveLength(1);
+    expect(buttonsWithText('إلغاء')).toHaveLength(2);
+    expect(document.body.textContent).toContain('تأكيد الحذف النهائي');
+    // The promise lists messages, and the live room count.
+    expect(document.body.textContent).toContain('ورسائله');
+    expect(document.body.textContent).toContain('وهو عضو في 3 غرفة');
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  test('busyKey regression: while another action runs, the confirm button is disabled and no delete fires', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    // Open bob's confirm first.
+    await click(buttonsWithText('حذف الحساب')[0]);
+    expect(buttonsWithText('تأكيد الحذف')).toHaveLength(1);
+    // Start carol's suspend and leave it hanging: another busyKey.
+    let resolveSuspend!: () => void;
+    statusImpl = () =>
+      new Promise<void>((resolve) => {
+        resolveSuspend = resolve;
+      });
+    await click(buttonsWithText('إعادة تفعيل الحساب')[0]);
+    await act(async () => {
+      await sleep(0);
+    });
+    const confirm = buttonsWithText('تأكيد الحذف')[0];
+    expect(confirm.disabled).toBe(true);
+    // A tap on the disabled button issues no request and leaves the
+    // confirm open (the old silent no-op is impossible).
+    await click(confirm);
+    expect(deleteCalls).toHaveLength(0);
+    expect(buttonsWithText('تأكيد الحذف')).toHaveLength(1);
+    await act(async () => {
+      resolveSuspend();
+      await sleep(10);
+    });
+  });
+
+  test('error notices: every failure names its reason', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    const cases: Array<{ throwImpl: () => never; contains: string[] }> = [
+      {
+        throwImpl: () => {
+          throw new Error('خدمة حذف حسابات الدخول غير مهيأة حالياً.');
+        },
+        contains: ['خدمة حذف حسابات الدخول غير مهيأة حالياً.'],
+      },
+      {
+        throwImpl: () => {
+          throw new DeveloperDeleteUserBlockedError(
+            'لا يمكن حذف هذا الحساب لأنه منشئ الغرف التالية: «Room One». احذف هذه الغرف أولاً ثم أعد المحاولة.',
+            [{ id: 'room1', name: 'Room One' }]
+          );
+        },
+        contains: ['Room One', 'احذف هذه الغرف أولاً'],
+      },
+      {
+        throwImpl: () => {
+          throw new Error('الحساب غير موجود.');
+        },
+        contains: ['الحساب غير موجود.'],
+      },
+      {
+        throwImpl: () => {
+          throw new Error(
+            'تم حذف بيانات الحساب من قاعدة البيانات، لكن تعذّر حذف حساب الدخول (Firebase Auth). أعد المحاولة لحذف حساب الدخول.'
+          );
+        },
+        contains: ['أعد المحاولة لحذف حساب الدخول'],
+      },
+    ];
+    for (const c of cases) {
+      deleteImpl = async () => c.throwImpl();
+      await click(buttonsWithText('حذف الحساب')[0]);
+      await click(buttonsWithText('تأكيد الحذف')[0]);
+      await act(async () => {
+        await sleep(20);
+      });
+      for (const s of c.contains) {
+        expect(document.body.textContent).toContain(s);
+      }
+      // The confirm stays open after a failure (retryable); close it
+      // via the toggle before the next case.
+      await click(buttonsWithText('إلغاء')[0]);
+    }
+    expect(deleteCalls).toHaveLength(4);
+  });
+
+  test('success with a failed refresh still reports success and asks for a reload', async () => {
+    await mountDeveloperPage();
+    await openAccountsTab();
+    failNextDashboardLoad = true;
+    await click(buttonsWithText('حذف الحساب')[0]);
+    await click(buttonsWithText('تأكيد الحذف')[0]);
+    await act(async () => {
+      await sleep(20);
+    });
+    expect(deleteCalls).toHaveLength(1);
+    expect(document.body.textContent).toContain('تم حذف حساب @bob نهائياً');
+    expect(document.body.textContent).toContain(
+      'أعد تحميل الصفحة لرؤية القائمة المحدّثة.'
+    );
   });
 });

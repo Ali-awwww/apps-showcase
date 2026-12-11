@@ -232,6 +232,19 @@ async function seedFirestore(db: FakeDb, hash1: string, hash2: string) {
     ts: new Date(1001),
     viaApi: true,
   });
+  // Alice's reply TO bob's message: it survives the delete, its quote
+  // target does not (the renderer drops the quote block, RoomPage
+  // renders only when the target resolves).
+  put('rooms/room1/messages/msg3', {
+    senderName: 'Alice',
+    memberId: 'm1',
+    senderUid: 'uid1',
+    text: 'reply to Bob',
+    replyToMessageId: 'msg2',
+    roomCode: '12345678',
+    ts: new Date(1002),
+    viaApi: true,
+  });
   // Bot-token pairs: uid1 owns tok1, the target uid2 owns tok2.
   put(`botTokens/${hash1}`, {
     uid: 'uid1',
@@ -387,6 +400,9 @@ async function seedD1(d1: ReturnType<typeof createSqliteD1>, hash1: string, hash
   );
   await run(
     "INSERT INTO room_messages (message_id, room_id, sender_name, member_id, sender_uid, text, room_code, ts, via_api) VALUES ('msg2', 'room1', 'Bob', 'm2', 'uid2', 'Bob here', '12345678', 1001, 1)"
+  );
+  await run(
+    "INSERT INTO room_messages (message_id, room_id, sender_name, member_id, sender_uid, text, reply_to_message_id, room_code, ts, via_api) VALUES ('msg3', 'room1', 'Alice', 'm1', 'uid1', 'reply to Bob', 'msg2', '12345678', 1002, 1)"
   );
   await run(
     'INSERT INTO bot_tokens (token_hash, token_id, uid, rooms, revoked, created_at, last_used_at) VALUES (?, ?, ?, ?, 0, 1000, NULL)',
@@ -546,6 +562,9 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       userBotTokens: 1,
       webhooks: 1,
       webhookSecrets: 1,
+      roomMessages: 1,
+      decisions: 1,
+      memberHistory: 1,
     });
     // One Identity Toolkit call per world, with the right body + token.
     for (const auth of [w.fsAuth, w.d1Auth]) {
@@ -565,10 +584,17 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       expect(await store.getUserBotToken(TARGET_UID, 'tok2')).toBeNull();
       expect(await store.listUserWebhooks(TARGET_UID)).toEqual([]);
       expect(await store.getWebhookSecret('wh2')).toBeNull();
-      // Kept: the target's messages + decision + history stay.
+      // Gone (SPEC-DELUSER-ROOMS §B2 — «كأن لم يستخدم»): the target's
+      // messages, decision and member history are deleted too.
       const msgs = await store.listRoomMessages('room1', 100);
-      expect(msgs.map((m: any) => m.id)).toContain('msg2');
-      expect(await store.getDecision('room2', 'req1')).not.toBeNull();
+      expect(msgs.map((m: any) => m.id)).not.toContain('msg2');
+      // The reply to the deleted message survives, and its quote
+      // target is gone (the renderer drops the quote block).
+      expect(msgs.map((m: any) => m.id).sort()).toEqual(['msg1', 'msg3']);
+      const reply = msgs.find((m: any) => m.id === 'msg3')!;
+      expect((reply as any).data.replyToMessageId).toBe('msg2');
+      expect(msgs.find((m: any) => m.id === 'msg2')).toBeUndefined();
+      expect(await store.getDecision('room2', 'req1')).toBeNull();
       // Blast radius: uid1 untouched.
       expect(await store.getUser('uid1')).not.toBeNull();
       expect(await store.getUsernameClaim(await sha256Hex('alice'))).not.toBeNull();
@@ -588,13 +614,25 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       );
       expect(reclaim).toBe('ok');
     }
-    // Member history row survives (D1 raw read; FS fake-doc read).
+    // The target's message, decision and member history are gone on
+    // both stores (D1 raw read; FS fake-doc read).
+    const msgs = await new D1ChatStore(w.d1).listRoomMessages('room1', 100);
+    expect(msgs.map((m: any) => m.id)).not.toContain('msg2');
+    expect(msgs.map((m: any) => m.id).sort()).toEqual(['msg1', 'msg3']);
+    expect(w.fsDb.docs.has('rooms/room1/messages/msg2')).toBe(false);
+    expect(w.fsDb.docs.has('rooms/room1/messages/msg3')).toBe(true);
+    expect(w.fsDb.docs.has('rooms/room2/decisions/req1')).toBe(false);
+    expect(w.fsDb.docs.has('rooms/room2/memberHistory/h1')).toBe(false);
     const h = await w.d1
       .prepare('SELECT COUNT(*) AS n FROM member_history WHERE history_id = ?')
       .bind('h1')
       .first<{ n: number }>();
-    expect(h?.n).toBe(1);
-    expect(w.fsDb.docs.has('rooms/room2/memberHistory/h1')).toBe(true);
+    expect(h?.n).toBe(0);
+    const dec = await w.d1
+      .prepare('SELECT COUNT(*) AS n FROM decisions WHERE request_id = ?')
+      .bind('req1')
+      .first<{ n: number }>();
+    expect(dec?.n).toBe(0);
   });
 
   test('2. creator-block: 409 names the rooms, nothing deleted, Auth never called', async () => {
@@ -714,6 +752,9 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       userBotTokens: 0,
       webhooks: 0,
       webhookSecrets: 0,
+      roomMessages: 0,
+      decisions: 0,
+      memberHistory: 0,
     });
     const store = new D1ChatStore(w.d1);
     expect(await store.getUser('uid3')).toBeNull();
@@ -758,6 +799,9 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       userBotTokens: 0,
       webhooks: 0,
       webhookSecrets: 0,
+      roomMessages: 0,
+      decisions: 0,
+      memberHistory: 0,
     });
     const logs2 = await store.listDeveloperLogs(100);
     expect(
@@ -788,17 +832,79 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
     expect(await d1Store.listUserRooms(TARGET_UID)).not.toEqual([]);
   });
 
-  test('12. messages kept: the target’s messages still list with their sender name', async () => {
+  // REWRITTEN (SPEC-DELUSER-ROOMS §B2, Ali's «كأن لم يستخدم»): the old
+  // test 12 pinned "messages kept". The decision is reversed — the
+  // target's messages are now DELETED, replies to them survive without
+  // a quote target, and other users' messages are untouched.
+  test('12. messages gone: the target’s room_messages are deleted, replies to them render without a quote block, other users’ messages untouched', async () => {
     const w = await makeWorlds();
     const res = await deleteDevUser(w.d1Env, TARGET_UID, DEV_AUTH, w.d1Deps);
     expect(res.status).toBe(200);
     const store = new D1ChatStore(w.d1);
     const msgs = await store.listRoomMessages('room1', 100);
-    const kept = msgs.find((m: any) => m.id === 'msg2');
-    expect(kept == null).toBe(false);
-    expect((kept as any).data.senderName).toBe('Bob');
-    expect((kept as any).data.senderUid).toBe(TARGET_UID);
-    expect(await store.getDecision('room2', 'req1')).not.toBeNull();
+    // The target's message is gone entirely.
+    expect(msgs.find((m: any) => m.id === 'msg2')).toBeUndefined();
+    // Alice's messages are untouched — including her reply, whose
+    // quote target (msg2) no longer resolves, so the renderer drops
+    // the quote block (RoomPage renders it only when the target is
+    // found in messagesById).
+    const kept = msgs.filter((m: any) => ['msg1', 'msg3'].includes(m.id));
+    expect(kept).toHaveLength(2);
+    expect((kept.find((m: any) => m.id === 'msg3') as any).data.replyToMessageId).toBe('msg2');
+    expect(await store.getMessage('room1', 'msg2')).toBeNull();
+    // Decisions + member history for the target are gone too.
+    expect(await store.getDecision('room2', 'req1')).toBeNull();
+    const h = await w.d1
+      .prepare('SELECT COUNT(*) AS n FROM member_history WHERE history_id = ?')
+      .bind('h1')
+      .first<{ n: number }>();
+    expect(h?.n).toBe(0);
+    // The audit entry is KEPT (deliberate — §B3).
+    const logs = await store.listDeveloperLogs(100);
+    expect(
+      logs.some((l: any) => l.data.action === 'dev-user-deleted')
+    ).toBe(true);
+  });
+
+  test('14. per-room maintenance: a room whose latest message was the target’s no longer shows it as latest', async () => {
+    const w = await makeWorlds();
+    // The room-latest pointer says msg2 (bob's) is the latest.
+    for (const kv of [w.fsDeps.kv, w.d1Deps.kv]) {
+      await kv.put(
+        'room-latest:room1',
+        JSON.stringify({ messageId: 'msg2', ts: 1001 })
+      );
+    }
+    const fsRes = await deleteDevUser(w.fsEnv, TARGET_UID, DEV_AUTH, w.fsDeps);
+    const d1Res = await deleteDevUser(w.d1Env, TARGET_UID, DEV_AUTH, w.d1Deps);
+    expect(fsRes.status).toBe(200);
+    expect(d1Res.status).toBe(200);
+    // The dangling pointer is cleared on both sides.
+    expect(await w.fsDeps.kv.get('room-latest:room1')).toBeNull();
+    expect(await w.d1Deps.kv.get('room-latest:room1')).toBeNull();
+    // messagesVersion bumped on D1 (the Firestore store carries no
+    // messagesVersion by design — its bump is a documented no-op).
+    const d1Store = new D1ChatStore(w.d1);
+    expect((await d1Store.getRoom('room1'))!.data.messagesVersion).toBe(1);
+  });
+
+  test('15. per-room maintenance: a pointer to another user’s message survives, version still bumps', async () => {
+    const w = await makeWorlds();
+    for (const kv of [w.fsDeps.kv, w.d1Deps.kv]) {
+      await kv.put(
+        'room-latest:room1',
+        JSON.stringify({ messageId: 'msg1', ts: 1000 })
+      );
+    }
+    const res = await deleteDevUser(w.d1Env, TARGET_UID, DEV_AUTH, w.d1Deps);
+    expect(res.status).toBe(200);
+    // msg1 is alice's — the pointer still names a live message.
+    expect(await w.d1Deps.kv.get('room-latest:room1')).toBe(
+      JSON.stringify({ messageId: 'msg1', ts: 1000 })
+    );
+    // The room was still affected (bob had a message in it).
+    const d1Store = new D1ChatStore(w.d1);
+    expect((await d1Store.getRoom('room1'))!.data.messagesVersion).toBe(1);
   });
 
   test('13. audit: a successful delete logs dev-user-deleted with caller + target', async () => {

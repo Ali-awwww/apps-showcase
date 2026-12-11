@@ -196,6 +196,18 @@ export async function getDevDashboard(
     for (const room of rooms) {
       memberCounts[room.id] = await store.countRoomMembers(room.id);
     }
+    // SPEC-DELUSER-ROOMS §A1 — one batched pointer read for exactly
+    // the users on this users page (follows the users-section cursor).
+    // `rooms` is capped at 100/user; `roomsTotal` is the true count.
+    const userRoomLinks = await store.listUserRoomsForUids(
+      users.map((u: any) => u.id)
+    );
+    const roomsByUid = new Map<string, Array<{ roomId: string; roomName: string; role: string }>>();
+    for (const link of userRoomLinks.links) {
+      const list = roomsByUid.get(link.uid) ?? [];
+      list.push({ roomId: link.roomId, roomName: link.roomName, role: link.role });
+      roomsByUid.set(link.uid, list);
+    }
     return {
       status: 200,
       payload: {
@@ -206,6 +218,12 @@ export async function getDevDashboard(
           status: typeof u.data.status === 'string' ? u.data.status : 'active',
           isDeveloper: u.data.isDeveloper === true,
           createdAt: iso(u.data.createdAt),
+          rooms: (roomsByUid.get(u.id) ?? []).map((r) => ({
+            roomId: r.roomId,
+            roomName: r.roomName,
+            role: r.role,
+          })),
+          roomsTotal: userRoomLinks.totals[u.id] ?? 0,
         })),
         rooms: rooms.map((r: any) => ({
           id: r.id,
@@ -591,6 +609,9 @@ export async function deleteDevUser(
             userBotTokens: 0,
             webhooks: 0,
             webhookSecrets: 0,
+            roomMessages: 0,
+            decisions: 0,
+            memberHistory: 0,
           },
           authDeleted: true,
           d1Deleted: false,
@@ -641,7 +662,28 @@ export async function deleteDevUser(
       return err(503, 'خدمة حذف حسابات الدخول غير مهيأة حالياً.');
     }
     // 2. D1 cascade (one batch — atomicity is the rollback).
+    // Collect the target's (room, message) pairs FIRST: the cascade
+    // deletes the rows, and the per-room maintenance below needs them
+    // (SPEC-DELUSER-ROOMS §B2).
+    const userMessages: Array<{ roomId: string; messageId: string }> =
+      await store.listUserMessageRefs(targetUid);
     const counts = await store.deleteUserCascade(targetUid);
+    // 2b. Per-room maintenance for every room the target posted in —
+    // the same maintenance the message-delete path uses
+    // (clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort):
+    // a room whose latest message was the target's must not keep a
+    // ghost "latest message" or a stale version. Best effort on
+    // purpose: the cascade already succeeded.
+    for (const m of userMessages) {
+      await clearRoomLatestIfDeleted(
+        deps.kv ?? env?.VISITS_KV,
+        m.roomId,
+        m.messageId
+      );
+    }
+    for (const roomId of [...new Set(userMessages.map((m) => m.roomId))]) {
+      await bumpMessagesVersionBestEffort(store, roomId);
+    }
     // 3. Firebase Auth delete (USER_NOT_FOUND is idempotent success).
     const auth = await deleteFirebaseAuthUser(env, targetUid, {
       ...deps,

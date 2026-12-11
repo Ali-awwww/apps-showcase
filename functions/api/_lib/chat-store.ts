@@ -125,7 +125,31 @@ export interface DeleteUserCounts {
   userBotTokens: number;
   webhooks: number;
   webhookSecrets: number;
+  // SPEC-DELUSER-ROOMS §B2 — the purge also takes the user's messages,
+  // decisions and member-history rows («كأن لم يستخدم»).
+  roomMessages: number;
+  decisions: number;
+  memberHistory: number;
 }
+
+// SPEC-DELUSER-ROOMS-1.0.0 §A1 — one batched pointer read for the
+// developer dashboard: the display links for a page of users
+// (role creator|member only) plus the TRUE per-user total, so a capped
+// list never lies about the count. `links` is capped at 100 per user,
+// ordered updated_at DESC (room_id DESC tiebreak); `totals` is uncapped.
+export interface UserRoomLinkRow {
+  uid: string;
+  roomId: string;
+  roomName: string;
+  role: string;
+}
+
+export interface UserRoomLinks {
+  links: UserRoomLinkRow[];
+  totals: Record<string, number>;
+}
+
+export const MAX_USER_ROOM_LINKS = 100;
 
 export interface ChatStore {
   readonly kind: 'firestore' | 'd1';
@@ -192,6 +216,11 @@ export interface ChatStore {
     data: Record<string, unknown>
   ): Promise<void>;
   listUserRooms(uid: string): Promise<FirestoreDoc[]>;
+  listUserRoomsForUids(uids: string[]): Promise<UserRoomLinks>;
+  // SPEC-DELUSER-ROOMS §B2 — the (room, message) pairs a user posted,
+  // so the delete handler can maintain room-latest + messagesVersion
+  // per affected room after the purge.
+  listUserMessageRefs(uid: string): Promise<Array<{ roomId: string; messageId: string }>>;
   listRoomUserEntries(roomId: string): Promise<FirestoreDoc[]>;
   deleteUserRoomEntry(uid: string, roomId: string): Promise<boolean>;
 

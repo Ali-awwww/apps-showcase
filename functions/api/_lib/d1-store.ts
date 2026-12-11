@@ -16,8 +16,8 @@ import {
   type D1Value,
 } from './d1.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage } from './chat-store.ts';
-import { decodePageCursor } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
+import { MAX_USER_ROOM_LINKS, decodePageCursor } from './chat-store.ts';
 
 function toMs(v: unknown): number | null {
   if (v instanceof Date) return v.getTime();
@@ -588,6 +588,60 @@ export class D1ChatStore implements ChatStore {
       .bind(uid)
       .all<Record<string, unknown>>();
     return results.map(userRoomDoc);
+  }
+  // SPEC-DELUSER-ROOMS §A1 — batched pointer read for the dashboard:
+  // one statement serves a whole page of users (no N+1). The window
+  // COUNT(*) OVER (PARTITION BY uid) is the TRUE per-user total
+  // (uncapped, computed over exactly the filtered rows); `links` is
+  // capped at MAX_USER_ROOM_LINKS per user. role IN ('creator',
+  // 'member') only — pending/rejected/removed are not membership.
+  // The EXISTS clause drops pointers whose room no longer exists.
+  async listUserRoomsForUids(uids: string[]): Promise<UserRoomLinks> {
+    const links: UserRoomLinkRow[] = [];
+    const totals: Record<string, number> = {};
+    const unique = [...new Set(uids.filter((u) => typeof u === 'string' && u))];
+    if (unique.length === 0) return { links, totals };
+    for (const uid of unique) totals[uid] = 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const { results } = await this.db
+      .prepare(
+        `SELECT uid, room_id, room_name, role, COUNT(*) OVER (PARTITION BY uid) AS total
+         FROM user_rooms
+         WHERE uid IN (${placeholders}) AND role IN ('creator', 'member')
+           AND EXISTS (SELECT 1 FROM rooms WHERE rooms.room_id = user_rooms.room_id)
+         ORDER BY uid, updated_at DESC, room_id DESC`
+      )
+      .bind(...unique)
+      .all<Record<string, unknown>>();
+    const kept = new Map<string, number>();
+    for (const r of results) {
+      const uid = String(r.uid);
+      totals[uid] = Number(r.total ?? 0);
+      const n = kept.get(uid) ?? 0;
+      if (n >= MAX_USER_ROOM_LINKS) continue;
+      kept.set(uid, n + 1);
+      links.push({
+        uid,
+        roomId: String(r.room_id),
+        roomName: typeof r.room_name === 'string' ? r.room_name : '',
+        role: typeof r.role === 'string' ? r.role : 'member',
+      });
+    }
+    return { links, totals };
+  }
+  // SPEC-DELUSER-ROOMS §B2 — the (room, message) pairs a user posted.
+  // Read BEFORE deleteUserCascade (the rows are gone afterwards).
+  async listUserMessageRefs(uid: string): Promise<Array<{ roomId: string; messageId: string }>> {
+    const { results } = await this.db
+      .prepare(
+        'SELECT room_id, message_id FROM room_messages WHERE sender_uid = ? ORDER BY room_id, message_id'
+      )
+      .bind(uid)
+      .all<Record<string, unknown>>();
+    return results.map((r) => ({
+      roomId: String(r.room_id),
+      messageId: String(r.message_id),
+    }));
   }
   async deleteUserRoomEntry(uid: string, roomId: string): Promise<boolean> {
     const res = await this.db
@@ -1965,6 +2019,9 @@ export class D1ChatStore implements ChatStore {
       userBotTokens: 0,
       webhooks: 0,
       webhookSecrets: 0,
+      roomMessages: 0,
+      decisions: 0,
+      memberHistory: 0,
     };
     const user = await this.getUser(uid);
     counts.users = user ? 1 : 0;
@@ -1990,6 +2047,10 @@ export class D1ChatStore implements ChatStore {
       ['botTokens', 'bot_tokens', 'uid'],
       ['userBotTokens', 'user_bot_tokens', 'uid'],
       ['webhooks', 'webhooks', 'uid'],
+      // SPEC-DELUSER-ROOMS §B2 — the purge takes the user's messages
+      // and decisions too («كأن لم يستخدم»).
+      ['roomMessages', 'room_messages', 'sender_uid'],
+      ['decisions', 'decisions', 'uid'],
     ];
     for (const [key, table, col] of counted) {
       const row = await this.db
@@ -1997,6 +2058,24 @@ export class D1ChatStore implements ChatStore {
         .bind(uid)
         .first<{ n: number }>();
       counts[key] = row?.n ?? 0;
+    }
+    // member_history has NO uid column — it is keyed by member_id, so
+    // collect the user's member_ids BEFORE scope 4 deletes them, and
+    // delete only that user's membership events.
+    const memberIdRows = await this.db
+      .prepare('SELECT member_id FROM room_members WHERE user_id = ?')
+      .bind(uid)
+      .all<Record<string, unknown>>();
+    const memberIds = memberIdRows.results.map((r) => String(r.member_id));
+    if (memberIds.length > 0) {
+      const placeholders = memberIds.map(() => '?').join(', ');
+      const mh = await this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM member_history WHERE member_id IN (${placeholders})`
+        )
+        .bind(...memberIds)
+        .first<{ n: number }>();
+      counts.memberHistory = mh?.n ?? 0;
     }
     const ws = await this.db
       .prepare(
@@ -2027,6 +2106,19 @@ export class D1ChatStore implements ChatStore {
         )
         .bind(uid),
       this.db.prepare('DELETE FROM webhooks WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM room_messages WHERE sender_uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM decisions WHERE uid = ?').bind(uid),
+      ...(memberIds.length > 0
+        ? [
+            this.db
+              .prepare(
+                `DELETE FROM member_history WHERE member_id IN (${memberIds
+                  .map(() => '?')
+                  .join(', ')})`
+              )
+              .bind(...memberIds),
+          ]
+        : []),
     ]);
     return counts;
   }

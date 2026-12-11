@@ -57,6 +57,8 @@ export interface DeveloperUserSummary {
   status: UserAccountStatus;
   createdAt: Date | null;
   rooms: DeveloperUserRoomLink[];
+  /** True count of rooms the user is in; may exceed rooms.length when capped. */
+  roomsTotal: number;
 }
 
 export interface DeveloperLogRecord {
@@ -160,12 +162,13 @@ export async function fetchDeveloperDashboardData(
   // SPEC-D1 S10: one GET /api/dev/dashboard replaces ~600 Firestore reads
   // (users 300 + rooms 300 + logs 200 + per-room members 500 + per-user
   // rooms 150). The server returns users/rooms/logs + per-room member
-  // counts; the client derives the display fields it used to compute
-  // locally. Known gaps vs the old shape (recorded in BUILD-D1-1.0.0):
-  // messageCount is 0 (the server does not count messages), per-user
-  // room links are [] (no per-user listing), creatorToken is '' (the
-  // server does not return it — the settings API does not need it), and
-  // log details are null (no details column on developer_logs).
+  // counts + per-user room links; the client derives the display fields
+  // it used to compute locally. Known gaps vs the old shape (recorded
+  // in BUILD-D1-1.0.0): messageCount is 0 (the server does not count
+  // messages), creatorToken is '' (the server does not return it — the
+  // settings API does not need it), and log details are null (no
+  // details column on developer_logs). Per-user room links are served
+  // since SPEC-DELUSER-ROOMS (rooms + roomsTotal per user row).
   //
   // S3 (spec §6.3): the dashboard is paginated per section (maxima
   // 300/300/200). The panel used to receive everything in one
@@ -231,6 +234,28 @@ export async function fetchDeveloperDashboardData(
   for (const u of users as Record<string, unknown>[]) {
     const uid = typeof u.uid === 'string' ? u.uid : '';
     const username = typeof u.username === 'string' ? u.username : '';
+    const roomsRaw = Array.isArray(u.rooms)
+      ? (u.rooms as Record<string, unknown>[])
+      : [];
+    const rooms: DeveloperUserRoomLink[] = roomsRaw
+      .filter(
+        (r) =>
+          typeof r.roomId === 'string' &&
+          r.roomId !== '' &&
+          typeof r.roomName === 'string'
+      )
+      .map((r) => ({
+        roomId: r.roomId as string,
+        roomName: r.roomName as string,
+        role:
+          r.role === 'creator' ||
+          r.role === 'member' ||
+          r.role === 'pending' ||
+          r.role === 'rejected' ||
+          r.role === 'removed'
+            ? (r.role as DeveloperUserRoomLink['role'])
+            : 'member',
+      }));
     usersById.set(uid, {
       uid,
       username,
@@ -239,7 +264,11 @@ export async function fetchDeveloperDashboardData(
       isDeveloper: u.isDeveloper === true,
       status: u.status === 'suspended' ? 'suspended' : 'active',
       createdAt: toDateOrNull(u.createdAt),
-      rooms: [],
+      rooms,
+      roomsTotal:
+        typeof u.roomsTotal === 'number' && Number.isFinite(u.roomsTotal)
+          ? Math.max(0, Math.floor(u.roomsTotal))
+          : rooms.length,
     });
   }
 

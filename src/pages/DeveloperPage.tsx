@@ -21,6 +21,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { DevBotTokensPanel } from '../components/DevBotTokensPanel';
@@ -41,6 +42,7 @@ import {
   filterDeveloperAccounts,
   filterDeveloperRooms,
   formatDeveloperActionLabel,
+  DeveloperDeleteUserBlockedError,
   type DeveloperDashboardData,
   type DeveloperLogAction,
   type DeveloperRoomSummary,
@@ -147,6 +149,22 @@ export function DeveloperPage({
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(
     null
   );
+  const confirmDeleteUserRef = useRef<HTMLDivElement | null>(null);
+
+  // SPEC-DELUSER-ROOMS §C3: the confirm box opens below the row's
+  // buttons — scroll it into view so on a phone it is never left
+  // below the fold.
+  useEffect(() => {
+    if (!confirmDeleteUserId) return;
+    const el = confirmDeleteUserRef.current as unknown as {
+      scrollIntoView?: unknown;
+    } | null;
+    if (el && typeof el.scrollIntoView === 'function') {
+      (el.scrollIntoView as (opts?: { block?: string }) => void)({
+        block: 'nearest',
+      });
+    }
+  }, [confirmDeleteUserId]);
 
   // Messages drawer/modal state for a selected room
   const [messagesRoom, setMessagesRoom] = useState<DeveloperRoomSummary | null>(
@@ -169,13 +187,14 @@ export function DeveloperPage({
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-  const loadDashboard = useCallback(async () => {
-    if (!isAuthorizedDeveloper) return;
+  const loadDashboard = useCallback(async (): Promise<boolean> => {
+    if (!isAuthorizedDeveloper) return false;
     setIsLoading(true);
     setLoadError(null);
     try {
       const next = await fetchDeveloperDashboardData();
       setData(next);
+      return true;
     } catch (err) {
       setLoadError(
         extractReadableError(
@@ -183,6 +202,7 @@ export function DeveloperPage({
           'تعذر تحميل بيانات غرفة تحكم المطور. تحقق من الصلاحيات والاتصال.'
         )
       );
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -330,7 +350,19 @@ export function DeveloperPage({
   };
 
   const handleDeleteUser = async (account: DeveloperUserSummary) => {
-    if (busyKey || account.isDeveloper || account.uid === developerProfile.uid) {
+    // SPEC-DELUSER-ROOMS §C1: a tap must never silently do nothing.
+    // The confirm button is disabled on any busyKey (see the render
+    // below); this guard is belt and braces — it reports instead of
+    // returning silently.
+    if (busyKey) {
+      setActionNotice({
+        kind: 'error',
+        text: 'جارٍ تنفيذ إجراء آخر، انتظر لحظة ثم أعد المحاولة.',
+      });
+      return;
+    }
+    if (account.isDeveloper || account.uid === developerProfile.uid) {
+      setActionNotice({ kind: 'error', text: 'لا يمكن حذف هذا الحساب.' });
       return;
     }
     setBusyKey(`user:${account.uid}`);
@@ -341,15 +373,28 @@ export function DeveloperPage({
         developer: developerProfile,
       });
       setConfirmDeleteUserId(null);
+      const refreshed = await loadDashboard();
       setActionNotice({
         kind: 'success',
-        text: `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل.`,
+        text: refreshed
+          ? `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل.`
+          : `تم حذف حساب @${account.username} نهائياً وتسجيل الإجراء في السجل. أعد تحميل الصفحة لرؤية القائمة المحدّثة.`,
       });
-      await loadDashboard();
     } catch (err) {
+      // SPEC-DELUSER-ROOMS §B4/C2: a 409 names the blocking rooms as
+      // a list (not only inside the server message); every other
+      // failure carries the server's reason verbatim.
+      let text = extractReadableError(err, 'تعذر حذف الحساب.');
+      if (
+        err instanceof DeveloperDeleteUserBlockedError &&
+        err.rooms.length > 0
+      ) {
+        const names = err.rooms.map((r) => `«${r.name}»`).join('، ');
+        text = `${text} الغرف: ${names}.`;
+      }
       setActionNotice({
         kind: 'error',
-        text: extractReadableError(err, 'تعذر حذف الحساب.'),
+        text,
       });
     } finally {
       setBusyKey(null);
@@ -947,7 +992,7 @@ export function DeveloperPage({
 
                             <div className="space-y-1.5 pt-1">
                               <p className="text-xs font-semibold text-slate-300">
-                                الغرف التي فيها ({acc.rooms.length}):
+                                الغرف التي فيها ({acc.roomsTotal}):
                               </p>
                               {acc.rooms.length === 0 ? (
                                 <p className="text-xs text-slate-500">
@@ -969,6 +1014,12 @@ export function DeveloperPage({
                                       </span>
                                     </span>
                                   ))}
+                                  {acc.roomsTotal > acc.rooms.length && (
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#081530] border border-sky-400/20 text-xs text-slate-300">
+                                      +{acc.roomsTotal - acc.rooms.length} غرف
+                                      أخرى
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -1030,30 +1081,43 @@ export function DeveloperPage({
                                     className="w-4 h-4"
                                     aria-hidden="true"
                                   />
-                                  <span>حذف الحساب</span>
+                                  <span>
+                                    {isConfirmingDeleteUser
+                                      ? 'إلغاء'
+                                      : 'حذف الحساب'}
+                                  </span>
                                 </button>
                               </div>
                             )}
                         </div>
 
                         {isConfirmingDeleteUser && (
-                          <div className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 flex flex-wrap items-center justify-between gap-3 text-sm">
-                            <p className="text-rose-100">
-                              سيتم حذف حساب «
-                              {acc.displayName || acc.username}» (@
-                              {acc.username}) نهائياً — حساب الدخول، واسم
-                              المستخدم، وعضويات الغرف، والرموز، وخطافات الويب.
-                              {acc.rooms.length > 0
-                                ? ` وهو عضو في ${acc.rooms.length} غرفة.`
-                                : ''}{' '}
-                              لا يمكن التراجع عن هذا الإجراء. هل تريد
-                              المتابعة؟
-                            </p>
+                          <div
+                            ref={confirmDeleteUserRef}
+                            className="rounded-xl p-3.5 bg-rose-950/50 border border-rose-400/40 flex flex-wrap items-center justify-between gap-3 text-sm"
+                          >
+                            <div className="space-y-1">
+                              <p className="font-bold text-rose-100">
+                                تأكيد الحذف النهائي
+                              </p>
+                              <p className="text-rose-100">
+                                سيتم حذف حساب «
+                                {acc.displayName || acc.username}» (@
+                                {acc.username}) نهائياً — حساب الدخول، واسم
+                                المستخدم، وعضويات الغرف، ورسائله، والرموز،
+                                وخطافات الويب.
+                                {acc.roomsTotal > 0
+                                  ? ` وهو عضو في ${acc.roomsTotal} غرفة.`
+                                  : ''}{' '}
+                                لا يمكن التراجع عن هذا الإجراء. هل تريد
+                                المتابعة؟
+                              </p>
+                            </div>
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteUser(acc)}
-                                disabled={isBusy}
+                                disabled={Boolean(busyKey)}
                                 className="min-h-[38px] px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs sm:text-sm disabled:opacity-60"
                               >
                                 {isBusy ? 'جاري الحذف...' : 'تأكيد الحذف'}

@@ -14,8 +14,8 @@ import {
   type FirestoreDoc,
   type FirestoreRestDeps,
 } from './firestore-rest.ts';
-import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage } from './chat-store.ts';
-import { decodePageCursor, docTsMs } from './chat-store.ts';
+import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
+import { MAX_USER_ROOM_LINKS, decodePageCursor, docTsMs } from './chat-store.ts';
 
 function sortedMessages(docs: FirestoreDoc[]): FirestoreDoc[] {
   return docs
@@ -230,6 +230,70 @@ export class FirestoreChatStore implements ChatStore {
       const tb = b.data.updatedAt instanceof Date ? b.data.updatedAt.getTime() : 0;
       return tb - ta;
     });
+  }
+  // SPEC-DELUSER-ROOMS §A1 — reference-store mirror of the batched
+  // pointer read: same filter (role creator|member, room must exist),
+  // same order (updatedAt DESC, roomId DESC tiebreak), same cap
+  // (MAX_USER_ROOM_LINKS per user) and true totals, so the dashboard
+  // stays byte-identical across stores.
+  async listUserRoomsForUids(uids: string[]): Promise<UserRoomLinks> {
+    const links: UserRoomLinkRow[] = [];
+    const totals: Record<string, number> = {};
+    const unique = [...new Set(uids.filter((u) => typeof u === 'string' && u))];
+    if (unique.length === 0) return { links, totals };
+    const rooms = await firestoreRestListAll(this.rest, 'rooms');
+    const roomIds = new Set(rooms.map((r) => r.id));
+    for (const uid of unique) {
+      totals[uid] = 0;
+      const docs = await this.listUserRooms(uid);
+      const kept = docs
+        .filter(
+          (d) =>
+            (d.data.role === 'creator' || d.data.role === 'member') &&
+            roomIds.has(d.id)
+        )
+        .sort((a, b) => {
+          const ta =
+            a.data.updatedAt instanceof Date ? a.data.updatedAt.getTime() : 0;
+          const tb =
+            b.data.updatedAt instanceof Date ? b.data.updatedAt.getTime() : 0;
+          if (ta !== tb) return tb - ta;
+          return b.id.localeCompare(a.id);
+        });
+      totals[uid] = kept.length;
+      for (const d of kept.slice(0, MAX_USER_ROOM_LINKS)) {
+        links.push({
+          uid,
+          roomId: d.id,
+          roomName: typeof d.data.roomName === 'string' ? d.data.roomName : '',
+          role: d.data.role as string,
+        });
+      }
+    }
+    return { links, totals };
+  }
+  // SPEC-DELUSER-ROOMS §B2 — reference-store mirror of the (room,
+  // message) pairs a user posted.
+  async listUserMessageRefs(uid: string): Promise<Array<{ roomId: string; messageId: string }>> {
+    const refs: Array<{ roomId: string; messageId: string }> = [];
+    const rooms = await firestoreRestListAll(this.rest, 'rooms');
+    for (const room of rooms) {
+      const messages = await firestoreRestListAll(
+        this.rest,
+        `rooms/${room.id}/messages`
+      );
+      for (const m of messages) {
+        if (m.data.senderUid === uid) {
+          refs.push({ roomId: room.id, messageId: m.id });
+        }
+      }
+    }
+    refs.sort((a, b) =>
+      a.roomId === b.roomId
+        ? a.messageId.localeCompare(b.messageId)
+        : a.roomId.localeCompare(b.roomId)
+    );
+    return refs;
   }
   async deleteUserRoomEntry(uid: string, roomId: string): Promise<boolean> {
     return firestoreRestDelete(this.rest, `users/${uid}/rooms/${roomId}`);
@@ -781,6 +845,9 @@ export class FirestoreChatStore implements ChatStore {
       userBotTokens: 0,
       webhooks: 0,
       webhookSecrets: 0,
+      roomMessages: 0,
+      decisions: 0,
+      memberHistory: 0,
     };
     const user = await this.getUser(uid);
     if (user) {
@@ -807,9 +874,25 @@ export class FirestoreChatStore implements ChatStore {
       counts.userRooms++;
     }
     // Per-room rows: scan every room (same scan discipline as
-    // deleteRoomCascade's user_rooms leg). Messages, decisions, member
-    // history and creator proofs are KEPT by design.
+    // deleteRoomCascade's user_rooms leg). SPEC-DELUSER-ROOMS §B2:
+    // the user's messages, decisions and member history go too
+    // («كأن لم يستخدم»); creator proofs stay (room-level, and the
+    // 409 block means a creator's rooms survive anyway).
     const rooms = await firestoreRestListAll(this.rest, 'rooms');
+    // member_history is keyed by member_id, and a history row can
+    // live under a DIFFERENT room than the member doc (e.g. the
+    // approve-decision room): collect the target's member_ids across
+    // ALL rooms first, before any member row is deleted.
+    const memberIds = new Set<string>();
+    for (const room of rooms) {
+      const members = await firestoreRestListAll(
+        this.rest,
+        `rooms/${room.id}/members`
+      );
+      for (const m of members) {
+        if (m.data.userId === uid) memberIds.add(m.id);
+      }
+    }
     for (const room of rooms) {
       const roomId = room.id;
       const members = await firestoreRestListAll(this.rest, `rooms/${roomId}/members`);
@@ -838,6 +921,27 @@ export class FirestoreChatStore implements ChatStore {
         if (r.data.uid === uid) {
           await firestoreRestDelete(this.rest, `rooms/${roomId}/joinRequests/${r.id}`);
           counts.joinRequests++;
+        }
+      }
+      const messages = await firestoreRestListAll(this.rest, `rooms/${roomId}/messages`);
+      for (const m of messages) {
+        if (m.data.senderUid === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/messages/${m.id}`);
+          counts.roomMessages++;
+        }
+      }
+      const decisions = await firestoreRestListAll(this.rest, `rooms/${roomId}/decisions`);
+      for (const d of decisions) {
+        if (d.data.uid === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/decisions/${d.id}`);
+          counts.decisions++;
+        }
+      }
+      const history = await firestoreRestListAll(this.rest, `rooms/${roomId}/memberHistory`);
+      for (const h of history) {
+        if (typeof h.data.memberId === 'string' && memberIds.has(h.data.memberId)) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/memberHistory/${h.id}`);
+          counts.memberHistory++;
         }
       }
     }

@@ -20,6 +20,7 @@ function makeUser(overrides: Partial<DeveloperUserSummary>): DeveloperUserSummar
     status: 'active',
     createdAt: null,
     rooms: [],
+    roomsTotal: 0,
     ...overrides,
   };
 }
@@ -131,6 +132,102 @@ describe('developerDeleteUser (SPEC-DELUSER §6.1)', () => {
     expect((caught as DeveloperDeleteUserBlockedError).rooms).toEqual([
       { id: 'room1', name: 'Room One' },
     ]);
+  });
+});
+
+describe('fetchDeveloperDashboardData maps server rooms/roomsTotal (SPEC-DELUSER-ROOMS §D3)', () => {
+  test('per-user rooms + role passthrough + roomsTotal preserved for "+N more"', async () => {
+    const payload = {
+      users: [
+        {
+          uid: 'uid1',
+          username: 'alice',
+          status: 'active',
+          isDeveloper: false,
+          createdAt: new Date(1000).toISOString(),
+          rooms: [{ roomId: 'room1', roomName: 'Room One', role: 'creator' }],
+          roomsTotal: 1,
+        },
+        {
+          uid: 'uid2',
+          username: 'bob',
+          status: 'active',
+          isDeveloper: false,
+          createdAt: new Date(1000).toISOString(),
+          rooms: [{ roomId: 'room1', roomName: 'Room One', role: 'member' }],
+          // Capped list (1 shown) with a true total of 3: the panel
+          // must still know there are 2 more rooms.
+          roomsTotal: 3,
+        },
+        {
+          uid: 'uid3',
+          username: 'carol',
+          status: 'active',
+          isDeveloper: false,
+          createdAt: new Date(1000).toISOString(),
+          rooms: [],
+          roomsTotal: 0,
+        },
+      ],
+      rooms: [],
+      logs: [],
+      pagination: {},
+    };
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => payload,
+    })) as unknown as typeof fetch;
+    const data = await fetchDeveloperDashboardData({
+      fetchImpl,
+      getIdToken: async () => 'id-token',
+    });
+    const byUid = new Map(data.accounts.map((a) => [a.uid, a]));
+    expect(byUid.get('uid1')!.rooms).toEqual([
+      { roomId: 'room1', roomName: 'Room One', role: 'creator' },
+    ]);
+    expect(byUid.get('uid1')!.roomsTotal).toBe(1);
+    expect(byUid.get('uid2')!.rooms).toEqual([
+      { roomId: 'room1', roomName: 'Room One', role: 'member' },
+    ]);
+    expect(byUid.get('uid2')!.roomsTotal).toBe(3);
+    expect(byUid.get('uid3')!.rooms).toEqual([]);
+    expect(byUid.get('uid3')!.roomsTotal).toBe(0);
+    // Room-name search works on the mapped rooms.
+    expect(
+      (await import('../src/services/developer')).filterDeveloperAccounts(
+        data.accounts,
+        'Room One'
+      ).map((a) => a.uid)
+    ).toEqual(['uid1', 'uid2']);
+  });
+
+  test('missing roomsTotal falls back to the rooms array length', async () => {
+    const payload = {
+      users: [
+        {
+          uid: 'uid1',
+          username: 'alice',
+          status: 'active',
+          isDeveloper: false,
+          createdAt: new Date(1000).toISOString(),
+          rooms: [{ roomId: 'room1', roomName: 'Room One', role: 'member' }],
+        },
+      ],
+      rooms: [],
+      logs: [],
+      pagination: {},
+    };
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => payload,
+    })) as unknown as typeof fetch;
+    const data = await fetchDeveloperDashboardData({
+      fetchImpl,
+      getIdToken: async () => 'id-token',
+    });
+    expect(data.accounts[0].roomsTotal).toBe(1);
   });
 });
 

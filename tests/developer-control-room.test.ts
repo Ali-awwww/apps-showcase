@@ -152,6 +152,7 @@ describe('Developer Control Room, exclusive access, stats, filtering, and suspen
         status: 'active',
         createdAt: new Date(1000),
         rooms: [{ roomId: 'r1', roomName: 'غرفة البرمجة', role: 'creator' }],
+        roomsTotal: 1,
       },
       {
         uid: 'u2',
@@ -162,6 +163,7 @@ describe('Developer Control Room, exclusive access, stats, filtering, and suspen
         status: 'suspended',
         createdAt: new Date(2000),
         rooms: [{ roomId: 'r2', roomName: 'الدعم الفني', role: 'creator' }],
+        roomsTotal: 1,
       },
     ];
 
@@ -286,6 +288,7 @@ describe('Developer Room Deletion & Settings Audit Ordering (Prompt 20)', () => 
       status: 'active',
       createdAt: new Date(1000),
       rooms: [{ roomId, roomName: 'غرفة التجربة', role: 'member' }],
+      roomsTotal: 1,
     }));
   }
 

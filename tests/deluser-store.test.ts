@@ -28,6 +28,9 @@ const EMPTY_COUNTS = {
   userBotTokens: 0,
   webhooks: 0,
   webhookSecrets: 0,
+  roomMessages: 0,
+  decisions: 0,
+  memberHistory: 0,
 };
 
 async function seedD1Minimal(d1: ReturnType<typeof createSqliteD1>) {
@@ -70,6 +73,30 @@ async function seedD1Minimal(d1: ReturnType<typeof createSqliteD1>) {
   );
   await run(
     "INSERT INTO join_requests (request_id, room_id, name, room_code, uid, created_at) VALUES ('req1', 'room2', 'Bob', '12345679', 'uid2', 1000)"
+  );
+  // SPEC-DELUSER-ROOMS §B2: the target's message (+ alice's reply to
+  // it), decisions and member history.
+  await run(
+    "INSERT INTO room_messages (message_id, room_id, sender_name, member_id, sender_uid, text, room_code, ts, via_api) VALUES ('msg-bob', 'room1', 'Bob', 'm2', 'uid2', 'Bob here', '12345678', 1001, 1)"
+  );
+  await run(
+    "INSERT INTO room_messages (message_id, room_id, sender_name, member_id, sender_uid, text, room_code, ts, via_api) VALUES ('msg-alice', 'room1', 'Alice', 'm1', 'uid1', 'Alice here', '12345678', 1000, 1)"
+  );
+  await run(
+    "INSERT INTO room_messages (message_id, room_id, sender_name, member_id, sender_uid, text, reply_to_message_id, room_code, ts, via_api) VALUES ('msg-reply', 'room1', 'Alice', 'm1', 'uid1', 'reply to Bob', 'msg-bob', '12345678', 1002, 1)"
+  );
+  await run(
+    "INSERT INTO decisions (request_id, room_id, name, status, uid, proof_id, ts) VALUES ('req1', 'room2', 'Bob', 'approved', 'uid2', 'p1', 1000)"
+  );
+  await run(
+    "INSERT INTO decisions (request_id, room_id, name, status, uid, proof_id, ts) VALUES ('req-alice', 'room1', 'Alice', 'approved', 'uid1', 'p0', 1000)"
+  );
+  await run(
+    "INSERT INTO member_history (history_id, room_id, member_id, member_name, event_type, room_code, proof_id, ts) VALUES ('h-m2', 'room1', 'm2', 'Bob', 'joined', '12345678', 'p2', 1000)"
+  );
+  // Another member's history event in the same room must survive.
+  await run(
+    "INSERT INTO member_history (history_id, room_id, member_id, member_name, event_type, room_code, proof_id, ts) VALUES ('h-m1', 'room1', 'm1', 'Alice', 'joined', '12345678', 'p0', 1000)"
   );
   const hash2 = await sha256Hex('chat_contracttoken0000000000000002');
   await run(
@@ -159,6 +186,69 @@ async function seedFsMinimal(db: FakeDb) {
     roomCode: '12345679',
     createdAt: new Date(1000),
   });
+  // SPEC-DELUSER-ROOMS §B2: the target's message (+ alice's reply to
+  // it), decisions and member history.
+  put('rooms/room1/messages/msg-bob', {
+    senderName: 'Bob',
+    memberId: 'm2',
+    senderUid: 'uid2',
+    text: 'Bob here',
+    roomCode: '12345678',
+    ts: new Date(1001),
+    viaApi: true,
+  });
+  put('rooms/room1/messages/msg-alice', {
+    senderName: 'Alice',
+    memberId: 'm1',
+    senderUid: 'uid1',
+    text: 'Alice here',
+    roomCode: '12345678',
+    ts: new Date(1000),
+    viaApi: true,
+  });
+  put('rooms/room1/messages/msg-reply', {
+    senderName: 'Alice',
+    memberId: 'm1',
+    senderUid: 'uid1',
+    text: 'reply to Bob',
+    replyToMessageId: 'msg-bob',
+    roomCode: '12345678',
+    ts: new Date(1002),
+    viaApi: true,
+  });
+  put('rooms/room2/decisions/req1', {
+    uid: 'uid2',
+    name: 'Bob',
+    status: 'approved',
+    memberId: 'm2',
+    proofId: 'p1',
+    ts: new Date(1000),
+  });
+  put('rooms/room1/decisions/req-alice', {
+    uid: 'uid1',
+    name: 'Alice',
+    status: 'approved',
+    memberId: 'm1',
+    proofId: 'p0',
+    ts: new Date(1000),
+  });
+  put('rooms/room1/memberHistory/h-m2', {
+    memberId: 'm2',
+    memberName: 'Bob',
+    eventType: 'joined',
+    roomCode: '12345678',
+    proofId: 'p2',
+    ts: new Date(1000),
+  });
+  // Another member's history event in the same room must survive.
+  put('rooms/room1/memberHistory/h-m1', {
+    memberId: 'm1',
+    memberName: 'Alice',
+    eventType: 'joined',
+    roomCode: '12345678',
+    proofId: 'p0',
+    ts: new Date(1000),
+  });
   const hash2 = await sha256Hex('chat_contracttoken0000000000000002');
   put(`botTokens/${hash2}`, {
     uid: 'uid2',
@@ -210,6 +300,9 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
       userBotTokens: 1,
       webhooks: 1,
       webhookSecrets: 1,
+      roomMessages: 1,
+      decisions: 1,
+      memberHistory: 1,
     });
     expect(await store.getUser('uid2')).toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('bob'))).toBeNull();
@@ -249,6 +342,9 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
       userBotTokens: 1,
       webhooks: 1,
       webhookSecrets: 1,
+      roomMessages: 1,
+      decisions: 1,
+      memberHistory: 1,
     });
     expect(await store.getUser('uid2')).toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('bob'))).toBeNull();
@@ -257,6 +353,46 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
     expect(await store.getUser('uid1')).not.toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('alice'))).not.toBeNull();
     expect(await store.deleteUserCascade('uid2')).toEqual(EMPTY_COUNTS);
+  });
+
+  test('deleteUserCascade deletes only the target’s messages/decisions/history (both stores)', async () => {
+    // D1 side.
+    const d1 = createSqliteD1(SCHEMA);
+    await seedD1Minimal(d1);
+    const d1Store = new D1ChatStore(d1);
+    await d1Store.deleteUserCascade('uid2');
+    const d1Msgs = await d1Store.listRoomMessages('room1', 100);
+    expect(d1Msgs.map((m: any) => m.id).sort()).toEqual([
+      'msg-alice',
+      'msg-reply',
+    ]);
+    expect(await d1Store.getDecision('room2', 'req1')).toBeNull();
+    expect(await d1Store.getDecision('room1', 'req-alice')).not.toBeNull();
+    const d1Hist = await d1
+      .prepare('SELECT history_id FROM member_history ORDER BY history_id')
+      .all<{ history_id: string }>();
+    expect(d1Hist.results.map((r) => r.history_id)).toEqual(['h-m1']);
+
+    // Firestore side.
+    const db = newFakeDb();
+    await seedFsMinimal(db);
+    const kv = makeFakeKv();
+    const deps: any = { ...guardDepsFor(db, kv.kv, 1780000000000) };
+    const { resolveChatStore } = await import('../functions/api/_lib/notify-guard');
+    const fsStore = (await resolveChatStore(
+      { CHAT_ALLOW_FIRESTORE_FALLBACK: '1', FCM_SERVICE_ACCOUNT_JSON: '' },
+      deps
+    ))!;
+    await fsStore.deleteUserCascade('uid2');
+    const fsMsgs = await fsStore.listRoomMessages('room1', 100);
+    expect(fsMsgs.map((m: any) => m.id).sort()).toEqual([
+      'msg-alice',
+      'msg-reply',
+    ]);
+    expect(await fsStore.getDecision('room2', 'req1')).toBeNull();
+    expect(await fsStore.getDecision('room1', 'req-alice')).not.toBeNull();
+    expect(db.docs.has('rooms/room1/memberHistory/h-m2')).toBe(false);
+    expect(db.docs.has('rooms/room1/memberHistory/h-m1')).toBe(true);
   });
 
   test('listRoomsByCreatorUid: only the creator’s rooms, newest first', async () => {
