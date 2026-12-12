@@ -406,6 +406,22 @@ export class FirestoreChatStore implements ChatStore {
       : candidates;
     return { docs: fresh.slice(0, limit), hasMore: fresh.length > limit };
   }
+  async listLatestMessages(roomId: string, limit: number): Promise<MessagesPage> {
+    const listed = await firestoreRestListAll(this.rest, `rooms/${roomId}/messages`);
+    const candidates = sortedMessages(listed);
+    return { docs: candidates.slice(-limit), hasMore: candidates.length > limit };
+  }
+  async listMessagesBySender(
+    roomId: string,
+    senderUid: string,
+    limit: number
+  ): Promise<MessagesPage> {
+    const listed = await firestoreRestListAll(this.rest, `rooms/${roomId}/messages`);
+    const mine = sortedMessages(listed)
+      .filter((d) => d.data.senderUid === senderUid)
+      .reverse();
+    return { docs: mine.slice(0, limit), hasMore: mine.length > limit };
+  }
   async listRoomMessages(roomId: string, limit: number): Promise<FirestoreDoc[]> {
     const listed = await firestoreRestListAll(this.rest, `rooms/${roomId}/messages`);
     return sortedMessages(listed).slice(0, limit);

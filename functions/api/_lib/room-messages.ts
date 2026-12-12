@@ -55,6 +55,10 @@ export interface RoomMessagesPageParams {
   roomId: string;
   after?: string;
   limit?: number;
+  latest?: boolean;
+  // Member-messages panel: only this sender's messages, newest first.
+  // Membership is checked exactly as for the plain read first.
+  senderUid?: string;
 }
 
 export interface RoomMessagesPageResult {
@@ -161,6 +165,10 @@ export async function fetchRoomMessagesPage(
     if (!ID_PATTERN.test(roomId)) {
       return { status: 400, payload: { ok: false, error: 'معرّف الغرفة غير صالح.' } };
     }
+    const senderUid = params.senderUid ? params.senderUid.trim() : undefined;
+    if (senderUid !== undefined && !ID_PATTERN.test(senderUid)) {
+      return { status: 400, payload: { ok: false, error: 'معرّف العضو غير صالح.' } };
+    }
     const after = params.after ? params.after.trim() : undefined;
     if (after !== undefined && !ID_PATTERN.test(after)) {
       return { status: 400, payload: { ok: false, error: 'مؤشر الترقيم غير صالح.' } };
@@ -219,7 +227,7 @@ export async function fetchRoomMessagesPage(
     // Fast path (SPEC §9 F2): the KV pointer says the newest message is
     // exactly the one the caller already has — answer empty with no
     // Firestore read at all.
-    if (after && kv && typeof kv.get === 'function') {
+    if (!senderUid && after && kv && typeof kv.get === 'function') {
       try {
         const raw = await kv.get(`room-latest:${roomId}`);
         if (raw) {
@@ -256,11 +264,31 @@ export async function fetchRoomMessagesPage(
     // store, verbatim SPEC-FIX5 H3 behaviour). The orderBy-ts contract
     // is preserved by both: a doc missing `ts` has no position in the
     // ts order and is excluded; sort is ts ASC, tiebreak id ASC.
-    const { docs: page, hasMore } = await store.listMessagesAfter(
-      roomId,
-      after ?? null,
-      limit
-    );
+    let page: { id: string; data: Record<string, unknown> }[];
+    let hasMore: boolean;
+    if (senderUid) {
+      if (store.listMessagesBySender) {
+        ({ docs: page, hasMore } = await store.listMessagesBySender(roomId, senderUid, limit));
+      } else {
+        const matches: typeof page = [];
+        let cursor: string | null = null;
+        for (;;) {
+          const chunk = await store.listMessagesAfter(roomId, cursor, 100);
+          for (const doc of chunk.docs) {
+            if (doc.data.senderUid === senderUid) matches.push(doc);
+          }
+          if (!chunk.hasMore || chunk.docs.length === 0) break;
+          cursor = chunk.docs[chunk.docs.length - 1]?.id ?? null;
+          if (!cursor) break;
+        }
+        hasMore = matches.length > limit;
+        page = matches.slice(-limit).reverse();
+      }
+    } else if (params.latest && !after && store.listLatestMessages) {
+      ({ docs: page, hasMore } = await store.listLatestMessages(roomId, limit));
+    } else {
+      ({ docs: page, hasMore } = await store.listMessagesAfter(roomId, after ?? null, limit));
+    }
 
     // SPEC §9 F1 — lastUsedAt is touched at most once an hour (no write
     // per poll; KV/Firestore quotas).
@@ -286,7 +314,11 @@ export async function fetchRoomMessagesPage(
         roomName,
         messages: page.map((doc) => publicMessage(env, doc)),
         hasMore,
-        nextCursor: page.length > 0 ? page[page.length - 1]?.id ?? after ?? null : (after ?? null),
+        nextCursor: senderUid
+          ? null
+          : page.length > 0
+            ? page[page.length - 1]?.id ?? after ?? null
+            : (after ?? null),
       },
     };
   } catch (e) {

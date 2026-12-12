@@ -832,7 +832,8 @@ describe('message actions (SPEC-ROOMUX R3.3)', () => {
       b.textContent?.trim()
     );
     // SPEC-LAUNCH-ITEM2: every member can report another's message.
-    expect(othersTexts).toEqual(['رد', 'إبلاغ']);
+    // Sender name/avatar is a button too (member-messages panel).
+    expect(othersTexts).toEqual(['علي', 'رد', 'إبلاغ']);
     const ownTexts = actionButtons(messageLi('msg_1')).map((b) =>
       b.textContent?.trim()
     );

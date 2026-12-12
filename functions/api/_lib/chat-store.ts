@@ -298,7 +298,17 @@ export interface ChatStore {
     afterId: string | null,
     limit: number
   ): Promise<MessagesPage>;
+  // Newest `limit` messages, chronological (msgload fix: first paint
+  // must not page the whole history from the oldest message).
+  listLatestMessages?(roomId: string, limit: number): Promise<MessagesPage>;
   listRoomMessages(roomId: string, limit: number): Promise<FirestoreDoc[]>;
+  // Member-messages panel: one sender's messages, newest first.
+  // Optional so test doubles without it fall back to a filtered scan.
+  listMessagesBySender?(
+    roomId: string,
+    senderUid: string,
+    limit: number
+  ): Promise<MessagesPage>;
   createMessage(
     roomId: string,
     messageId: string,

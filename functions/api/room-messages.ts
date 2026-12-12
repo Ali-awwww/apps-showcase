@@ -34,6 +34,8 @@ export async function onRequestGet(context: any): Promise<Response> {
         roomId: url.searchParams.get('roomId') ?? '',
         after: url.searchParams.get('after') ?? undefined,
         limit: limitRaw !== null ? Number(limitRaw) : undefined,
+        latest: url.searchParams.get('latest') === '1',
+        senderUid: url.searchParams.get('senderUid') ?? undefined,
       },
       context?.request?.headers?.get('authorization'),
       { kv: resolveKv(context?.env) }

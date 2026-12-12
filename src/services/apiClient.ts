@@ -154,6 +154,10 @@ export interface PollerOptions {
   onQuietError?: (error: Error) => void;
   // Maximum interval after 429 back-off (default 60 s, §7.2.2).
   maxIntervalMs?: number;
+  // Msgload fix: also back off on ordinary failures (network/timeout/
+  // 5xx), not only 429 — a dead 2G+VPN link must not be hammered
+  // every base interval, and each retry gets more room to land.
+  backoffOnError?: boolean;
 }
 
 // §7.2 polling discipline, shared by every subscribe* wrapper:
@@ -210,6 +214,11 @@ export function createPoller(
       consecutiveFailures += 1;
       if (err instanceof ApiError && err.status === 429) {
         delayMs = Math.min(maxMs, delayMs * 2);
+      } else if (options.backoffOnError) {
+        delayMs = Math.min(
+          maxMs,
+          baseMs * 2 ** Math.min(consecutiveFailures - 1, 4)
+        );
       }
       if (options.onError) options.onError(error);
       if (consecutiveFailures >= 3 && options.onQuietError) {

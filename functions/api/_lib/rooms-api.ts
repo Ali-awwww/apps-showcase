@@ -309,6 +309,22 @@ function resolveJoinAvatar(
   return free ? { ...avatar, avatarIcon: free } : avatar;
 }
 
+// Unique avatar icons per room: is this preset icon already held by
+// another approved member? (Own current icon never counts.)
+function iconTakenByOther(
+  members: FirestoreDoc[],
+  selfMemberId: string,
+  iconId: string
+): boolean {
+  return members.some(
+    (m) =>
+      m.id !== selfMemberId &&
+      m.data.status === 'approved' &&
+      (m.data.avatarType === undefined || m.data.avatarType === 'icon') &&
+      m.data.avatarIcon === iconId
+  );
+}
+
 // Truncate a search string to 50 bytes (D5 — D1 LIKE pattern cap).
 function truncateToBytes(text: string, maxBytes: number): string {
   const enc = new TextEncoder();
@@ -1109,6 +1125,16 @@ export async function approveJoinRequest(
       }
     }
     const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
+    // Unique avatar icons per room: approval re-resolves a taken icon
+    // to the first free preset instead of creating a duplicate.
+    const approvedAvatar = resolveJoinAvatar(
+      await store.listRoomMembers(roomId),
+      normalizeAvatar({
+        avatarType: request.data.avatarType,
+        avatarIcon: request.data.avatarIcon,
+        avatarUrl: request.data.avatarUrl,
+      })
+    );
     const memberId = generateMessageId();
     const proofId = generateMessageId();
     const historyId = generateMessageId();
@@ -1129,14 +1155,14 @@ export async function approveJoinRequest(
         request.data.memberType === 'ai'
           ? { memberType: request.data.memberType }
           : {}),
-        ...(typeof request.data.avatarType === 'string'
-          ? { avatarType: request.data.avatarType }
+        ...(approvedAvatar?.avatarType
+          ? { avatarType: approvedAvatar.avatarType }
           : {}),
-        ...(typeof request.data.avatarIcon === 'string'
-          ? { avatarIcon: request.data.avatarIcon }
+        ...(approvedAvatar?.avatarIcon
+          ? { avatarIcon: approvedAvatar.avatarIcon }
           : {}),
-        ...(typeof request.data.avatarUrl === 'string'
-          ? { avatarUrl: request.data.avatarUrl }
+        ...(approvedAvatar?.avatarUrl
+          ? { avatarUrl: approvedAvatar.avatarUrl }
           : {}),
         proofId,
         createdAt: ts,
@@ -1815,6 +1841,32 @@ async function updateOwnMemberProfileForUid(
   }
   if (Object.keys(patch).length === 0) {
     return err(400, 'لا يوجد ما يمكن تحديثه.');
+  }
+  // Unique avatar icons per room: an explicit icon change (picker or
+  // profile sync) must not duplicate another approved member's icon.
+  if (patch.avatarIcon !== undefined || patch.avatarType !== undefined) {
+    const effType =
+      typeof patch.avatarType === 'string'
+        ? patch.avatarType
+        : member.data.avatarType;
+    const effIcon =
+      typeof patch.avatarIcon === 'string'
+        ? patch.avatarIcon
+        : member.data.avatarIcon;
+    if (
+      (effType === undefined || effType === 'icon') &&
+      typeof effIcon === 'string' &&
+      PRESET_AVATAR_ICON_IDS.includes(effIcon) &&
+      effIcon !== member.data.avatarIcon
+    ) {
+      const members = await store.listRoomMembers(roomId);
+      if (iconTakenByOther(members, memberId, effIcon)) {
+        return err(
+          409,
+          'هذه الأيقونة مستخدمة من عضو آخر في هذه الغرفة. اختر أيقونة أخرى.'
+        );
+      }
+    }
   }
   patch.updatedAt = new Date(nowMs);
   const ok = await store.patchRoomMember(roomId, memberId, patch);

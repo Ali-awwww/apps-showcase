@@ -148,6 +148,8 @@ import {
   subscribeRoomMember,
   subscribeRoomMembers,
   subscribeRoomMessages,
+  fetchRoomMemberMessages,
+  readCachedRoomMessages,
   subscribeRoomPresence,
   subscribeRoomPublicInfo,
   updateRoomChatMode,
@@ -335,9 +337,40 @@ export function RoomPage({
   const [iconError, setIconError] = useState<string | null>(null);
   const iconEnsureRef = useRef<string | null>(null);
 
-  const [messages, setMessages] = useState<RoomMessageRecord[]>([]);
+  // Msgload fix: seed from the last-50 cache so re-entry never flashes empty.
+  const [messages, setMessages] = useState<RoomMessageRecord[]>(() =>
+    readCachedRoomMessages(roomId)
+  );
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+  // Member-messages panel: tap a sender name/avatar to see only that
+  // member's messages, newest first, with a back button.
+  const [memberPanel, setMemberPanel] = useState<{
+    name: string;
+    senderUid?: string;
+    memberId?: string | null;
+    avatarType?: AvatarType;
+    avatarIcon?: string;
+    avatarUrl?: string;
+  } | null>(null);
+  const [memberPanelServer, setMemberPanelServer] = useState<
+    RoomMessageRecord[] | null
+  >(null);
+  useEffect(() => {
+    setMemberPanelServer(null);
+    if (!memberPanel?.senderUid) return;
+    let cancelled = false;
+    fetchRoomMemberMessages(roomId, memberPanel.senderUid)
+      .then((list) => {
+        if (!cancelled) setMemberPanelServer(list);
+      })
+      .catch(() => {
+        // Local filtered list stays visible on any failure (2G/429).
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [memberPanel, roomId]);
 
   const [messageText, setMessageText] = useState('');
   const [pendingMedia, setPendingMedia] = useState<{
@@ -3067,6 +3100,84 @@ export function RoomPage({
         </div>
       )}
 
+      {memberPanel && (
+        <div
+          role="dialog"
+          aria-label={`رسائل ${memberPanel.name}`}
+          className="fixed inset-0 z-50 bg-[#030712]/95 flex flex-col"
+        >
+          <div className="flex items-center gap-3 px-4 py-3 border-b border-sky-400/20">
+            <button
+              type="button"
+              onClick={() => setMemberPanel(null)}
+              aria-label="عودة إلى المحادثة"
+              className="min-h-[44px] px-3 py-2 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-200 hover:text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              <span>عودة</span>
+            </button>
+            <MemberAvatar
+              name={memberPanel.name}
+              avatarType={memberPanel.avatarType}
+              avatarIcon={memberPanel.avatarIcon}
+              avatarUrl={memberPanel.avatarUrl}
+              size="sm"
+            />
+            <h2 className="font-display font-bold text-white truncate">
+              رسائل {memberPanel.name}
+            </h2>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+            {(() => {
+              const local = messages
+                .filter((m) =>
+                  memberPanel.senderUid
+                    ? m.senderUid === memberPanel.senderUid
+                    : memberPanel.memberId
+                      ? m.memberId === memberPanel.memberId
+                      : m.senderName === memberPanel.name
+                )
+                .slice()
+                .reverse();
+              const list = memberPanelServer ?? local;
+              if (list.length === 0) {
+                return (
+                  <p className="text-center text-sm text-slate-300 py-8">
+                    لا رسائل لهذا العضو بعد.
+                  </p>
+                );
+              }
+              return (
+                <ol className="space-y-3 max-w-3xl mx-auto w-full">
+                  {list.map((m) => (
+                    <li
+                      key={m.id}
+                      className="rounded-xl border border-sky-400/20 bg-slate-700/40 p-4 space-y-1.5"
+                    >
+                      <time className="text-[11px] text-slate-400 font-mono-tabular">
+                        {formatMessageTime(m.ts)}
+                      </time>
+                      <RoomMessageMedia
+                        mediaType={m.mediaType}
+                        mediaUrl={m.mediaUrl}
+                        mediaThumbUrl={m.mediaThumbUrl}
+                        mediaDurationSec={m.mediaDurationSec}
+                        caption={m.text}
+                      />
+                      {m.text && (
+                        <p className="text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+                          {m.text}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       {/* SPEC-CHATSCREEN-FIX1-1.0.0: the messages area is its own scroll
           container inside the dotted panel. It fills the remaining
           height (flex-1 min-h-0) — the old computed max-h
@@ -3163,16 +3274,33 @@ export function RoomPage({
                   <div
                     className={`flex flex-wrap items-center gap-2 text-xs ${isOwn ? 'self-start' : 'self-end'}`}
                   >
-                    <MemberAvatar
-                      name={msg.senderName}
-                      avatarType={senderAvatarType}
-                      avatarIcon={senderAvatarIcon}
-                      avatarUrl={senderAvatarUrl}
-                      size="sm"
-                    />
-                    <span className="font-display font-semibold text-xs text-sky-300">
-                      {msg.senderName}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemberPanel({
+                          name: msg.senderName,
+                          senderUid: msg.senderUid,
+                          memberId: msg.memberId,
+                          avatarType: senderAvatarType,
+                          avatarIcon: senderAvatarIcon,
+                          avatarUrl: senderAvatarUrl,
+                        })
+                      }
+                      aria-label={`عرض رسائل ${msg.senderName}`}
+                      title={`عرض رسائل ${msg.senderName}`}
+                      className="flex items-center gap-2 min-h-[32px] rounded-lg px-1 hover:bg-sky-400/10 transition-colors"
+                    >
+                      <MemberAvatar
+                        name={msg.senderName}
+                        avatarType={senderAvatarType}
+                        avatarIcon={senderAvatarIcon}
+                        avatarUrl={senderAvatarUrl}
+                        size="sm"
+                      />
+                      <span className="font-display font-semibold text-xs text-sky-300">
+                        {msg.senderName}
+                      </span>
+                    </button>
                     <time className="text-[11px] text-slate-400 font-mono-tabular">
                       {formatMessageTime(msg.ts)}
                     </time>
@@ -4412,6 +4540,12 @@ export function RoomPage({
             initialAvatarType={authSession.profile?.avatarType}
             initialAvatarIcon={authSession.profile?.avatarIcon}
             initialAvatarUrl={authSession.profile?.avatarUrl}
+            usedIconIds={usedIconIds}
+            ownIconId={
+              activeMember?.avatarType === 'icon'
+                ? activeMember.avatarIcon
+                : undefined
+            }
             onSaved={handleOnboardingSaved}
           />
         </section>

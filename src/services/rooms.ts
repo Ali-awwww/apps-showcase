@@ -1382,7 +1382,16 @@ export function subscribeJoinDecision(
         stop();
       }
     },
-    { intervalMs: 5000, onError }
+    {
+      intervalMs: 5000,
+      // Msgload fix: onError used to fire on the FIRST failed tick,
+      // flashing the red banner while retries were still coming.
+      // Route it through onQuietError (3 consecutive failures);
+      // cached/last-good messages stay on screen meanwhile.
+      onQuietError: onError,
+      backoffOnError: true,
+      maxIntervalMs: 30_000,
+    }
   );
   return () => {
     stopped = true;
@@ -2379,6 +2388,22 @@ export async function fetchRoomMessages(
   return sortMessagesChronologically(all.map(mapApiMessage));
 }
 
+// Member-messages panel: one member's messages, newest first, via the
+// server senderUid filter (membership enforced server-side).
+export async function fetchRoomMemberMessages(
+  roomId: string,
+  senderUid: string,
+  deps?: RoomMessagesApiDeps
+): Promise<RoomMessageRecord[]> {
+  const validRoomId = assertValidRoomId(roomId);
+  const page = await fetchRoomMessagesPage(
+    validRoomId,
+    { limit: 100, senderUid },
+    deps
+  );
+  return page.messages.map(mapApiMessage);
+}
+
 // SPEC-TYPING-1.0.0 §3.3: one typing entry — member + server-resolved
 // name + expiry. No text ever.
 export interface RoomTypingEntry {
@@ -2466,6 +2491,64 @@ export async function getRoomVersion(
   };
 }
 
+
+// Msgload fix — last-50 cache: entering a room paints instantly from
+// localStorage instead of an empty list + red banner while the first
+// request fights a 2G+VPN link. Cache is per room, best-effort only.
+const MESSAGE_CACHE_PREFIX = 'room-messages-cache:v1:';
+const MESSAGE_CACHE_MAX = 50;
+
+export function readCachedRoomMessages(roomId: string): RoomMessageRecord[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(MESSAGE_CACHE_PREFIX + roomId);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is Record<string, unknown> =>
+          !!m && typeof m === 'object' && typeof m.id === 'string'
+      )
+      .map((m) => ({
+        ...(m as unknown as RoomMessageRecord),
+        ts: typeof m.ts === 'string' ? new Date(m.ts) : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function writeCachedRoomMessages(
+  roomId: string,
+  messages: RoomMessageRecord[]
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const tail = sortMessagesChronologically(messages).slice(-MESSAGE_CACHE_MAX);
+    localStorage.setItem(
+      MESSAGE_CACHE_PREFIX + roomId,
+      JSON.stringify(
+        tail.map((m) => ({ ...m, ts: m.ts ? m.ts.toISOString() : null }))
+      )
+    );
+  } catch {
+    // Quota/private mode: cache is an optimisation, never an error.
+  }
+}
+
+async function fetchLatestRoomMessages(
+  roomId: string,
+  deps?: RoomMessagesApiDeps
+): Promise<RoomMessageRecord[]> {
+  const page = await fetchRoomMessagesPage(
+    roomId,
+    { limit: 100, latest: true },
+    deps
+  );
+  return sortMessagesChronologically(page.messages.map(mapApiMessage));
+}
+
 export function subscribeRoomMessages(
   roomId: string,
   roomCode: string,
@@ -2485,8 +2568,17 @@ export function subscribeRoomMessages(
   // wrapper polls new messages directly (cursor-based) and merges
   // them into the running list.
   let stopped = false;
-  let loaded: RoomMessageRecord[] = [];
+  let loaded: RoomMessageRecord[] = readCachedRoomMessages(validRoomId);
   let firstLoad = true;
+  const emit = () => {
+    if (stopped) return;
+    const sorted = sortMessagesChronologically(loaded);
+    writeCachedRoomMessages(validRoomId, sorted);
+    onMessages(sorted);
+  };
+  // No synchronous cache emit: RoomPage seeds its state from the
+  // cache for instant paint; here the cache only backs the cursor /
+  // dedupe until the first network page replaces it.
   // F-QA2-1: the last messagesVersion seen on the version tick. The
   // first tick only establishes the baseline — the first load already
   // fetched the full page.
@@ -2498,10 +2590,16 @@ export function subscribeRoomMessages(
       // re-fetch it a second time in the same tick.
       let fullRefreshedThisTick = false;
       if (firstLoad) {
-        loaded = await fetchRoomMessages(validRoomId, options?.deps);
+        // Msgload fix: ONE request for the newest 100. The old first
+        // load paged the ENTIRE history from the oldest message
+        // (100/page, sequential) and emitted nothing until the last
+        // page — on 2G+VPN any 429/timeout mid-way discarded all
+        // progress and the next tick restarted from page one, hence
+        // empty + banner repeatedly before success.
+        loaded = await fetchLatestRoomMessages(validRoomId, options?.deps);
         firstLoad = false;
         fullRefreshedThisTick = true;
-        if (!stopped) onMessages(sortMessagesChronologically(loaded));
+        emit();
       } else {
         const latest = loaded[loaded.length - 1];
         try {
@@ -2511,11 +2609,12 @@ export function subscribeRoomMessages(
             options?.deps
           );
           if (page.messages.length > 0 && !stopped) {
-            loaded = sortMessagesChronologically([
+            const known = new Set(loaded.map((m) => m.id));
+            loaded = [
               ...loaded,
-              ...page.messages.map(mapApiMessage),
-            ]);
-            onMessages(loaded);
+              ...page.messages.map(mapApiMessage).filter((m) => !known.has(m.id)),
+            ];
+            emit();
           }
         } catch (err) {
           // B1 (§7.2.5): the cursor died — the newest message was
@@ -2523,10 +2622,10 @@ export function subscribeRoomMessages(
           // cursor: fall back to a full first page and resume polling
           // from the surviving history.
           if (err instanceof ApiError && err.status === 400) {
-            loaded = await fetchRoomMessages(validRoomId, options?.deps);
+            loaded = await fetchLatestRoomMessages(validRoomId, options?.deps);
             firstLoad = false;
             fullRefreshedThisTick = true;
-            if (!stopped) onMessages(sortMessagesChronologically(loaded));
+            emit();
           } else {
             throw err;
           }
@@ -2558,9 +2657,9 @@ export function subscribeRoomMessages(
             lastMessagesVersion = version.messagesVersion;
           } else if (version.messagesVersion !== lastMessagesVersion) {
             if (!fullRefreshedThisTick) {
-              loaded = await fetchRoomMessages(validRoomId, options?.deps);
+              loaded = await fetchLatestRoomMessages(validRoomId, options?.deps);
               firstLoad = false;
-              if (!stopped) onMessages(sortMessagesChronologically(loaded));
+              emit();
             }
             lastMessagesVersion = version.messagesVersion;
           }
@@ -2569,7 +2668,16 @@ export function subscribeRoomMessages(
         }
       }
     },
-    { intervalMs: 5000, onError }
+    {
+      intervalMs: 5000,
+      // Msgload fix: onError used to fire on the FIRST failed tick,
+      // flashing the red banner while retries were still coming.
+      // Route it through onQuietError (3 consecutive failures);
+      // cached/last-good messages stay on screen meanwhile.
+      onQuietError: onError,
+      backoffOnError: true,
+      maxIntervalMs: 30_000,
+    }
   );
   return () => {
     stopped = true;

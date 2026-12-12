@@ -1033,6 +1033,29 @@ export class D1ChatStore implements ChatStore {
     const hasMore = rows.length > limit;
     return { docs: rows.slice(0, limit).map(messageDoc), hasMore };
   }
+  async listLatestMessages(roomId: string, limit: number): Promise<MessagesPage> {
+    const { results: rows } = await this.db
+      .prepare(
+        'SELECT * FROM room_messages WHERE room_id = ? AND ts > 0 ORDER BY ts DESC, message_id DESC LIMIT ?'
+      )
+      .bind(roomId, limit + 1)
+      .all<Record<string, unknown>>();
+    const hasMore = rows.length > limit;
+    return { docs: rows.slice(0, limit).reverse().map(messageDoc), hasMore };
+  }
+  async listMessagesBySender(
+    roomId: string,
+    senderUid: string,
+    limit: number
+  ): Promise<MessagesPage> {
+    const { results: rows } = await this.db
+      .prepare(
+        'SELECT * FROM room_messages WHERE room_id = ? AND sender_uid = ? AND ts > 0 ORDER BY ts DESC, message_id DESC LIMIT ?'
+      )
+      .bind(roomId, senderUid, limit + 1)
+      .all<Record<string, unknown>>();
+    return { docs: rows.slice(0, limit).map(messageDoc), hasMore: rows.length > limit };
+  }
   async listRoomMessages(roomId: string, limit: number): Promise<FirestoreDoc[]> {
     // S1: ts<=0 rows (migrated ts-less docs) are excluded — see
     // listMessagesAfter.

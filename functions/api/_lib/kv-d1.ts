@@ -37,6 +37,13 @@ export interface KvLike {
   releaseCounter?(key: string): Promise<void>;
 }
 
+// Tombstone sentinel written by delete(): without it, deleting the
+// D1 row let the legacy-KV read-through resurrect the pre-migration
+// value (Konan defect 2026-12-12). NUL-prefixed so no real value
+// collides; no expiry, so the legacy value can never come back;
+// put()/reserveCounter() overwrite it normally.
+const TOMBSTONE = '\u0000__kv_tombstone__';
+
 export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
   return {
     async get(key) {
@@ -46,6 +53,7 @@ export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
         )
         .bind(key, Date.now())
         .first<{ value: string }>();
+      if (row?.value === TOMBSTONE) return null;
       if (row?.value != null) return row.value;
       // Read-through to legacy KV so pre-migration keys (inbox
       // records/events, pointers) still resolve; writes never go
@@ -73,21 +81,36 @@ export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
         .run();
     },
     async delete(key) {
-      await db.prepare('DELETE FROM kv_store WHERE key = ?').bind(key).run();
+      // Tombstone, not row removal: a removed row falls through to
+      // the legacy KV value and the deleted key resurrects.
+      await db
+        .prepare(
+          'INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, NULL) ' +
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = NULL'
+        )
+        .bind(key, TOMBSTONE)
+        .run();
     },
     async list(opts) {
       const prefix = opts?.prefix ?? '';
       const { results } = await db
         .prepare(
-          'SELECT key FROM kv_store WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT 1000'
+          'SELECT key, value FROM kv_store WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT 1000'
         )
         .bind(`${prefix.replace(/[%_\\]/g, '\\$&')}%`, Date.now())
-        .all<{ key: string }>();
-      const names = new Set(results.map((r) => r.key));
+        .all<{ key: string; value: string }>();
+      const tombstoned = new Set(
+        results.filter((r) => r.value === TOMBSTONE).map((r) => r.key)
+      );
+      const names = new Set(
+        results.filter((r) => r.value !== TOMBSTONE).map((r) => r.key)
+      );
       if (fallback && typeof fallback.list === 'function') {
         try {
           const legacy = await fallback.list({ prefix });
-          for (const k of legacy.keys) names.add(k.name);
+          for (const k of legacy.keys) {
+            if (!tombstoned.has(k.name)) names.add(k.name);
+          }
         } catch {
           // Legacy list unavailable (quota) — D1 keys still answer.
         }
@@ -123,9 +146,9 @@ export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
       await db
         .prepare(
           'UPDATE kv_store SET value = CAST(MAX(CAST(value AS INTEGER) - 1, 0) AS TEXT) ' +
-            'WHERE key = ? AND (expires_at IS NULL OR expires_at > ?)'
+            'WHERE key = ? AND value <> ? AND (expires_at IS NULL OR expires_at > ?)'
         )
-        .bind(key, Date.now())
+        .bind(key, TOMBSTONE, Date.now())
         .run();
     },
   };
