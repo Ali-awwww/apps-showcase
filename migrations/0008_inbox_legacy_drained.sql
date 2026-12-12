@@ -1,0 +1,11 @@
+-- 0008_inbox_legacy_drained.sql — stop burning KV list quota on inbox reads.
+-- Root cause (2026-12-12): the legacy-KV merge in handleInboxRead ran
+-- kv.list() unconditionally on every read. Agent readers poll every
+-- minute (1,440 reads/day for one agent), above the KV free-tier
+-- 1,000 list operations/day, so the list quota exhausted daily even
+-- though new events/cursors live in D1 since migration 0007. Once the
+-- legacy merge has succeeded and no legacy event remains undelivered,
+-- legacy_drained=1 and reads never list KV again. A failed list (quota
+-- already gone) leaves the flag at 0, so the merge retries after the
+-- daily reset and then stops forever.
+ALTER TABLE inbox_cursors ADD COLUMN legacy_drained INTEGER NOT NULL DEFAULT 0;

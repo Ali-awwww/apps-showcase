@@ -40,6 +40,7 @@ const SCHEMA = [
   '0005_typing_until',
   '0006_room_reports',
   '0007_inbox_events',
+  '0008_inbox_legacy_drained',
 ]
   .map((m) => readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), 'utf-8'))
   .join('\n');
@@ -185,5 +186,154 @@ describe('inbox D1 storage (KV write quota exhausted)', () => {
     expect(read.payload.count).toBe(1);
     const events = read.payload.events as Array<any>;
     expect(events[0].message.id).toBe('new1');
+  });
+});
+
+// Migration 0008 — legacy_drained: the legacy-KV merge must not run
+// kv.list() on every read. Readers poll every minute (1,440/day),
+// above the KV free-tier 1,000 list operations/day, so the list quota
+// exhausted daily (Cloudflare alerts 2026-12-11 and 2026-12-12).
+describe('inbox legacy drain flag (KV list quota)', () => {
+  function countLists(world: Awaited<ReturnType<typeof makeWorld>>) {
+    const counter = { calls: 0 };
+    const original = world.kv.list;
+    world.kv.list = async (opts?: any) => {
+      counter.calls++;
+      return original(opts);
+    };
+    return counter;
+  }
+
+  async function legacyDrained(world: Awaited<ReturnType<typeof makeWorld>>) {
+    const row = await world.d1
+      .prepare('SELECT legacy_drained FROM inbox_cursors WHERE inbox_id = ?')
+      .bind(INBOX_ID)
+      .first<{ legacy_drained: number }>();
+    return row?.legacy_drained ?? null;
+  }
+
+  test('flag set: read performs zero kv.list calls and still delivers D1 events', async () => {
+    const world = await makeWorld(false);
+    await world.d1
+      .prepare(
+        'INSERT INTO inbox_cursors (inbox_id, cursor, legacy_drained) VALUES (?, ?, 1)'
+      )
+      .bind(INBOX_ID, '')
+      .run();
+    await deliver(world, 'msg1');
+    const lists = countLists(world);
+
+    const read = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(read.status).toBe(200);
+    expect(read.payload.count).toBe(1);
+    expect(lists.calls).toBe(0);
+  });
+
+  test('first read lists once, merges legacy, sets flag; second read lists zero', async () => {
+    const world = await makeWorld(false);
+    const legacy = {
+      ...buildWebhookPayload(
+        ROOM_ID,
+        'غرفة الاختبار',
+        { id: 'legacy1', senderName: 'فريم', text: 'قديمة' },
+        BASE_MS
+      ),
+      receivedAt: new Date(BASE_MS).toISOString(),
+    };
+    await world.kv.put(inboxEventKey(INBOX_ID, 'legacy1'), JSON.stringify(legacy));
+    const lists = countLists(world);
+
+    const first = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(first.status).toBe(200);
+    expect(first.payload.count).toBe(1);
+    expect(lists.calls).toBe(1);
+    expect(await legacyDrained(world)).toBe(1);
+
+    const second = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(second.status).toBe(200);
+    expect(second.payload.count).toBe(0);
+    expect(lists.calls).toBe(1);
+  });
+
+  test('empty first read still sets the flag', async () => {
+    const world = await makeWorld(false);
+    const lists = countLists(world);
+
+    const first = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(first.status).toBe(200);
+    expect(first.payload.count).toBe(0);
+    expect(lists.calls).toBe(1);
+    expect(await legacyDrained(world)).toBe(1);
+
+    const second = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(second.status).toBe(200);
+    expect(lists.calls).toBe(1);
+  });
+
+  test('failed list does not set the flag; D1 events deliver and next read retries', async () => {
+    const world = await makeWorld(false);
+    await deliver(world, 'msg1');
+    const original = world.kv.list;
+    let calls = 0;
+    world.kv.list = async () => {
+      calls++;
+      throw new Error('KV list() limit exceeded for the day.');
+    };
+
+    const first = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(first.status).toBe(200);
+    expect(first.payload.count).toBe(1);
+    expect(calls).toBe(1);
+    expect(await legacyDrained(world)).not.toBe(1);
+
+    // Quota reset: the merge retries once, succeeds, and stops forever.
+    world.kv.list = async (opts?: any) => {
+      calls++;
+      return original(opts);
+    };
+    const second = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(second.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(await legacyDrained(world)).toBe(1);
+
+    const third = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(third.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  test('legacy events beyond one page keep the flag unset until drained', async () => {
+    const world = await makeWorld(false);
+    for (let i = 0; i < 101; i++) {
+      const legacy = {
+        ...buildWebhookPayload(
+          ROOM_ID,
+          'غرفة الاختبار',
+          { id: `legacy${i}`, senderName: 'فريم', text: 'قديمة' },
+          BASE_MS + i
+        ),
+        receivedAt: new Date(BASE_MS + i).toISOString(),
+      };
+      await world.kv.put(
+        inboxEventKey(INBOX_ID, `legacy${i}`),
+        JSON.stringify(legacy)
+      );
+    }
+    const lists = countLists(world);
+
+    const first = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(first.status).toBe(200);
+    expect(first.payload.count).toBe(100);
+    expect(first.payload.hasMore).toBe(true);
+    expect(await legacyDrained(world)).not.toBe(1);
+
+    const second = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(second.status).toBe(200);
+    expect(second.payload.count).toBe(1);
+    expect(lists.calls).toBe(2);
+    expect(await legacyDrained(world)).toBe(1);
+
+    const third = await handleInboxRead(world.env, INBOX_ID, READ_KEY, world.deps);
+    expect(third.payload.count).toBe(0);
+    expect(lists.calls).toBe(2);
   });
 });

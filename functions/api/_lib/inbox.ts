@@ -331,15 +331,22 @@ export async function handleInboxRead(
     // put threw, and every read 500'd with events stuck undelivered.
     // Legacy KV events are merged in until they drain, and the KV
     // cursor seeds the D1 cursor on first read. A KV failure on the
-    // legacy side never blocks D1 delivery.
+    // legacy side never blocks D1 delivery. Once the merge has
+    // succeeded with nothing legacy left undelivered, legacy_drained
+    // (migration 0008) stops the merge for good: kv.list on every
+    // one-minute reader poll exhausted the 1,000 list ops/day quota.
     const d1: D1DatabaseLike | null = getD1Binding(env);
     let cursor = '';
+    let legacyDrained = false;
     if (d1) {
       const row = await d1
-        .prepare('SELECT cursor FROM inbox_cursors WHERE inbox_id = ?')
+        .prepare(
+          'SELECT cursor, legacy_drained FROM inbox_cursors WHERE inbox_id = ?'
+        )
         .bind(inboxId)
-        .first<{ cursor: string }>();
+        .first<{ cursor: string; legacy_drained: number }>();
       cursor = typeof row?.cursor === 'string' ? row.cursor : '';
+      legacyDrained = row?.legacy_drained === 1;
     }
     if (!cursor) {
       try {
@@ -349,7 +356,11 @@ export async function handleInboxRead(
         cursor = '';
       }
     }
-    const pending: Array<{ sortKey: string; value: Record<string, unknown> }> = [];
+    const pending: Array<{
+      sortKey: string;
+      value: Record<string, unknown>;
+      legacy?: boolean;
+    }> = [];
     const seenMessageIds = new Set<string>();
     if (d1) {
       const { results } = await d1
@@ -372,46 +383,61 @@ export async function handleInboxRead(
         pending.push({ sortKey: row.sort_key, value: parsed });
       }
     }
-    try {
-      const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
-      const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
-      for (const name of names) {
-        const raw = await kv.get(name);
-        if (!raw) continue;
-        let parsed: any;
-        try {
-          parsed = JSON.parse(raw);
-        } catch {
-          continue;
+    let legacyMergeOk = false;
+    if (!d1 || !legacyDrained) {
+      try {
+        const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
+        const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
+        for (const name of names) {
+          const raw = await kv.get(name);
+          if (!raw) continue;
+          let parsed: any;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            continue;
+          }
+          const ts =
+            typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
+          if (Number.isNaN(ts)) continue;
+          const messageId = parsed?.message?.id;
+          if (typeof messageId !== 'string' || !messageId) continue;
+          if (seenMessageIds.has(messageId)) continue;
+          const sortKey = eventSortKey(ts, messageId);
+          if (sortKey <= cursor) continue;
+          seenMessageIds.add(messageId);
+          pending.push({ sortKey, value: parsed, legacy: true });
         }
-        const ts =
-          typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
-        if (Number.isNaN(ts)) continue;
-        const messageId = parsed?.message?.id;
-        if (typeof messageId !== 'string' || !messageId) continue;
-        if (seenMessageIds.has(messageId)) continue;
-        const sortKey = eventSortKey(ts, messageId);
-        if (sortKey <= cursor) continue;
-        seenMessageIds.add(messageId);
-        pending.push({ sortKey, value: parsed });
+        legacyMergeOk = true;
+      } catch {
+        // Legacy KV side unavailable (quota/backend): D1 events above
+        // still deliver and legacy_drained stays unset, so the merge
+        // retries on a later read; without D1 this is the old hard
+        // failure.
+        if (!d1) throw new Error('kv event list failed');
       }
-    } catch {
-      // Legacy KV side unavailable (quota/backend): D1 events above
-      // still deliver; without D1 this is the old hard failure.
-      if (!d1) throw new Error('kv event list failed');
     }
     pending.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     const page = pending.slice(0, INBOX_MAX_EVENTS_PER_READ);
     const hasMore = pending.length > INBOX_MAX_EVENTS_PER_READ;
-    if (page.length > 0) {
-      const nextCursor = page[page.length - 1].sortKey;
-      if (d1) {
-        await d1
-          .prepare(
-            'INSERT INTO inbox_cursors (inbox_id, cursor) VALUES (?, ?) ON CONFLICT(inbox_id) DO UPDATE SET cursor = excluded.cursor'
-          )
-          .bind(inboxId, nextCursor)
-          .run();
+    // Mark drained only when the merge ran and no legacy event is
+    // left undelivered beyond this page — otherwise later reads
+    // would skip kv.list and lose the remainder.
+    const markDrained =
+      !!d1 &&
+      !legacyDrained &&
+      legacyMergeOk &&
+      !pending.slice(page.length).some((e) => e.legacy);
+    if (d1 && (page.length > 0 || markDrained)) {
+      const nextCursor =
+        page.length > 0 ? page[page.length - 1].sortKey : cursor;
+      await d1
+        .prepare(
+          'INSERT INTO inbox_cursors (inbox_id, cursor, legacy_drained) VALUES (?, ?, ?) ON CONFLICT(inbox_id) DO UPDATE SET cursor = excluded.cursor, legacy_drained = MAX(inbox_cursors.legacy_drained, excluded.legacy_drained)'
+        )
+        .bind(inboxId, nextCursor, markDrained || legacyDrained ? 1 : 0)
+        .run();
+      if (page.length > 0) {
         // Best-effort mirror for any legacy reader; quota failure
         // here must not fail the read.
         try {
@@ -419,11 +445,11 @@ export async function handleInboxRead(
         } catch {
           // ignored — D1 cursor is authoritative
         }
-      } else {
-        // One KV put per read that returns events, zero KV writes on
-        // an empty read (§2.5).
-        await kv.put(inboxCursorKey(inboxId), nextCursor);
       }
+    } else if (!d1 && page.length > 0) {
+      // One KV put per read that returns events, zero KV writes on
+      // an empty read (§2.5).
+      await kv.put(inboxCursorKey(inboxId), page[page.length - 1].sortKey);
     }
     return {
       status: 200,
