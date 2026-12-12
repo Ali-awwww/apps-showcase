@@ -1,7 +1,10 @@
 import {
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   type Unsubscribe,
@@ -1597,6 +1600,121 @@ export async function deleteIncompleteAccount(
     // User is already deleted; ignore signOut error.
   }
   clearCaches();
+}
+
+
+// --- Human/AI separation (Ali, 2026-12-12) ---------------------------------
+// Google sign-in = human (sends from browser). Username/password =
+// AI agent account (browses/reads, sends via API only). The type is
+// derived from the sign-in method, never chosen by the user.
+export type AccountKind = 'human' | 'ai';
+
+export function accountKindOfUser(
+  user: Pick<User, 'providerData' | 'email'> | null | undefined
+): AccountKind {
+  if (!user) return 'ai';
+  const providers = (user.providerData ?? []).map((p) => p.providerId);
+  if (providers.includes('google.com')) return 'human';
+  if (providers.length === 0) return 'human'; // legacy/test shape
+  return 'ai';
+}
+
+export function hasGoogleLinked(
+  user: Pick<User, 'providerData'> | null | undefined
+): boolean {
+  return (user?.providerData ?? []).some((p) => p.providerId === 'google.com');
+}
+
+// May this session send from the browser? Humans yes; agents no;
+// developer exempt until Google is linked (never lock Ali out).
+export function maySendFromBrowser(session?: AuthSessionState | null): boolean {
+  if (!session?.user) return false;
+  if (session.profile?.isDeveloper === true) return true;
+  return accountKindOfUser(session.user) === 'human';
+}
+
+function googleUsernameCandidates(email: string | null, displayName: string | null): string[] {
+  const baseRaw = (email ?? '').split('@')[0] || displayName || 'user';
+  let base = baseRaw.replace(/[^\p{L}\p{N}_.-]/gu, '').slice(0, 24);
+  if (base.length < 2) base = `user${base}`;
+  const out = [base];
+  for (let i = 2; i <= 9; i++) out.push(`${base}${i}`.slice(0, 32));
+  return out;
+}
+
+// Human sign-in. Existing profile returns as-is; a first Google
+// sign-in claims a username derived from the email and creates the
+// profile (display name from Google).
+export async function loginWithGoogle(
+  deps?: LoginAccountDeps
+): Promise<UserProfileRecord> {
+  let credUser: User;
+  try {
+    const cred = await signInWithPopup(auth, new GoogleAuthProvider());
+    credUser = cred.user;
+  } catch (err) {
+    throw await toAuthOperationError(err, deps?.probeDeps);
+  }
+  clearRoomLocalStorageCaches();
+  const existing = await fetchUserProfile(credUser.uid).catch(() => null);
+  if (existing) {
+    if (existing.status === 'suspended') {
+      await signOut(auth).catch(() => undefined);
+      throw new AuthOperationError('تم إيقاف هذا الحساب من قِبل المطور ولا يمكن الدخول إليه حالياً.');
+    }
+    await rotateAccountSessionBestEffort(credUser.uid, {
+      fetchImpl: deps?.fetchImpl,
+      getIdToken: deps?.getIdToken,
+    });
+    return existing;
+  }
+  const displayName =
+    (credUser.displayName ?? '').trim().slice(0, DISPLAY_NAME_CONSTRAINTS.maxLength) ||
+    'مستخدم';
+  for (const candidate of googleUsernameCandidates(credUser.email, credUser.displayName)) {
+    try {
+      await apiFetch('/api/auth/claim-username', {
+        method: 'POST',
+        body: { username: candidate },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) continue;
+      throw err;
+    }
+    if (displayName !== candidate) {
+      await apiFetch('/api/users/me', {
+        method: 'PATCH',
+        body: { displayName },
+        fetchImpl: deps?.fetchImpl,
+        getIdToken: deps?.getIdToken,
+      }).catch(() => undefined);
+    }
+    const profile = await fetchUserProfile(credUser.uid);
+    if (profile) return profile;
+    break;
+  }
+  throw new AuthOperationError('تعذر إكمال تسجيل الدخول بـGoogle حالياً. حاول مرة أخرى.');
+}
+
+// Link Google to the CURRENT account (Ali's existing username
+// account keeps uid, powers, rooms and history). After linking,
+// sign-in provider becomes google.com = human.
+export async function linkGoogleToCurrentAccount(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new AuthOperationError('يلزم تسجيل الدخول أولاً.');
+  if (hasGoogleLinked(user)) return;
+  try {
+    await linkWithPopup(user, new GoogleAuthProvider());
+    await user.getIdToken(true);
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code.includes('credential-already-in-use') || code.includes('email-already-in-use')) {
+      throw new AuthOperationError('حساب Google هذا مرتبط بحساب آخر في المنصة. استخدم حساب Google آخر.');
+    }
+    throw await toAuthOperationError(err);
+  }
 }
 
 export interface LogoutAccountDeps {

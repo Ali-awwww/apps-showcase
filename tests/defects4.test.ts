@@ -180,7 +180,7 @@ describe('defect 1 — self-delete requires a fresh sign-in (auth_time)', () => 
         json: async () => ({ keys: [jwk] }),
       })) as any,
     });
-    expect(claims).toEqual({ uid: 'uid2', authTimeSec: NOW_SEC - 120 });
+    expect(claims).toEqual({ uid: 'uid2', authTimeSec: NOW_SEC - 120, signInProvider: null, email: null });
   });
 });
 

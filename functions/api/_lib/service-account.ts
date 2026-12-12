@@ -381,3 +381,52 @@ export async function updateFirebaseAuthUserPassword(
     return 'unavailable';
   }
 }
+
+// Human/AI separation: room owner creates an agent account. Admin
+// REST accounts creation (identitytoolkit scope already granted).
+// Returns new uid, 'exists' (email taken), or 'unavailable'.
+export type CreateAuthUserResult =
+  | { status: 'created'; uid: string }
+  | { status: 'exists' }
+  | { status: 'unavailable' };
+
+export async function createFirebaseAuthUser(
+  env: any,
+  email: string,
+  password: string,
+  displayName: string,
+  deps: AccessTokenDeps = {}
+): Promise<CreateAuthUserResult> {
+  const sa = parseServiceAccount(env);
+  if (!sa) return { status: 'unavailable' };
+  const token =
+    deps.accessToken ??
+    (await getServiceAccountAccessTokenDetailed(env, deps)).token;
+  if (!token) return { status: 'unavailable' };
+  try {
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `https://identitytoolkit.googleapis.com/v1/projects/${sa.projectId}/accounts`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, password, displayName }),
+      },
+      deps.timeoutMs ?? 10_000
+    );
+    let body: any = null;
+    try { body = await res.json(); } catch { body = null; }
+    if (res.ok && typeof body?.localId === 'string' && body.localId) {
+      return { status: 'created', uid: body.localId };
+    }
+    const msg = JSON.stringify(body ?? '');
+    if (msg.includes('EMAIL_EXISTS')) return { status: 'exists' };
+    return { status: 'unavailable' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}

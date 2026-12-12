@@ -15,6 +15,8 @@ import {
   sha256Hex,
   verifyCaller,
   verifyFirebaseIdToken,
+  verifyFirebaseIdTokenClaims,
+  type IdTokenClaims,
   type GuardDeps,
 } from './notify-guard.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
@@ -24,6 +26,7 @@ import {
   MAX_PUSH_SUBSCRIPTIONS_PER_USER,
 } from './push-endpoint.ts';
 import { sendWebPush } from './web-push.ts';
+import { callerKind, kindFromSignIn } from './account-kind.ts';
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
@@ -89,6 +92,31 @@ export async function requireUid(
   const token = header.slice(7).trim();
   if (!token || token.startsWith('chat_')) return null;
   return verifyFirebaseIdToken(token, deps);
+}
+
+export async function requireClaims(
+  authHeader: string | null | undefined,
+  deps: GuardDeps
+): Promise<IdTokenClaims | null> {
+  const header = (authHeader ?? '').trim();
+  if (!header.toLowerCase().startsWith('bearer ')) return null;
+  const token = header.slice(7).trim();
+  if (!token || token.startsWith('chat_')) return null;
+  return verifyFirebaseIdTokenClaims(token, deps);
+}
+
+// Human/AI separation: member type is DERIVED from the sign-in
+// method, never self-declared. Google = human, username = ai.
+// Developer exempt (keeps declared/human) until Google is linked.
+async function derivedMemberType(
+  store: ChatStore,
+  uid: string,
+  claims: IdTokenClaims | null,
+  declared?: MemberType
+): Promise<MemberType | undefined> {
+  const profile = await store.getUser(uid).catch(() => null);
+  if (profile?.data?.isDeveloper === true) return declared;
+  return kindFromSignIn(claims?.signInProvider, claims?.email) ?? declared;
 }
 
 async function resolveStore(
@@ -741,7 +769,8 @@ export async function createRoom(
   try {
     const store = await resolveStore(env, deps);
     if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
-    const uid = await requireUid(authHeader, deps);
+    const claims = await requireClaims(authHeader, deps);
+    const uid = claims?.uid ?? null;
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
     const code = typeof body?.code === 'string' ? body.code.trim() : '';
@@ -762,8 +791,11 @@ export async function createRoom(
     if (creatorName.length > 60) {
       return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
     }
-    const creatorType = parseMemberType(body);
-    if (!creatorType.ok) return err(400, 'نوع العضو غير صالح.');
+    const creatorTypeParsed = parseMemberType(body);
+    if (!creatorTypeParsed.ok) return err(400, 'نوع العضو غير صالح.');
+    const creatorType = {
+      memberType: await derivedMemberType(store, uid, claims, creatorTypeParsed.memberType),
+    };
     const roomId = generateMessageId();
     const creatorToken = generateCreatorToken();
     const memberId = generateMessageId();
@@ -924,7 +956,8 @@ export async function submitJoinRequest(
     if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
     const roomId = (roomIdRaw ?? '').trim();
     if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
-    const uid = await requireUid(authHeader, deps);
+    const claims = await requireClaims(authHeader, deps);
+    const uid = claims?.uid ?? null;
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
     const code = normalizeRoomCode(
       typeof body?.roomCode === 'string' ? body.roomCode : ''
@@ -934,8 +967,11 @@ export async function submitJoinRequest(
       return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
     }
     const avatar = normalizeAvatar(body?.avatar);
-    const declaredType = parseMemberType(body);
-    if (!declaredType.ok) return err(400, 'نوع العضو غير صالح.');
+    const declaredParsed = parseMemberType(body);
+    if (!declaredParsed.ok) return err(400, 'نوع العضو غير صالح.');
+    const declaredType = {
+      memberType: await derivedMemberType(store, uid, claims, declaredParsed.memberType),
+    };
     const requestedRank =
       typeof body?.requestedRank === 'string' ? body.requestedRank : undefined;
     const createdAt = new Date(nowMs);
@@ -1922,10 +1958,11 @@ export async function updateOwnMemberProfile(
     if (!ID_PATTERN.test(roomId) || !ID_PATTERN.test(memberId)) {
       return err(400, 'معرّف الغرفة أو العضو غير صالح.');
     }
-    const uid = await requireUid(authHeader, deps);
+    const claims = await requireClaims(authHeader, deps);
+    const uid = claims?.uid ?? null;
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
     return await updateOwnMemberProfileForUid(
-      store, roomId, memberId, body, uid, nowMs
+      store, roomId, memberId, body, uid, nowMs, claims
     );
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث الملف حالياً.');
@@ -1945,7 +1982,8 @@ async function updateOwnMemberProfileForUid(
   memberId: string,
   body: Record<string, unknown> | null | undefined,
   uid: string,
-  nowMs: number
+  nowMs: number,
+  claims?: IdTokenClaims | null
 ): Promise<RoomsApiResult> {
   const member = await store.getRoomMember(roomId, memberId);
   if (!member) return err(404, 'العضو غير موجود.');
@@ -1961,7 +1999,12 @@ async function updateOwnMemberProfileForUid(
     if (!declared.ok || !declared.memberType) {
       return err(400, 'نوع العضو غير صالح.');
     }
-    patch.memberType = declared.memberType;
+    // Derived from sign-in method when claims are present (web);
+    // bot-token declare path already forced the derived type.
+    patch.memberType = claims
+      ? ((await derivedMemberType(store, uid, claims, declared.memberType)) ??
+        declared.memberType)
+      : declared.memberType;
   }
   if (body?.name !== undefined) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -2057,10 +2100,25 @@ export async function declareOwnMemberType(
     if (!room) return err(404, 'الغرفة غير موجودة.');
     const member = await store.findRoomMemberByUser(roomId, caller.uid);
     if (!member) return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
-    const declared = parseMemberType(body);
-    if (!declared.ok || !declared.memberType) {
+    const declaredParsed = parseMemberType(body);
+    if (!declaredParsed.ok) {
       return err(400, 'نوع العضو غير صالح.');
     }
+    // Type is derived from sign-in method, not the body.
+    const profile = await store.getUser(caller.uid).catch(() => null);
+    const derived =
+      caller.kind === 'bot-token'
+        ? 'ai'
+        : kindFromSignIn(caller.signInProvider, caller.email);
+    if (!derived && !declaredParsed.memberType && profile?.data?.isDeveloper !== true) {
+      return err(400, 'نوع العضو غير صالح.');
+    }
+    const declared = {
+      memberType:
+        profile?.data?.isDeveloper === true
+          ? (declaredParsed.memberType ?? 'human')
+          : (derived ?? declaredParsed.memberType ?? 'human'),
+    };
     const result = await updateOwnMemberProfileForUid(
       store, roomId, member.id, { memberType: declared.memberType },
       caller.uid, nowMs

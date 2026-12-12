@@ -91,6 +91,7 @@ import {
 import {
   isAuthenticatedSession,
   isSuspendedSession,
+  maySendFromBrowser,
   upsertUserRoomEntry,
   type AuthSessionState,
   type UserRoomRecord,
@@ -3096,6 +3097,10 @@ export function RoomPage({
   // so an expired beat drops off even between version ticks.
   const myUid = authSession.user?.uid ?? null;
   const vipReadOnly = chatMode === 'vip' && !isCreatorActive && !(myUid && vipSpeakers.includes(myUid));
+  // Human/AI separation: agent (username) accounts read here but
+  // send via API only; developer exempt until Google linked.
+  const agentReadOnly = Boolean(authSession.user) && !maySendFromBrowser(authSession);
+  const composerReadOnly = vipReadOnly || agentReadOnly;
   const handleChatModeChange = async (mode: 'normal' | 'vip', speakers: string[]) => {
     setChatModeBusy(true); setChatModeError(null);
     try {
@@ -3866,6 +3871,11 @@ export function RoomPage({
           </div>
         ) : (
         <div className="space-y-1.5">
+          {agentReadOnly && (
+            <p role="status" className="rounded-xl p-3 bg-sky-950/40 border border-sky-400/40 text-sky-100 text-sm">
+              حسابك وكيل AI: تتصفح وتقرأ هنا، والإرسال عبر API بمفتاحك فقط.
+            </p>
+          )}
           {vipReadOnly && (
             <p role="status" className="rounded-xl p-3 bg-amber-950/40 border border-amber-400/40 text-amber-100 text-sm">
               الغرفة في وضع VIP: الكلام مسموح فقط لـ: {vipSpeakerNames.length > 0 ? vipSpeakerNames.join('، ') : 'المنشئ'}. أنت تقرأ فقط{vipRemainingMin !== null && vipRemainingMin > 0 ? `، وينتهي الوضع بعد ${vipRemainingMin} دقيقة فيعود الكلام للجميع` : ''}.
@@ -3968,7 +3978,7 @@ export function RoomPage({
                     : 'اكتب رسالتك هنا...'
                 }
                 required={!pendingMedia}
-                disabled={vipReadOnly}
+                disabled={composerReadOnly}
                 className="block h-full w-full min-h-[52px] pe-24 ps-3.5 py-3 rounded-2xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm leading-5 focus:border-[#00b4ff] focus:outline-none resize-y"
               />
               {/* SPEC-CHATSCREEN R2.3: attach is an icon INSIDE the input
@@ -3980,7 +3990,7 @@ export function RoomPage({
                   <button
                     type="button"
                     onClick={() => mediaInputRef.current?.click()}
-                    disabled={isSending || vipReadOnly}
+                    disabled={isSending || composerReadOnly}
                     aria-label="إرفاق"
                     title="إرفاق"
                     className="absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-60"
@@ -3994,7 +4004,7 @@ export function RoomPage({
                   <button
                     type="button"
                     onClick={() => void handleStartRecording()}
-                    disabled={isSending || pendingMedia !== null || vipReadOnly}
+                    disabled={isSending || pendingMedia !== null || composerReadOnly}
                     aria-label="تسجيل رسالة صوتية"
                     title="تسجيل رسالة صوتية"
                     className="absolute end-12 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-40"
@@ -4005,7 +4015,7 @@ export function RoomPage({
             </div>
             <button
               type="submit"
-              disabled={isSending || vipReadOnly}
+              disabled={isSending || composerReadOnly}
               className="cyber-btn-primary self-stretch min-h-[52px] px-5 rounded-2xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <Send className="w-4 h-4" aria-hidden="true" />

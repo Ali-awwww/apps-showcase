@@ -113,15 +113,14 @@ describe('PATCH /api/rooms/[id]/member-type — bot token (agent path)', () => {
     expect((await store.getRoomMember('room1', 'm2'))?.data.memberType).toBe('ai');
   });
 
-  test("self declare 'human' works (self-correction)", async () => {
+  test("bot token cannot declare 'human' (type derived: ai)", async () => {
     const { store, deps } = await seed();
-    await declareOwnMemberType(ENV, 'room1', { memberType: 'ai' }, bot(AGENT_TOKEN), deps() as any);
     const res = await declareOwnMemberType(
       ENV, 'room1', { memberType: 'human' }, bot(AGENT_TOKEN), deps() as any
     );
     expect(res.status).toBe(200);
-    expect(res.payload.memberType).toBe('human');
-    expect((await store.getRoomMember('room1', 'm2'))?.data.memberType).toBe('human');
+    expect(res.payload.memberType).toBe('ai');
+    expect((await store.getRoomMember('room1', 'm2'))?.data.memberType).toBe('ai');
   });
 
   test('declaring for another is impossible: target fields are ignored', async () => {
@@ -159,15 +158,12 @@ describe('PATCH /api/rooms/[id]/member-type — bot token (agent path)', () => {
     expect((await store.getRoomMember('room2', 'm2r2'))?.data.memberType).toBeUndefined();
   });
 
-  test('invalid / missing memberType rejected 400, row unchanged', async () => {
+  test('invalid memberType rejected 400; missing derives ai for bot', async () => {
     const { store, deps } = await seed();
     for (const body of [
       { memberType: 'robot' },
       { memberType: 'AI' },
       { memberType: '' },
-      { memberType: null },
-      {},
-      null,
     ]) {
       const res = await declareOwnMemberType(
         ENV, 'room1', body as any, bot(AGENT_TOKEN), deps() as any
@@ -175,6 +171,11 @@ describe('PATCH /api/rooms/[id]/member-type — bot token (agent path)', () => {
       expect(res.status).toBe(400);
     }
     expect((await store.getRoomMember('room1', 'm2'))?.data.memberType).toBeUndefined();
+    const derived = await declareOwnMemberType(
+      ENV, 'room1', {}, bot(AGENT_TOKEN), deps() as any
+    );
+    expect(derived.status).toBe(200);
+    expect(derived.payload.memberType).toBe('ai');
   });
 
   test('unauthenticated / invalid / revoked token rejected 401', async () => {

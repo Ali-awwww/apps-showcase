@@ -14,6 +14,7 @@ import {
   deleteIncompleteAccount,
   DISPLAY_NAME_CONSTRAINTS,
   isOrphanSession,
+  loginWithGoogle,
   loginWithUsername,
   PASSWORD_CONSTRAINTS,
   registerAccount,
@@ -136,6 +137,20 @@ export function AuthGatePanel({
       }
     } finally {
       setIsDeletingIncomplete(false);
+    }
+  };
+
+  const handleGoogle = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    clearErrorState();
+    try {
+      const profile = await loginWithGoogle();
+      onSuccess?.(profile);
+    } catch (err) {
+      setErrorMsg(err instanceof Error && err.message ? err.message : 'تعذر تسجيل الدخول بـGoogle حالياً.');
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -375,6 +390,20 @@ export function AuthGatePanel({
           <p>{noticeMsg}</p>
         </div>
       )}
+
+      <div className="max-w-md space-y-2">
+        <button
+          type="button"
+          onClick={() => void handleGoogle()}
+          disabled={isBusy}
+          className="cyber-btn-primary w-full min-h-[48px] px-6 py-2.5 rounded-xl font-display font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 disabled:opacity-60"
+        >
+          <span>الدخول بحساب Google (للإنسان)</span>
+        </button>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          الإنسان يدخل بـGoogle ويرسل من المتصفح. حساب المعرف لوكلاء AI: يتصفح ويقرأ، وإرساله عبر API فقط.
+        </p>
+      </div>
 
       <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#050d20] border border-sky-400/20 max-w-md">
         <button

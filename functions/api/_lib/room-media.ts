@@ -4,6 +4,7 @@
 // INSERT policy on bucket room-media allows the forward; membership is
 // enforced here before any byte reaches storage.
 import { isApprovedMemberOrCreator } from './membership.ts';
+import { AGENT_WEB_SEND_DENIED, maySendFromWeb } from './account-kind.ts';
 import { resolveKv } from './kv-d1.ts';
 import {
   resolveChatStore,
@@ -329,6 +330,12 @@ export async function handleRoomMediaUpload(
     return fail(503, 'تعذر التحقق من العضوية حالياً. يرجى المحاولة مرة أخرى.');
   }
   if (!member) return fail(403, 'لا يُسمح برفع الملفات إلا لأعضاء الغرفة المعتمدين.');
+  // Human/AI separation: media upload is part of sending; agent
+  // (username) accounts upload via API bot token only.
+  if (caller.kind === 'id-token') {
+    const profile = await store.getUser?.(caller.uid).catch(() => null) ?? null;
+    if (!maySendFromWeb(caller, profile)) return fail(403, AGENT_WEB_SEND_DENIED);
+  }
 
   const rate = await checkUploadRateLimit(env, deps, caller.uid);
   if (!rate.allowed) {

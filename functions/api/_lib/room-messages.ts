@@ -32,6 +32,7 @@ import { checkMembershipWithLeg } from './membership.ts';
 import { validMediaDurationSec } from './message-display.ts';
 import { resolveKv } from './kv-d1.ts';
 import { sanitizeRoomMediaUrl } from './room-media.ts';
+import { AGENT_WEB_SEND_DENIED, maySendFromWeb } from './account-kind.ts';
 
 // VIP auto-expiry (0014): VIP lasts 60 minutes from enabling, then
 // the room is effectively normal again (badge gone, all may speak)
@@ -703,7 +704,7 @@ async function beginWriteOp(
   roomIdRaw: string,
   authHeader: string | null | undefined,
   deps: RoomMessagesDeps,
-  opts: { dailyCap: boolean; messageIdRaw?: string }
+  opts: { dailyCap: boolean; messageIdRaw?: string; op?: 'send' | 'edit' | 'delete' }
 ): Promise<BeginWriteResult> {
   const nowMs = deps.nowMs ?? Date.now();
   const store = await resolveChatStore(env, deps);
@@ -852,6 +853,13 @@ async function beginWriteOp(
   const profile = await store.getUser(caller.uid);
   if (profile && profile.data.status === 'suspended') {
     return { ok: false, result: writeError(403, 'الحساب موقوف حالياً.') };
+  }
+  // Human/AI separation: username (agent) accounts browse/read on
+  // the web but never send or edit from the browser; their sending
+  // is ChatAPI bot-token only. Delete stays allowed (cleanup of
+  // own messages). Developer exempt until Google is linked.
+  if ((opts.op ?? 'send') !== 'delete' && !maySendFromWeb(caller, profile)) {
+    return { ok: false, result: writeError(403, AGENT_WEB_SEND_DENIED) };
   }
   // Chat modes (0012): VIP = all read, only creator-chosen speakers
   // send. Applies to send only (dailyCap path), web + bot token alike;
@@ -1165,6 +1173,7 @@ export async function handleEditMessage(
       deps,
       {
         dailyCap: false,
+        op: 'edit',
         messageIdRaw: typeof body?.messageId === 'string' ? body.messageId : '',
       }
     );
@@ -1333,6 +1342,7 @@ export async function handleDeleteMessage(
       deps,
       {
         dailyCap: false,
+        op: 'delete',
         messageIdRaw: typeof body?.messageId === 'string' ? body.messageId : '',
       }
     );

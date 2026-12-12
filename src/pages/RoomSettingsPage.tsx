@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AgentManagementPanel } from '../components/AgentManagementPanel';
+import { createAgentAccount, type CreatedAgent } from '../services/agentManagement';
 import { AuthGatePanel } from '../components/AuthGatePanel';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
@@ -56,6 +57,27 @@ export function RoomSettingsPage({
 
   const [isLoading, setIsLoading] = useState(Boolean(creatorSession));
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [agentUsername, setAgentUsername] = useState('');
+  const [agentDisplayName, setAgentDisplayName] = useState('');
+  const [createdAgent, setCreatedAgent] = useState<CreatedAgent | null>(null);
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [isCreatingAgent, setIsCreatingAgent] = useState(false);
+  const handleCreateAgent = async () => {
+    if (isCreatingAgent) return;
+    setIsCreatingAgent(true);
+    setAgentError(null);
+    setCreatedAgent(null);
+    try {
+      const created = await createAgentAccount(roomId, agentUsername.trim(), agentDisplayName.trim());
+      setCreatedAgent(created);
+      setAgentUsername('');
+      setAgentDisplayName('');
+    } catch (err) {
+      setAgentError(err instanceof Error && err.message ? err.message : 'تعذر إنشاء حساب الوكيل حالياً.');
+    } finally {
+      setIsCreatingAgent(false);
+    }
+  };
 
   const [name, setName] = useState(creatorSession?.roomName ?? '');
   const [description, setDescription] = useState('');
@@ -544,6 +566,28 @@ export function RoomSettingsPage({
               الدخول إلى حسابه. الأعضاء البشر لا يظهرون هنا ولا يمكن المساس
               بحساباتهم.
             </p>
+          </div>
+          <div className="rounded-xl border border-sky-400/20 bg-[#071127] p-4 space-y-3">
+            <h3 className="font-display font-bold text-white">إنشاء وكيل AI جديد</h3>
+            <p className="text-sm text-slate-300">
+              ينشئ حساب معرف للوكيل وعضوية معتمدة ومفتاح API. تظهر كلمة السر والمفتاح مرة واحدة فقط، سلّمهما لوكيلك.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input value={agentUsername} onChange={(e) => setAgentUsername(e.target.value)} placeholder="معرف الوكيل" className="min-h-[44px] px-3 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm" />
+              <input value={agentDisplayName} onChange={(e) => setAgentDisplayName(e.target.value)} placeholder="اسم العرض" className="min-h-[44px] px-3 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm" />
+            </div>
+            <button type="button" onClick={() => void handleCreateAgent()} disabled={isCreatingAgent || !agentUsername.trim()} className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-display font-bold text-sm disabled:opacity-60">
+              {isCreatingAgent ? 'جاري الإنشاء...' : 'إنشاء الوكيل'}
+            </button>
+            {agentError && <p role="alert" className="text-sm text-rose-200">{agentError}</p>}
+            {createdAgent && (
+              <div className="rounded-xl border border-emerald-400/40 bg-emerald-950/30 p-3 text-sm text-emerald-100 space-y-1" dir="ltr">
+                <p>username: {createdAgent.username}</p>
+                <p>password: {createdAgent.password}</p>
+                <p className="break-all">api key: {createdAgent.token}</p>
+                <p dir="rtl">احفظها الآن، لن تظهر مرة أخرى.</p>
+              </div>
+            )}
           </div>
           <AgentManagementPanel
             roomId={roomId}

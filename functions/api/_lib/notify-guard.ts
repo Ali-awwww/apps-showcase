@@ -22,6 +22,10 @@ export interface CallerIdentity {
   tokenId?: string;
   tokenHash?: string;
   tokenLastUsedAt?: Date | null;
+  // Human/AI separation: how this ID-token caller signed in
+  // ('google.com' = human, 'password' = username/agent account).
+  signInProvider?: string | null;
+  email?: string | null;
 }
 
 export interface GuardDeps {
@@ -62,6 +66,8 @@ function base64UrlDecode(input: string): Uint8Array {
 export interface IdTokenClaims {
   uid: string;
   authTimeSec: number | null;
+  signInProvider?: string | null;
+  email?: string | null;
 }
 
 async function verifyJwtRs256(
@@ -122,6 +128,11 @@ async function verifyJwtRs256(
       Number.isFinite(payload.auth_time)
         ? payload.auth_time
         : null,
+    signInProvider:
+      typeof payload.firebase?.sign_in_provider === 'string'
+        ? payload.firebase.sign_in_provider
+        : null,
+    email: typeof payload.email === 'string' ? payload.email : null,
   };
 }
 
@@ -133,7 +144,7 @@ export async function verifyFirebaseIdTokenClaims(
   if (deps.verifyIdToken) {
     const uid = await deps.verifyIdToken(idToken);
     // The uid-only seam proves identity, never sign-in freshness.
-    return uid ? { uid, authTimeSec: null } : null;
+    return uid ? { uid, authTimeSec: null, signInProvider: null, email: null } : null;
   }
   const projectId =
     deps.projectId ?? parseServiceAccount({ FCM_SERVICE_ACCOUNT_JSON: '' })?.projectId;
@@ -307,9 +318,14 @@ export async function verifyCaller(
       tokenLastUsedAt: record.lastUsedAt ?? null,
     };
   }
-  const uid = await verifyFirebaseIdToken(token, deps);
-  if (!uid) return null;
-  return { uid, kind: 'id-token' };
+  const claims = await verifyFirebaseIdTokenClaims(token, deps);
+  if (!claims) return null;
+  return {
+    uid: claims.uid,
+    kind: 'id-token',
+    signInProvider: claims.signInProvider ?? null,
+    email: claims.email ?? null,
+  };
 }
 
 // SPEC §3.3 — a request sooner than 2s after the last allowed one is

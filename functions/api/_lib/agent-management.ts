@@ -30,7 +30,8 @@ import {
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './notify-guard.ts';
-import { updateFirebaseAuthUserPassword } from './service-account.ts';
+import { createFirebaseAuthUser, deleteFirebaseAuthUser, updateFirebaseAuthUserPassword, type CreateAuthUserResult } from './service-account.ts';
+import { generateMessageId } from './room-messages.ts';
 import { isPublicHttpsWebhookUrl } from './webhook-deliver.ts';
 import { resolveKv } from './kv-d1.ts';
 import { checkWebhookCreationLimits } from './webhook-limits.ts';
@@ -50,6 +51,12 @@ export interface AgentManagementResult {
 
 export interface AgentManagementDeps extends GuardDeps {
   kv?: any;
+  // Test seam for Firebase Auth user creation.
+  createAuthUser?: (
+    email: string,
+    password: string,
+    displayName: string
+  ) => Promise<CreateAuthUserResult>;
 }
 
 function err(status: number, error: string): AgentManagementResult {
@@ -555,4 +562,142 @@ export async function deleteAgentWebhook(
       payload: { ok: true, webhookId, deleted: true, auditRecorded },
     };
   });
+}
+
+// --- POST /api/rooms/{id}/agents -------------------------------------------------
+// Human/AI separation: the room creator creates an agent account
+// from room settings. Username account (synthetic email), approved
+// member with memberType 'ai', and a ChatAPI bot token scoped to
+// this room. Username + generated password + API key are returned
+// exactly once to the creator, who hands them to the agent. The
+// agent browses/reads on the web, sets webhook/keys via web or API,
+// and sends via API only.
+const AGENT_USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
+
+export async function createAgentAccount(
+  env: any,
+  roomIdRaw: string,
+  body: { username?: unknown; displayName?: unknown } | null | undefined,
+  authHeader: string | null | undefined,
+  deps: AgentManagementDeps = {}
+): Promise<AgentManagementResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveChatStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const actorUid = await requireUid(authHeader, deps);
+    if (!actorUid) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    if (room.data.creatorUid !== actorUid) {
+      return err(403, 'إنشاء الوكلاء لمنشئ الغرفة فقط.');
+    }
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const displayName =
+      typeof body?.displayName === 'string' && body.displayName.trim()
+        ? body.displayName.trim()
+        : username;
+    if (!AGENT_USERNAME_PATTERN.test(username)) {
+      return err(400, 'معرّف الوكيل غير صالح (2-32 حرفاً).');
+    }
+    if (displayName.length > 60) return err(400, 'اسم العرض طويل جداً.');
+    const usernameLower = username.toLowerCase();
+    const hash = await sha256Hex(usernameLower);
+    if (await store.getUsernameClaim(hash)) {
+      return err(409, 'هذا المعرف مستخدم بالفعل.');
+    }
+    const email = `u_${hash.slice(0, 40)}@users.apps-showcase.invalid`;
+    const password = randomBase64Url(18);
+    const created = deps.createAuthUser
+      ? await deps.createAuthUser(email, password, displayName)
+      : await createFirebaseAuthUser(env, email, password, displayName, deps);
+    if (created.status === 'exists') return err(409, 'هذا المعرف مستخدم بالفعل.');
+    if (created.status !== 'created') {
+      return err(503, 'تعذر إنشاء حساب الوكيل حالياً.');
+    }
+    const uid = created.uid;
+    const createdAt = new Date(nowMs);
+    const claim = await store.claimUsernameBundle(
+      hash,
+      { uid, username, createdAt },
+      uid,
+      { username, usernameLower, displayName, createdAt, updatedAt: createdAt }
+    );
+    if (claim === 'taken') {
+      await deleteFirebaseAuthUser(env, uid, deps).catch(() => 'unavailable');
+      return err(409, 'هذا المعرف مستخدم بالفعل.');
+    }
+    const memberId = generateMessageId();
+    const roomCode = typeof room.data.code === 'string' ? room.data.code : '';
+    await store.putRoomMember(roomId, memberId, {
+      name: displayName,
+      status: 'approved',
+      roomCode,
+      isCreator: false,
+      userId: uid,
+      memberType: 'ai',
+      proofId: 'agent_created_by_creator',
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await store.putUserRoomEntry(uid, roomId, {
+      roomId,
+      roomName: typeof room.data.name === 'string' ? room.data.name : roomId,
+      role: 'member',
+      roomCode,
+      memberId,
+      memberName: displayName,
+      updatedAt: createdAt,
+    });
+    await store.bumpMembersVersion(roomId).catch(() => undefined);
+    const token = generateBotTokenText();
+    const tokenHash = await sha256Hex(token);
+    const tokenId =
+      typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tok_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
+    const ok = await store.createBotTokenPair(
+      tokenHash,
+      { uid, tokenId, rooms: [roomId], revoked: false, createdAt, lastUsedAt: null, createdBy: actorUid, createdVia: 'room-creator' },
+      tokenId,
+      { name: displayName, rooms: [roomId], tokenHash, createdAt, lastUsedAt: null, revoked: false, createdBy: actorUid, createdVia: 'room-creator' }
+    );
+    if (!ok) return err(503, 'أُنشئ الحساب لكن تعذر إنشاء مفتاح API — أنشئه من إدارة الوكلاء.');
+    const auditRecorded = await writeAgentAudit(
+      store,
+      {
+        actorUid,
+        room,
+        member: { id: memberId, data: { name: displayName } } as any,
+        targetUid: uid,
+        targetUser: { id: uid, data: { username } } as any,
+      },
+      roomId,
+      memberId,
+      'agent-account-created',
+      { tokenId },
+      nowMs
+    );
+    // Secrets shown exactly once, to the creator only.
+    return {
+      status: 201,
+      payload: {
+        ok: true,
+        memberId,
+        uid,
+        username,
+        displayName,
+        password,
+        token,
+        tokenId,
+        rooms: [roomId],
+        auditRecorded,
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر إنشاء حساب الوكيل حالياً.');
+    throw e;
+  }
 }

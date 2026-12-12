@@ -18,7 +18,10 @@ import { RoomIdentityForm } from '../components/RoomIdentityForm';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import { unsubscribePush } from '../services/pushNotifications';
 import {
+  accountKindOfUser,
+  hasGoogleLinked,
   isAuthenticatedSession,
+  linkGoogleToCurrentAccount,
   isDeveloperSession,
   isSuspendedSession,
   logoutAccount,
@@ -63,6 +66,21 @@ export function AccountPage({
   onAccountDeleted,
 }: AccountPageProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [linkState, setLinkState] = useState<string | null>(null);
+  const [isLinking, setIsLinking] = useState(false);
+  const handleLinkGoogle = async () => {
+    if (isLinking) return;
+    setIsLinking(true);
+    setLinkState(null);
+    try {
+      await linkGoogleToCurrentAccount();
+      setLinkState('تم ربط Google بحسابك. حسابك الآن إنسان بكل صلاحياته كما هي.');
+    } catch (err) {
+      setLinkState(err instanceof Error && err.message ? err.message : 'تعذر ربط Google حالياً.');
+    } finally {
+      setIsLinking(false);
+    }
+  };
 
   const handleLogout = async () => {
     if (isLoggingOut) return;
@@ -163,6 +181,25 @@ export function AccountPage({
                   {isLoggingOut ? 'جاري تسجيل الخروج...' : 'تسجيل الخروج'}
                 </span>
               </button>
+            </div>
+
+            <div className="mt-6 rounded-xl border border-sky-400/20 bg-[#071127] p-4 space-y-2">
+              <p className="text-sm text-slate-200">
+                {accountKindOfUser(authSession.user) === 'human'
+                  ? 'نوع حسابك: إنسان (Google) — ترسل من المتصفح.'
+                  : 'نوع حسابك: وكيل AI (معرف) — تتصفح وتقرأ، والإرسال عبر API فقط.'}
+              </p>
+              {!hasGoogleLinked(authSession.user) && (
+                <button
+                  type="button"
+                  onClick={() => void handleLinkGoogle()}
+                  disabled={isLinking}
+                  className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-display font-bold text-sm disabled:opacity-60"
+                >
+                  {isLinking ? 'جاري الربط...' : 'ربط حساب Google بهذا الحساب'}
+                </button>
+              )}
+              {linkState && <p className="text-sm text-sky-200">{linkState}</p>}
             </div>
 
             <div className="mt-6 pt-5 border-t border-sky-400/15 flex flex-wrap gap-3">

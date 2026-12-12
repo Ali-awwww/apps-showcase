@@ -175,3 +175,37 @@ export async function deleteAgentWebhook(
     ...deps,
   });
 }
+
+// Human/AI separation: creator creates an agent account; secrets
+// returned once, never stored.
+export interface CreatedAgent {
+  memberId: string;
+  username: string;
+  displayName: string;
+  password: string;
+  token: string;
+}
+
+export async function createAgentAccount(
+  roomId: string,
+  username: string,
+  displayName: string,
+  deps?: ApiFetchDeps
+): Promise<CreatedAgent> {
+  const payload = await apiFetch(
+    `/api/rooms/${encodeURIComponent(roomId)}/agents`,
+    {
+      method: 'POST',
+      body: { username, displayName },
+      defaultError: 'تعذر إنشاء حساب الوكيل حالياً.',
+      ...deps,
+    }
+  );
+  return {
+    memberId: String(payload.memberId ?? ''),
+    username: String(payload.username ?? username),
+    displayName: String(payload.displayName ?? displayName),
+    password: String(payload.password ?? ''),
+    token: String(payload.token ?? ''),
+  };
+}
