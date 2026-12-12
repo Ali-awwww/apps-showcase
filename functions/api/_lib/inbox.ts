@@ -178,13 +178,19 @@ async function loadInboxRecord(
 
 function isValidPayload(payload: any): boolean {
   if (!payload || typeof payload !== 'object') return false;
-  if (payload.event !== 'message.created') return false;
   if (typeof payload.roomId !== 'string' || !payload.roomId) return false;
-  if (!payload.message || typeof payload.message !== 'object') return false;
-  if (typeof payload.message.id !== 'string' || !payload.message.id) {
-    return false;
+  if (payload.event === 'message.created') {
+    if (!payload.message || typeof payload.message !== 'object') return false;
+    return typeof payload.message.id === 'string' && Boolean(payload.message.id);
   }
-  return true;
+  // Room tasks (0015): the assignee's inbox receives task.created
+  // through the same signed-webhook path; the task id is the dedupe
+  // key, exactly like message.id for message.created.
+  if (payload.event === 'task.created') {
+    if (!payload.task || typeof payload.task !== 'object') return false;
+    return typeof payload.task.id === 'string' && Boolean(payload.task.id);
+  }
+  return false;
 }
 
 // Try the agent's enabled + active webhooks in turn; first HMAC match
@@ -261,13 +267,15 @@ export async function handleInboxReceive(
     if (!signature) {
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
-    if ((eventHeader ?? '').trim() !== 'message.created') {
+    if ((eventHeader ?? '').trim() !== payload.event) {
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
     if (!(await verifyAgainstAgentSecrets(store, record.agentUid, rawBody, signature))) {
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
-    const messageId = payload.message.id as string;
+    const messageId = (
+      payload.event === 'task.created' ? payload.task.id : payload.message.id
+    ) as string;
     const receivedAtMs = deps.nowMs ?? Date.now();
     const receivedAt = new Date(receivedAtMs);
     const stored = { ...payload, receivedAt: receivedAt.toISOString() };

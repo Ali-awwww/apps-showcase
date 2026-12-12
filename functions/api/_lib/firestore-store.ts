@@ -880,6 +880,47 @@ export class FirestoreChatStore implements ChatStore {
   listReports(roomId: string): Promise<FirestoreDoc[]> {
     return firestoreRestListAll(this.rest, `rooms/${roomId}/reports`);
   }
+  // Room tasks (0015) live under rooms/{roomId}/tasks in the
+  // reference store, same shape as the D1 rows.
+  async createRoomTask(
+    roomId: string,
+    taskId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean> {
+    const existing = await firestoreRestGetDoc(
+      this.rest,
+      `rooms/${roomId}/tasks/${taskId}`
+    );
+    if (existing) return false;
+    return firestoreRestCreate(this.rest, `rooms/${roomId}/tasks`, taskId, data);
+  }
+  async listRoomTasks(roomId: string, limit: number): Promise<FirestoreDoc[]> {
+    const docs = await firestoreRestListAll(this.rest, `rooms/${roomId}/tasks`);
+    return docs
+      .sort((a, b) => {
+        const ta = docTsMs(a, 'createdAt');
+        const tb = docTsMs(b, 'createdAt');
+        if (ta !== tb) return tb - ta;
+        return b.id.localeCompare(a.id);
+      })
+      .slice(0, limit);
+  }
+  getRoomTask(roomId: string, taskId: string): Promise<FirestoreDoc | null> {
+    return firestoreRestGetDoc(this.rest, `rooms/${roomId}/tasks/${taskId}`);
+  }
+  patchRoomTask(
+    roomId: string,
+    taskId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean> {
+    return firestoreRestPatch(this.rest, `rooms/${roomId}/tasks/${taskId}`, patch);
+  }
+  async countPendingRoomTasks(roomId: string, assigneeUid: string): Promise<number> {
+    const docs = await firestoreRestListAll(this.rest, `rooms/${roomId}/tasks`);
+    return docs.filter(
+      (d) => d.data.assigneeUid === assigneeUid && d.data.status !== 'done'
+    ).length;
+  }
   async updateRoomSettingsBundle(
     roomId: string,
     roomPatch: Record<string, unknown>,

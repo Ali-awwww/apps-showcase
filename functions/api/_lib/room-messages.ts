@@ -1102,6 +1102,7 @@ export async function handleSendMessage(
     let webhooks: FanOutResult | { skipped: true } | { status: 'error' } = {
       skipped: true,
     };
+    let tasksCreated = 0;
     let push: unknown = { status: 'skipped', sent: 0, failed: 0, skipped: { 'fanout-error': 1 } };
     try {
       const after = await afterMessageWritten(
@@ -1131,6 +1132,7 @@ export async function handleSendMessage(
       );
       webhooks = after.webhooks;
       push = after.push;
+      tasksCreated = after.tasksCreated;
     } catch {
       webhooks = { status: 'error' };
     }
@@ -1143,6 +1145,7 @@ export async function handleSendMessage(
         message: publicMessage(env, { id: messageId, data: doc }),
         webhooks,
         push,
+        tasksCreated,
       },
     };
   } catch (e) {

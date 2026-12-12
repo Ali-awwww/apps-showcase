@@ -27,6 +27,44 @@ export interface WebhookEventPayload {
   viaApi?: true;
 }
 
+// Room tasks (0015): task.created goes to the ASSIGNEE's own
+// webhooks only (fanOutTaskCreatedWebhooks), so an agent's inbox
+// receives its new task exactly like a message.created event.
+export interface TaskCreatedWebhookPayload {
+  event: 'task.created';
+  roomId: string;
+  roomName: string;
+  task: {
+    id: string;
+    messageId: string;
+    sourceUid: string;
+    sourceName: string;
+    assigneeUid: string;
+    assigneeName: string;
+    text: string;
+    status: 'pending' | 'done';
+    createdAt: string | null;
+  };
+  sentAt: string;
+}
+
+export type WebhookPayload = WebhookEventPayload | TaskCreatedWebhookPayload;
+
+export function buildTaskCreatedPayload(
+  roomId: string,
+  roomName: string,
+  task: TaskCreatedWebhookPayload['task'],
+  nowMs: number
+): TaskCreatedWebhookPayload {
+  return {
+    event: 'task.created',
+    roomId,
+    roomName,
+    task,
+    sentAt: new Date(nowMs).toISOString(),
+  };
+}
+
 export function buildWebhookPayload(
   roomId: string,
   roomName: string,
@@ -222,7 +260,7 @@ export interface DeliverOnceResult {
 
 export async function deliverWebhookOnce(
   url: string,
-  payload: WebhookEventPayload,
+  payload: WebhookPayload,
   secret: string,
   deps: DeliverOnceDeps = {}
 ): Promise<DeliverOnceResult> {
@@ -238,7 +276,7 @@ export async function deliverWebhookOnce(
       headers: {
         'Content-Type': 'application/json',
         'X-Showcase-Signature': signature,
-        'X-Showcase-Event': 'message.created',
+        'X-Showcase-Event': payload.event,
       },
       body,
       redirect: 'manual',
@@ -262,7 +300,7 @@ const RETRY_DELAYS_MS = [1000, 3000];
 // 3 attempts with growing backoff, then the event is dropped (§9 F4).
 export async function deliverWebhookWithRetries(
   url: string,
-  payload: WebhookEventPayload,
+  payload: WebhookPayload,
   secret: string,
   deps: DeliverWithRetriesDeps = {}
 ): Promise<{ delivered: boolean; attempts: number; lastStatus: number }> {

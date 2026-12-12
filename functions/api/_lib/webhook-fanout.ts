@@ -14,10 +14,13 @@
 import type { FirestoreRestDeps } from './firestore-rest.ts';
 import { asStore, type ChatStore } from './chat-store.ts';
 import {
+  buildTaskCreatedPayload,
   buildWebhookPayload,
   deliverWebhookWithRetries,
   MAX_CONSECUTIVE_WEBHOOK_FAILURES,
+  type TaskCreatedWebhookPayload,
   type WebhookEventPayload,
+  type WebhookPayload,
 } from './webhook-deliver.ts';
 
 export interface FanOutDeps {
@@ -141,9 +144,45 @@ export async function fanOutMessageWebhooks(
     nowMs
   );
   const targets = await collectTargets(store, roomId, message.senderUid);
+  return deliverToTargets(store, kv, targets, payload, (t) => `webhook:${message.id}:${t.webhookId}`, deps, nowMs);
+}
+
+// Room tasks (0015): task.created goes ONLY to the assignee's own
+// enabled+active webhooks scoped to this room — the same gate,
+// dedupe, retries and auto-pause as message.created, so the
+// assignee's inbox receives the task like any room event.
+export async function fanOutTaskCreatedWebhooks(
+  storeOrRest: ChatStore | FirestoreRestDeps,
+  kv: any,
+  roomId: string,
+  roomName: string,
+  task: TaskCreatedWebhookPayload['task'],
+  deps: FanOutDeps = {}
+): Promise<FanOutResult> {
+  const store = asStore(storeOrRest);
+  const nowMs = deps.nowMs ?? Date.now();
+  const payload = buildTaskCreatedPayload(roomId, roomName, task, nowMs);
+  const targets: WebhookTarget[] = [];
+  const hooks = await store.listUserWebhooks(task.assigneeUid);
+  for (const hook of hooks) {
+    const target = await webhookToTarget(store, hook, task.assigneeUid, roomId);
+    if (target) targets.push(target);
+  }
+  return deliverToTargets(store, kv, targets, payload, (t) => `webhook:task:${task.id}:${t.webhookId}`, deps, nowMs);
+}
+
+async function deliverToTargets(
+  store: ChatStore,
+  kv: any,
+  targets: WebhookTarget[],
+  payload: WebhookPayload,
+  dedupeKeyFor: (target: WebhookTarget) => string,
+  deps: FanOutDeps,
+  nowMs: number
+): Promise<FanOutResult> {
   const result: FanOutResult = { attempted: 0, delivered: 0, failed: 0, paused: [] };
   for (const target of targets) {
-    const dedupeKey = `webhook:${message.id}:${target.webhookId}`;
+    const dedupeKey = dedupeKeyFor(target);
     try {
       if (kv && typeof kv.get === 'function') {
         if (await kv.get(dedupeKey)) continue;

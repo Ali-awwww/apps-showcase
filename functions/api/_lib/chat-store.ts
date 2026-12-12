@@ -523,6 +523,26 @@ export interface ChatStore {
     data: Record<string, unknown>
   ): Promise<boolean>;
   listReports(roomId: string): Promise<FirestoreDoc[]>;
+  // Room tasks (migration 0015): one row per (message, assignee)
+  // created when the room's task source mentions a member. data:
+  // { messageId, sourceUid, sourceName, assigneeUid, assigneeName,
+  //   text, status: 'pending'|'done', createdAt, doneAt?, updatedAt }.
+  // createRoomTask is create-if-absent (false = already existed), so
+  // a retried post-write hook never duplicates a task.
+  createRoomTask(
+    roomId: string,
+    taskId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean>;
+  // Newest first, capped by the caller-facing handler.
+  listRoomTasks(roomId: string, limit: number): Promise<FirestoreDoc[]>;
+  getRoomTask(roomId: string, taskId: string): Promise<FirestoreDoc | null>;
+  patchRoomTask(
+    roomId: string,
+    taskId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean>;
+  countPendingRoomTasks(roomId: string, assigneeUid: string): Promise<number>;
   updateRoomSettingsBundle(
     roomId: string,
     roomPatch: Record<string, unknown>,

@@ -33,7 +33,7 @@ import {
 import { createFirebaseAuthUser, deleteFirebaseAuthUser, updateFirebaseAuthUserPassword, type CreateAuthUserResult } from './service-account.ts';
 import { generateMessageId } from './room-messages.ts';
 import { isPublicHttpsWebhookUrl } from './webhook-deliver.ts';
-import { resolveKv } from './kv-d1.ts';
+import { releaseKvCounter, reserveKvCounter, resolveKv } from './kv-d1.ts';
 import { checkWebhookCreationLimits } from './webhook-limits.ts';
 
 // Stronger than the signup minimum (6, src/services/auth.ts
@@ -47,6 +47,7 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 export interface AgentManagementResult {
   status: number;
   payload: Record<string, unknown>;
+  retryAfterSeconds?: number;
 }
 
 export interface AgentManagementDeps extends GuardDeps {
@@ -574,6 +575,15 @@ export async function deleteAgentWebhook(
 // and sends via API only.
 const AGENT_USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
 
+// Creation guards (audit fix): a room holds at most this many
+// approved «وكيل AI» members, and one creator mints at most this
+// many agent accounts per hour (fixed window, same D1-backed KV
+// counter + fail-open rule as webhook creation limits). Without
+// them a creator could mint unbounded accounts + bot tokens.
+export const MAX_AGENTS_PER_ROOM = 10;
+export const AGENT_CREATE_LIMIT_PER_HOUR = 5;
+const AGENT_CREATE_WINDOW_MS = 60 * 60 * 1000;
+
 export async function createAgentAccount(
   env: any,
   roomIdRaw: string,
@@ -594,6 +604,28 @@ export async function createAgentAccount(
     if (room.data.creatorUid !== actorUid) {
       return err(403, 'إنشاء الوكلاء لمنشئ الغرفة فقط.');
     }
+    // A suspended creator mints nothing (same rule as sending).
+    const actor = await store.getUser(actorUid);
+    if (actor && actor.data.status === 'suspended') {
+      return err(403, 'الحساب موقوف حالياً.');
+    }
+    // Cap first (a refused-at-cap attempt must not consume rate
+    // budget — webhook-limits order): approved AI members in THIS
+    // room. List-then-create soft trade-off, like the token cap.
+    const roomMembers = await store.listRoomMembers(roomId);
+    const agentCount = roomMembers.filter(
+      (m) => m.data.status === 'approved' && m.data.memberType === 'ai'
+    ).length;
+    if (agentCount >= MAX_AGENTS_PER_ROOM) {
+      return {
+        status: 409,
+        payload: {
+          ok: false,
+          error: `وصلت الغرفة إلى الحد الأقصى (${MAX_AGENTS_PER_ROOM} وكلاء AI). أزل وكيلاً قديماً أولاً.`,
+          code: 'agent-limit',
+        },
+      };
+    }
     const username = typeof body?.username === 'string' ? body.username.trim() : '';
     const displayName =
       typeof body?.displayName === 'string' && body.displayName.trim()
@@ -608,13 +640,60 @@ export async function createAgentAccount(
     if (await store.getUsernameClaim(hash)) {
       return err(409, 'هذا المعرف مستخدم بالفعل.');
     }
+    // Hourly creation rate limit per creator, reserved BEFORE the
+    // account is created and refunded if creation then fails, so a
+    // failed attempt does not burn the hour's budget. Fail-open on
+    // a missing/erroring rate store (webhook-limits rule); the cap
+    // above (a store read) still applies.
+    const kv = deps.kv ?? resolveKv(env);
+    const bucket = Math.floor(nowMs / AGENT_CREATE_WINDOW_MS);
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(((bucket + 1) * AGENT_CREATE_WINDOW_MS - nowMs) / 1000)
+    );
+    let rateKey: string | null = null;
+    try {
+      rateKey = `agent-creates:${await sha256Hex(`uid:${actorUid}`)}:${bucket}`;
+      const reserved = await reserveKvCounter(
+        kv,
+        rateKey,
+        AGENT_CREATE_LIMIT_PER_HOUR,
+        retryAfterSeconds
+      );
+      if (reserved === null) {
+        return {
+          status: 429,
+          payload: {
+            ok: false,
+            error: `أنشأت وكلاء كثيرين في وقت قصير (الحد ${AGENT_CREATE_LIMIT_PER_HOUR} في الساعة) — انتظر قليلاً ثم أعد المحاولة.`,
+            code: 'agent-rate-limit',
+            retryAfterSeconds,
+          },
+          retryAfterSeconds,
+        };
+      }
+    } catch {
+      rateKey = null;
+    }
+    const releaseRateSlot = async () => {
+      if (!rateKey) return;
+      try {
+        await releaseKvCounter(kv, rateKey);
+      } catch {
+        // Refund is best-effort; the slot frees itself at window end.
+      }
+    };
     const email = `u_${hash.slice(0, 40)}@users.apps-showcase.invalid`;
     const password = randomBase64Url(18);
     const created = deps.createAuthUser
       ? await deps.createAuthUser(email, password, displayName)
       : await createFirebaseAuthUser(env, email, password, displayName, deps);
-    if (created.status === 'exists') return err(409, 'هذا المعرف مستخدم بالفعل.');
+    if (created.status === 'exists') {
+      await releaseRateSlot();
+      return err(409, 'هذا المعرف مستخدم بالفعل.');
+    }
     if (created.status !== 'created') {
+      await releaseRateSlot();
       return err(503, 'تعذر إنشاء حساب الوكيل حالياً.');
     }
     const uid = created.uid;
@@ -627,6 +706,7 @@ export async function createAgentAccount(
     );
     if (claim === 'taken') {
       await deleteFirebaseAuthUser(env, uid, deps).catch(() => 'unavailable');
+      await releaseRateSlot();
       return err(409, 'هذا المعرف مستخدم بالفعل.');
     }
     const memberId = generateMessageId();

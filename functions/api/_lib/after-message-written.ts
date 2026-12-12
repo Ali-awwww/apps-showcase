@@ -27,8 +27,10 @@ import { asStore, type ChatStore } from './chat-store.ts';
 import type { FirestoreRestDeps } from './firestore-rest.ts';
 import {
   fanOutMessageWebhooks,
+  fanOutTaskCreatedWebhooks,
   type FanOutResult,
 } from './webhook-fanout.ts';
+import { createTasksFromMessage } from './room-tasks.ts';
 import { messageDisplayText } from './message-display.ts';
 import {
   fanOutPushNotifications,
@@ -74,6 +76,9 @@ export interface AfterMessageWrittenResult {
   deduped: boolean;
   webhooks: FanOutResult | { skipped: true };
   push: PushStepResult;
+  // Room tasks (0015): tasks newly created from this message (the
+  // sender is the room's task source and mentioned members).
+  tasksCreated: number;
 }
 
 const PUSH_SKIPPED: PushStepResult = {
@@ -91,11 +96,38 @@ export async function afterMessageWritten(
 ): Promise<AfterMessageWrittenResult> {
   const store = asStore(storeOrRest);
   const nowMs = deps.nowMs ?? Date.now();
+  // Room tasks (0015) — before the dedupe check, best-effort: the
+  // message is already stored, so a task-store failure (e.g. the
+  // 0015 migration not applied yet) must never fail the send; the
+  // deterministic task ids make a later retry create exactly the
+  // missing tasks. task.created then goes to each assignee's own
+  // webhooks/inbox under the same webhooksEnabled kill-switch.
+  let tasksCreated = 0;
+  try {
+    const createdTasks = await createTasksFromMessage(store, roomId, message, nowMs);
+    tasksCreated = createdTasks.length;
+    if (createdTasks.length > 0 && (await isChatApiFlagEnabled(store, 'webhooksEnabled'))) {
+      for (const task of createdTasks) {
+        try {
+          await fanOutTaskCreatedWebhooks(store, kv, roomId, roomName, task, {
+            deliverFetch: deps.deliverFetch,
+            sleep: deps.sleep,
+            nowMs,
+          });
+        } catch {
+          // One assignee's webhook failure never blocks the others
+          // or the message (delivery retries/auto-pause already ran).
+        }
+      }
+    }
+  } catch {
+    tasksCreated = 0;
+  }
   const dedupeKey = `notify:${message.id}`;
   if (kv && typeof kv.get === 'function') {
     try {
       if (await kv.get(dedupeKey)) {
-        return { deduped: true, webhooks: { skipped: true }, push: PUSH_SKIPPED };
+        return { deduped: true, webhooks: { skipped: true }, push: PUSH_SKIPPED, tasksCreated };
       }
     } catch {
       // A broken KV read never blocks the post-write step.
@@ -155,5 +187,5 @@ export async function afterMessageWritten(
       push = { ...PUSH_SKIPPED, skipped: { 'fanout-error': 1 } };
     }
   }
-  return { deduped: false, webhooks, push };
+  return { deduped: false, webhooks, push, tasksCreated };
 }

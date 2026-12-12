@@ -22,6 +22,8 @@ import {
   generateRoomCode,
   getCreatorSessionForRoom,
   getRoomPublicInfo,
+  getRoomVersion,
+  updateRoomTaskSource,
   mergeCreatorSessions,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
@@ -91,6 +93,11 @@ export function RoomSettingsPage({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [roomMembers, setRoomMembers] = useState<RoomMemberRecord[]>([]);
+  // Room tasks (0015): designated task source (null = off).
+  const [taskSourceUid, setTaskSourceUid] = useState<string | null>(null);
+  const [taskSourceBusy, setTaskSourceBusy] = useState(false);
+  const [taskSourceError, setTaskSourceError] = useState<string | null>(null);
+  const [taskSourceSaved, setTaskSourceSaved] = useState(false);
   const [isRepairing, setIsRepairing] = useState(false);
   const [repairNotice, setRepairNotice] = useState<{
     kind: 'success' | 'error';
@@ -111,9 +118,13 @@ export function RoomSettingsPage({
     Promise.all([
       getRoomPublicInfo(roomId),
       verifyRoomCodeAndFetchMembers(roomId, normalizedCreatorCode),
+      // Current task source rides the version read; a failure (old
+      // server / pre-migration) just leaves the picker at «بدون».
+      getRoomVersion(roomId).catch(() => null),
     ])
-      .then(([info, members]) => {
+      .then(([info, members, version]) => {
         setRoomMembers(members);
+        setTaskSourceUid(version?.taskSourceUid ?? null);
         if (!active) return;
         if (!info) {
           setLoadError('الغرفة غير موجودة.');
@@ -223,6 +234,27 @@ export function RoomSettingsPage({
       </main>
     );
   }
+
+  const handleTaskSourceChange = async (nextUid: string) => {
+    if (taskSourceBusy) return;
+    const next = nextUid ? nextUid : null;
+    setTaskSourceBusy(true);
+    setTaskSourceError(null);
+    setTaskSourceSaved(false);
+    try {
+      const res = await updateRoomTaskSource(roomId, next);
+      setTaskSourceUid(res.taskSourceUid);
+      setTaskSourceSaved(true);
+    } catch (err) {
+      setTaskSourceError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر حفظ مصدر المهام حالياً.'
+      );
+    } finally {
+      setTaskSourceBusy(false);
+    }
+  };
 
   const handleGenerateCode = () => {
     setCode(generateRoomCode(8));
@@ -550,6 +582,48 @@ export function RoomSettingsPage({
           </form>
         )}
       </section>
+
+      {!isLoading && !loadError && (
+        <section
+          aria-label="مصدر المهام"
+          className="cyber-card rounded-2xl p-6 sm:p-8 mt-6 space-y-4"
+        >
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">مصدر المهام</h2>
+            <p className="text-sm text-slate-300">
+              اختر عضواً واحداً: كل رسالة يذكر فيها عضواً آخر (@اسمه) تصبح
+              مهمة لذلك العضو في قائمة «مهامي»، وترى أنت ومصدر المهام حالة
+              إنجاز كل مهمة. اختر «بدون مصدر مهام» لإيقاف الميزة.
+            </p>
+          </div>
+          <label htmlFor="task-source-select" className="block text-sm font-semibold text-slate-100">
+            مصدر المهام
+          </label>
+          <select
+            id="task-source-select"
+            value={taskSourceUid ?? ''}
+            disabled={taskSourceBusy}
+            onChange={(e) => void handleTaskSourceChange(e.target.value)}
+            className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm sm:text-base focus:border-[#00b4ff] focus:outline-none disabled:opacity-60"
+          >
+            <option value="">بدون مصدر مهام</option>
+            {roomMembers
+              .filter((m) => m.status === 'approved' && m.userId)
+              .map((m) => (
+                <option key={m.id} value={m.userId as string}>
+                  {m.name}{m.isCreator ? ' (منشئ الغرفة)' : ''}
+                </option>
+              ))}
+          </select>
+          {taskSourceBusy && <p className="text-sm text-slate-400">جاري الحفظ...</p>}
+          {taskSourceSaved && !taskSourceBusy && (
+            <p role="status" className="text-sm text-emerald-200">تم حفظ مصدر المهام.</p>
+          )}
+          {taskSourceError && (
+            <p role="alert" className="text-sm text-rose-200">{taskSourceError}</p>
+          )}
+        </section>
+      )}
 
       {!isLoading && !loadError && (
         <section

@@ -483,9 +483,23 @@ export async function getRoomVersion(
           typingUntil: (d.data.typingUntil as Date).toISOString(),
         }));
     }
+    // Room tasks (0015): the designated task source + the caller's
+    // pending-task count ride the version tick (the «مهامي» badge).
+    // Best-effort count: a pre-0015 DB has no room_tasks table and
+    // the version read must never fail for it.
+    const taskSourceUid =
+      typeof room.data.taskSourceUid === 'string' && room.data.taskSourceUid
+        ? room.data.taskSourceUid
+        : null;
+    let myPendingTaskCount = 0;
+    try {
+      myPendingTaskCount = await store.countPendingRoomTasks(roomId, uid);
+    } catch {
+      myPendingTaskCount = 0;
+    }
     return {
       status: 200,
-      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: isVipActive(room.data, nowMs) ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [], vipUntil: isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null ? new Date(vipUntilMs(room.data) as number).toISOString() : null },
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: isVipActive(room.data, nowMs) ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [], vipUntil: isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null ? new Date(vipUntilMs(room.data) as number).toISOString() : null, taskSourceUid, myPendingTaskCount },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
@@ -1867,6 +1881,39 @@ export async function updateRoomSettings(
         patch.vipUntil = null;
       }
     }
+    // Room tasks (0015): only the creator designates the task
+    // source (a developer who is not the creator cannot, same rule
+    // as chat mode). null/'' clears it (feature off); otherwise the
+    // uid must be an approved member of this room (the creator
+    // themself included even without a member doc).
+    let taskSourceChanged = false;
+    if (body?.taskSourceUid !== undefined) {
+      if (room.data.creatorUid !== uid) {
+        return err(403, 'مصدر المهام لمنشئ الغرفة فقط.');
+      }
+      if (body.taskSourceUid === null || body.taskSourceUid === '') {
+        patch.taskSourceUid = null;
+        taskSourceChanged = true;
+      } else if (
+        typeof body.taskSourceUid === 'string' &&
+        ID_PATTERN.test(body.taskSourceUid)
+      ) {
+        const sourceUid = body.taskSourceUid;
+        if (sourceUid !== room.data.creatorUid) {
+          const members = await store.listRoomMembers(roomId);
+          const approved = members.some(
+            (m) => m.data.status === 'approved' && m.data.userId === sourceUid
+          );
+          if (!approved) {
+            return err(400, 'مصدر المهام يجب أن يكون عضواً معتمداً في الغرفة.');
+          }
+        }
+        patch.taskSourceUid = sourceUid;
+        taskSourceChanged = true;
+      } else {
+        return err(400, 'مصدر المهام غير صالح.');
+      }
+    }
     if (body?.ranks !== undefined) {
       if (!Array.isArray(body.ranks)) {
         return err(400, 'قائمة الرتب غير صالحة.');
@@ -1903,7 +1950,7 @@ export async function updateRoomSettings(
         });
       } catch { /* audit best-effort */ }
     }
-    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal'), vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: typeof patch.vipUntil === 'number' ? new Date(patch.vipUntil).toISOString() : null } : {}) } };
+    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal'), vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: typeof patch.vipUntil === 'number' ? new Date(patch.vipUntil).toISOString() : null } : {}), ...(taskSourceChanged ? { taskSourceUid: patch.taskSourceUid ?? null } : {}) } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث إعدادات الغرفة حالياً.');
     throw e;

@@ -145,7 +145,7 @@ export async function handleNotify(
     if (after.deduped) {
       return {
         status: 200,
-        payload: { ok: true, deduped: true, push: after.push },
+        payload: { ok: true, deduped: true, push: after.push, tasksCreated: after.tasksCreated },
       };
     }
 
@@ -161,6 +161,7 @@ export async function handleNotify(
         // reports push.status 'skipped' (or 'disabled' when the
         // kill-switch is off).
         push: after.push,
+        tasksCreated: after.tasksCreated,
       },
     };
   } catch (e) {

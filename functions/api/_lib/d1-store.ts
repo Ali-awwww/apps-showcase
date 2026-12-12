@@ -125,6 +125,9 @@ function roomDoc(r: Record<string, unknown>): FirestoreDoc {
   data.messagesVersion = typeof r.messages_version === 'number' ? r.messages_version : 0;
   // Chat modes (0012): absent on a pre-migration DB -> normal, no speakers.
   data.chatMode = r.chat_mode === 'vip' ? 'vip' : 'normal';
+  // Room tasks (0015): designated task source uid, null = feature off
+  // (also null on a pre-migration DB where the column is absent).
+  data.taskSourceUid = typeof r.task_source_uid === 'string' && r.task_source_uid ? r.task_source_uid : null;
   // VIP auto-expiry (0014): epoch ms, absent pre-migration -> null.
   data.vipUntil = typeof r.vip_until === 'number' ? r.vip_until : null;
   data.vipSpeakers = [];
@@ -173,6 +176,22 @@ function reportDoc(r: Record<string, unknown>): FirestoreDoc {
   };
   putIfPresent(data, 'details', r.details);
   return { id: r.report_id as string, data };
+}
+
+function taskDoc(r: Record<string, unknown>): FirestoreDoc {
+  const data: Record<string, unknown> = {
+    messageId: r.message_id,
+    sourceUid: r.source_uid,
+    sourceName: r.source_name,
+    assigneeUid: r.assignee_uid,
+    assigneeName: r.assignee_name,
+    text: r.text,
+    status: r.status === 'done' ? 'done' : 'pending',
+    createdAt: msToDate(r.created_at as number),
+    doneAt: msToDate(r.done_at as number | null),
+    updatedAt: msToDate(r.updated_at as number),
+  };
+  return { id: r.task_id as string, data };
 }
 
 function messageDoc(r: Record<string, unknown>): FirestoreDoc {
@@ -765,6 +784,7 @@ export class D1ChatStore implements ChatStore {
       chatMode: ['chat_mode', patch.chatMode === 'vip' ? 'vip' : 'normal'],
       vipSpeakers: ['vip_speakers', patch.vipSpeakers === undefined ? null : JSON.stringify(patch.vipSpeakers)],
       vipUntil: ['vip_until', int(patch.vipUntil)],
+      taskSourceUid: ['task_source_uid', str(patch.taskSourceUid)],
     };
     const set: Array<[string, D1Value]> = [];
     for (const key of Object.keys(patch)) {
@@ -2242,6 +2262,72 @@ export class D1ChatStore implements ChatStore {
       .all<Record<string, unknown>>();
     return results.map(reportDoc);
   }
+  // Room tasks (0015). INSERT OR IGNORE on the task_id PK + the
+  // UNIQUE(room_id, message_id, assignee_uid) index makes creation
+  // idempotent: a retried post-write hook inserts nothing twice.
+  async createRoomTask(
+    roomId: string,
+    taskId: string,
+    data: Record<string, unknown>
+  ): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        'INSERT OR IGNORE INTO room_tasks (task_id, room_id, message_id, source_uid, source_name, assignee_uid, assignee_name, text, status, created_at, done_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(
+        taskId,
+        roomId,
+        str(data.messageId) ?? '',
+        str(data.sourceUid) ?? '',
+        str(data.sourceName) ?? '',
+        str(data.assigneeUid) ?? '',
+        str(data.assigneeName) ?? '',
+        str(data.text) ?? '',
+        data.status === 'done' ? 'done' : 'pending',
+        toMs(data.createdAt) ?? 0,
+        toMs(data.doneAt),
+        toMs(data.updatedAt) ?? toMs(data.createdAt) ?? 0
+      )
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+  async listRoomTasks(roomId: string, limit: number): Promise<FirestoreDoc[]> {
+    const { results } = await this.db
+      .prepare('SELECT * FROM room_tasks WHERE room_id = ? ORDER BY created_at DESC, task_id DESC LIMIT ?')
+      .bind(roomId, limit)
+      .all<Record<string, unknown>>();
+    return results.map(taskDoc);
+  }
+  async getRoomTask(roomId: string, taskId: string): Promise<FirestoreDoc | null> {
+    const row = await this.db
+      .prepare('SELECT * FROM room_tasks WHERE room_id = ? AND task_id = ?')
+      .bind(roomId, taskId)
+      .first<Record<string, unknown>>();
+    return row ? taskDoc(row) : null;
+  }
+  async patchRoomTask(
+    roomId: string,
+    taskId: string,
+    patch: Record<string, unknown>
+  ): Promise<boolean> {
+    const map: Record<string, [string, D1Value]> = {
+      status: ['status', patch.status === 'done' ? 'done' : 'pending'],
+      doneAt: ['done_at', toMs(patch.doneAt)],
+      updatedAt: ['updated_at', toMs(patch.updatedAt)],
+    };
+    const set: Array<[string, D1Value]> = [];
+    for (const key of Object.keys(patch)) {
+      if (map[key]) set.push(map[key]);
+    }
+    return updateRow(this.db, 'room_tasks', set, 'room_id = ? AND task_id = ?', [roomId, taskId]);
+  }
+  async countPendingRoomTasks(roomId: string, assigneeUid: string): Promise<number> {
+    const row = await this.db
+      .prepare("SELECT COUNT(*) AS n FROM room_tasks WHERE room_id = ? AND assignee_uid = ? AND status = 'pending'")
+      .bind(roomId, assigneeUid)
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
   async updateRoomSettingsBundle(
     roomId: string,
     roomPatch: Record<string, unknown>,
@@ -2260,6 +2346,7 @@ export class D1ChatStore implements ChatStore {
         chatMode: ['chat_mode', roomPatch.chatMode === 'vip' ? 'vip' : 'normal'],
         vipSpeakers: ['vip_speakers', roomPatch.vipSpeakers === undefined ? null : JSON.stringify(roomPatch.vipSpeakers)],
         vipUntil: ['vip_until', int(roomPatch.vipUntil)],
+        taskSourceUid: ['task_source_uid', str(roomPatch.taskSourceUid)],
         updatedAt: ['updated_at', toMs(roomPatch.updatedAt)],
       };
       for (const key of Object.keys(roomPatch)) {
@@ -2355,6 +2442,11 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM room_reports WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM rooms WHERE room_id = ?').bind(roomId),
     ]);
+    // Room tasks die with the room (0015); guarded so a pre-migration
+    // DB (partial-schema tests) never fails the cascade.
+    try {
+      await this.db.prepare('DELETE FROM room_tasks WHERE room_id = ?').bind(roomId).run();
+    } catch { /* pre-0015 schema: no tasks table */ }
     return counts;
   }
 
@@ -2491,6 +2583,15 @@ export class D1ChatStore implements ChatStore {
           ]
         : []),
     ]);
+    // Room tasks (0015): the deleted user's tasks (assigned to or
+    // sourced from them) die with the account, and no room keeps
+    // pointing at them as task source. Guarded for pre-0015 schemas.
+    try {
+      await this.db.batch([
+        this.db.prepare('DELETE FROM room_tasks WHERE assignee_uid = ? OR source_uid = ?').bind(uid, uid),
+        this.db.prepare('UPDATE rooms SET task_source_uid = NULL WHERE task_source_uid = ?').bind(uid),
+      ]);
+    } catch { /* pre-0015 schema: no tasks table/column */ }
     return counts;
   }
 }

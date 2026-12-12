@@ -33,6 +33,18 @@ describe('kv store in D1', () => {
     expect((await kv.list({ prefix: 'notify:' })).keys).toEqual([]);
   });
 
+  test('list prefix with _ matches literally, not as LIKE wildcard', async () => {
+    const db = createSqliteD1(schema);
+    const kv = resolveKv({ CHAT_DB: db })!;
+    await kv.put('room_latest:abc', '1');
+    await kv.put('roomXlatest:zzz', '1');
+    await kv.put('inbox:inbox_1:event:e1', '1');
+    const listed = await kv.list({ prefix: 'room_latest:' });
+    expect(listed.keys.map((k) => k.name)).toEqual(['room_latest:abc']);
+    const inbox = await kv.list({ prefix: 'inbox:inbox_1:event:' });
+    expect(inbox.keys.map((k) => k.name)).toEqual(['inbox:inbox_1:event:e1']);
+  });
+
   test('no D1 binding falls back to real KV', () => {
     const kv = { get: async () => null, put: async () => {} };
     expect(resolveKv({ VISITS_KV: kv })).toBe(kv);

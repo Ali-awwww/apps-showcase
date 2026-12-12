@@ -2464,6 +2464,10 @@ export interface RoomVersion {
   vipSpeakers: string[];
   // VIP auto-expiry (0014): ISO end time while VIP is active, else null.
   vipUntil: string | null;
+  // Room tasks (0015): designated task source uid (null = off) and
+  // the caller's pending-task count for the «مهامي» badge.
+  taskSourceUid: string | null;
+  myPendingTaskCount: number;
 }
 
 export async function updateRoomChatMode(
@@ -2480,6 +2484,127 @@ export async function updateRoomChatMode(
     ...deps,
   });
   return { vipUntil: typeof payload.vipUntil === 'string' ? payload.vipUntil : null };
+}
+
+// --- Room tasks (0015) -------------------------------------------------------
+// The creator designates a task source; that member's @mentions
+// become tasks for the mentioned members. «مهامي» lists the
+// caller's tasks; the creator and the task source also get every
+// task with its completion status (allTasks, null for others).
+
+export interface RoomTaskRecord {
+  id: string;
+  messageId: string;
+  sourceUid: string;
+  sourceName: string;
+  assigneeUid: string;
+  assigneeName: string;
+  text: string;
+  status: 'pending' | 'done';
+  createdAt: Date | null;
+  doneAt: Date | null;
+}
+
+export interface RoomTasksResult {
+  taskSourceUid: string | null;
+  isCreator: boolean;
+  isTaskSource: boolean;
+  myTasks: RoomTaskRecord[];
+  myPendingCount: number;
+  allTasks: RoomTaskRecord[] | null;
+}
+
+function roomTaskFromPayload(raw: unknown): RoomTaskRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || !r.id) return null;
+  return {
+    id: r.id,
+    messageId: typeof r.messageId === 'string' ? r.messageId : '',
+    sourceUid: typeof r.sourceUid === 'string' ? r.sourceUid : '',
+    sourceName: typeof r.sourceName === 'string' ? r.sourceName : '',
+    assigneeUid: typeof r.assigneeUid === 'string' ? r.assigneeUid : '',
+    assigneeName: typeof r.assigneeName === 'string' ? r.assigneeName : '',
+    text: typeof r.text === 'string' ? r.text : '',
+    status: r.status === 'done' ? 'done' : 'pending',
+    createdAt: toDateOrNull(r.createdAt),
+    doneAt: r.status === 'done' ? toDateOrNull(r.doneAt) : null,
+  };
+}
+
+function roomTaskListFromPayload(raw: unknown): RoomTaskRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(roomTaskFromPayload)
+    .filter((t): t is RoomTaskRecord => t !== null);
+}
+
+export async function listRoomTasks(
+  roomId: string,
+  deps?: ApiFetchDeps
+): Promise<RoomTasksResult> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/tasks`, {
+    method: 'GET',
+    ...deps,
+  });
+  return {
+    taskSourceUid:
+      typeof payload.taskSourceUid === 'string' && payload.taskSourceUid
+        ? payload.taskSourceUid
+        : null,
+    isCreator: payload.isCreator === true,
+    isTaskSource: payload.isTaskSource === true,
+    myTasks: roomTaskListFromPayload(payload.myTasks),
+    myPendingCount:
+      typeof payload.myPendingCount === 'number' ? payload.myPendingCount : 0,
+    allTasks: Array.isArray(payload.allTasks)
+      ? roomTaskListFromPayload(payload.allTasks)
+      : null,
+  };
+}
+
+export async function setRoomTaskStatus(
+  roomId: string,
+  taskId: string,
+  status: 'done' | 'pending',
+  deps?: ApiFetchDeps
+): Promise<RoomTaskRecord> {
+  const validRoomId = assertValidRoomId(roomId);
+  const validTaskId = taskId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validTaskId)) {
+    throw new Error('معرّف المهمة غير صالح.');
+  }
+  requireAuth(deps);
+  const payload = await apiFetch(
+    `/api/rooms/${validRoomId}/tasks/${validTaskId}`,
+    { method: 'PATCH', body: { status }, ...deps }
+  );
+  const task = roomTaskFromPayload(payload.task);
+  if (!task) throw new Error('تعذر تحديث المهمة حالياً.');
+  return task;
+}
+
+// Creator only (server-enforced): designate/clear the task source.
+export async function updateRoomTaskSource(
+  roomId: string,
+  taskSourceUid: string | null,
+  deps?: ApiFetchDeps
+): Promise<{ taskSourceUid: string | null }> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/settings`, {
+    method: 'PATCH',
+    body: { taskSourceUid },
+    ...deps,
+  });
+  return {
+    taskSourceUid:
+      typeof payload.taskSourceUid === 'string' && payload.taskSourceUid
+        ? payload.taskSourceUid
+        : null,
+  };
 }
 
 export async function getRoomVersion(
@@ -2512,6 +2637,15 @@ export async function getRoomVersion(
       ? (payload.vipSpeakers as unknown[]).filter((x): x is string => typeof x === 'string')
       : [],
     vipUntil: typeof payload.vipUntil === 'string' ? payload.vipUntil : null,
+    // Room tasks (0015): older servers omit both — null/0 = off/none.
+    taskSourceUid:
+      typeof payload.taskSourceUid === 'string' && payload.taskSourceUid
+        ? payload.taskSourceUid
+        : null,
+    myPendingTaskCount:
+      typeof payload.myPendingTaskCount === 'number'
+        ? payload.myPendingTaskCount
+        : 0,
     typing: Array.isArray(payload.typing)
       ? (payload.typing as Record<string, unknown>[])
           .filter((t) => typeof t.memberId === 'string')
