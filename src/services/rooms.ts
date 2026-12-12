@@ -2400,6 +2400,24 @@ export interface RoomVersion {
   // SPEC-TYPING-1.0.0 §3.3: who is typing now (always present,
   // possibly empty) — rides the same 5 s version tick.
   typing: RoomTypingEntry[];
+  // Chat modes (0012): rides the version tick.
+  chatMode: 'normal' | 'vip';
+  vipSpeakers: string[];
+}
+
+export async function updateRoomChatMode(
+  roomId: string,
+  chatMode: 'normal' | 'vip',
+  vipSpeakers: string[],
+  deps?: ApiFetchDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  await apiFetch(`/api/rooms/${validRoomId}/settings`, {
+    method: 'PATCH',
+    body: { chatMode, vipSpeakers },
+    ...deps,
+  });
 }
 
 export async function getRoomVersion(
@@ -2427,6 +2445,10 @@ export async function getRoomVersion(
         ? payload.latestMessageTs
         : null,
     // SPEC-TYPING-1.0.0 §3.3: older servers omit it — [] means "nobody typing".
+    chatMode: payload.chatMode === 'vip' ? 'vip' : 'normal',
+    vipSpeakers: Array.isArray(payload.vipSpeakers)
+      ? (payload.vipSpeakers as unknown[]).filter((x): x is string => typeof x === 'string')
+      : [],
     typing: Array.isArray(payload.typing)
       ? (payload.typing as Record<string, unknown>[])
           .filter((t) => typeof t.memberId === 'string')

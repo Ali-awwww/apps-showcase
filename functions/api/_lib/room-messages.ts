@@ -789,6 +789,15 @@ async function beginWriteOp(
   if (profile && profile.data.status === 'suspended') {
     return { ok: false, result: writeError(403, 'الحساب موقوف حالياً.') };
   }
+  // Chat modes (0012): VIP = all read, only creator-chosen speakers
+  // send. Applies to send only (dailyCap path), web + bot token alike;
+  // creator always may speak. Edit/delete unchanged.
+  if (opts.dailyCap && room.data.chatMode === 'vip' && room.data.creatorUid !== caller.uid) {
+    const speakers = Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [];
+    if (!speakers.includes(caller.uid)) {
+      return { ok: false, result: writeError(403, 'الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط، وأنت تقرأ فقط.') };
+    }
+  }
   return {
     ok: true,
     ctx: { store, kv, caller, roomId, room, roomName, profile, nowMs, dailyCapKey, dailyCount },

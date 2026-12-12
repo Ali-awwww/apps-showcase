@@ -435,7 +435,7 @@ export async function getRoomVersion(
     }
     return {
       status: 200,
-      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing },
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: room.data.chatMode === 'vip' ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [] },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
@@ -1622,6 +1622,35 @@ export async function updateRoomSettings(
       }
       patch.code = code;
     }
+    // Chat modes (0012): only the creator switches mode/speakers —
+    // a developer who is not the creator cannot (Ali's rule).
+    let modeChanged = false;
+    if (body?.chatMode !== undefined || body?.vipSpeakers !== undefined) {
+      if (room.data.creatorUid !== uid) {
+        return err(403, 'وضع المحادثة لمنشئ الغرفة فقط.');
+      }
+      if (body?.chatMode !== undefined) {
+        if (body.chatMode !== 'normal' && body.chatMode !== 'vip') {
+          return err(400, 'وضع المحادثة غير صالح.');
+        }
+        patch.chatMode = body.chatMode;
+        modeChanged = true;
+      }
+      if (body?.vipSpeakers !== undefined) {
+        if (!Array.isArray(body.vipSpeakers) || body.vipSpeakers.length > 50 ||
+            body.vipSpeakers.some((x) => typeof x !== 'string' || !ID_PATTERN.test(x))) {
+          return err(400, 'قائمة المتكلمين غير صالحة.');
+        }
+        const speakers = [...new Set(body.vipSpeakers as string[])];
+        const members = await store.listRoomMembers(roomId);
+        const approvedUids = new Set(members.filter((m) => m.data.status === 'approved' && typeof m.data.userId === 'string').map((m) => m.data.userId as string));
+        if (speakers.some((x) => !approvedUids.has(x))) {
+          return err(400, 'المتكلم يجب أن يكون عضواً معتمداً في الغرفة.');
+        }
+        patch.vipSpeakers = speakers;
+        modeChanged = true;
+      }
+    }
     if (body?.ranks !== undefined) {
       if (!Array.isArray(body.ranks)) {
         return err(400, 'قائمة الرتب غير صالحة.');
@@ -1642,13 +1671,23 @@ export async function updateRoomSettings(
       proofId,
       {
         creatorToken,
-        action: 'update_room_settings',
+        action: modeChanged ? 'chat_mode_changed' : 'update_room_settings',
         targetId: roomId,
         ts: new Date(nowMs),
       }
     );
     if (!ok) return err(503, 'تعذر تحديث إعدادات الغرفة حالياً.');
-    return { status: 200, payload: { ok: true, updated: true } };
+    if (modeChanged) {
+      try {
+        await store.createDeveloperLog(generateMessageId(), {
+          developerUid: uid, action: 'chat_mode_changed', targetType: 'room',
+          targetId: roomId,
+          details: JSON.stringify({ chatMode: patch.chatMode ?? room.data.chatMode ?? 'normal', vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [] }),
+          ts: new Date(nowMs),
+        });
+      } catch { /* audit best-effort */ }
+    }
+    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? room.data.chatMode ?? 'normal', vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [] } : {}) } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث إعدادات الغرفة حالياً.');
     throw e;

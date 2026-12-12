@@ -122,6 +122,15 @@ function roomDoc(r: Record<string, unknown>): FirestoreDoc {
   data.membersVersion = typeof r.members_version === 'number' ? r.members_version : 0;
   // F-QA2-1: 0002 column; absent on a pre-migration DB → 0.
   data.messagesVersion = typeof r.messages_version === 'number' ? r.messages_version : 0;
+  // Chat modes (0012): absent on a pre-migration DB -> normal, no speakers.
+  data.chatMode = r.chat_mode === 'vip' ? 'vip' : 'normal';
+  data.vipSpeakers = [];
+  if (typeof r.vip_speakers === 'string' && r.vip_speakers) {
+    try {
+      const parsed = JSON.parse(r.vip_speakers);
+      if (Array.isArray(parsed)) data.vipSpeakers = parsed.filter((x) => typeof x === 'string');
+    } catch { /* keep [] on corrupt JSON */ }
+  }
   return { id: r.room_id as string, data };
 }
 
@@ -731,6 +740,8 @@ export class D1ChatStore implements ChatStore {
       membersVersion: ['members_version', int(patch.membersVersion)],
       // F-QA2-1: same mapping as membersVersion, for the seam.
       messagesVersion: ['messages_version', int(patch.messagesVersion)],
+      chatMode: ['chat_mode', patch.chatMode === 'vip' ? 'vip' : 'normal'],
+      vipSpeakers: ['vip_speakers', patch.vipSpeakers === undefined ? null : JSON.stringify(patch.vipSpeakers)],
     };
     const set: Array<[string, D1Value]> = [];
     for (const key of Object.keys(patch)) {
@@ -2200,6 +2211,8 @@ export class D1ChatStore implements ChatStore {
         description: ['description', str(roomPatch.description)],
         code: ['code', str(roomPatch.code)],
         ranks: ['ranks', roomPatch.ranks === undefined ? null : JSON.stringify(roomPatch.ranks)],
+        chatMode: ['chat_mode', roomPatch.chatMode === 'vip' ? 'vip' : 'normal'],
+        vipSpeakers: ['vip_speakers', roomPatch.vipSpeakers === undefined ? null : JSON.stringify(roomPatch.vipSpeakers)],
         updatedAt: ['updated_at', toMs(roomPatch.updatedAt)],
       };
       for (const key of Object.keys(roomPatch)) {

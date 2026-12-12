@@ -822,6 +822,7 @@ async function startServer() {
       '0009_member_type_media_duration',
       '0010_inbox_records',
       '0011_release_cache',
+      '0012_room_chat_mode',
     ]
       .map((m) => fs.readFileSync(path.join(__dirname, 'migrations', `${m}.sql`), 'utf-8'))
       .join('\n');

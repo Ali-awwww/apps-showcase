@@ -150,6 +150,7 @@ import {
   subscribeRoomMessages,
   subscribeRoomPresence,
   subscribeRoomPublicInfo,
+  updateRoomChatMode,
   updateOwnRoomMemberProfile,
   upsertRoomPresence,
   verifyRoomCodeAndFetchMembers,
@@ -463,6 +464,11 @@ export function RoomPage({
   // SPEC-TYPING-1.0.0 §4.3: who is typing, from the 5 s version tick
   // (onVersion stores it on every tick, membersVersion or not).
   const [typingList, setTypingList] = useState<RoomTypingEntry[]>([]);
+  // Chat modes (0012)
+  const [chatMode, setChatMode] = useState<'normal' | 'vip'>('normal');
+  const [vipSpeakers, setVipSpeakers] = useState<string[]>([]);
+  const [chatModeBusy, setChatModeBusy] = useState(false);
+  const [chatModeError, setChatModeError] = useState<string | null>(null);
   const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
   const lastSyncedProfileSigRef = useRef<string | null>(null);
   // SPEC-JOINCODE-1.0.0 D9: a verified code whose owner still needs
@@ -959,6 +965,8 @@ export function RoomPage({
           // version tick — stored even on the first tick, before the
           // membersVersion baseline below returns early.
           setTypingList(version.typing ?? []);
+          setChatMode(version.chatMode ?? 'normal');
+          setVipSpeakers(version.vipSpeakers ?? []);
           if (lastMembersVersion === null) {
             lastMembersVersion = version.membersVersion;
             return;
@@ -2836,6 +2844,9 @@ export function RoomPage({
         <span className="block text-xs text-slate-400 font-mono-tabular">
           {partitionedMembers.all.length} عضو ·{' '}
           {partitionedMembers.online.length} متواجد
+          {chatMode === 'vip' && (
+            <span className="ms-2 inline-flex items-center rounded-md bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 text-[11px] font-bold text-amber-200">وضع VIP</span>
+          )}
         </span>
       </button>
       <button
@@ -2968,6 +2979,17 @@ export function RoomPage({
   // SPEC-TYPING-1.0.0 §4.3/§5: the visible typists — everyone except
   // the viewer, still within TTL. presenceNowMs re-ticks every 15 s,
   // so an expired beat drops off even between version ticks.
+  const myUid = authSession.user?.uid ?? null;
+  const vipReadOnly = chatMode === 'vip' && !isCreatorActive && !(myUid && vipSpeakers.includes(myUid));
+  const handleChatModeChange = async (mode: 'normal' | 'vip', speakers: string[]) => {
+    setChatModeBusy(true); setChatModeError(null);
+    try {
+      await updateRoomChatMode(roomId, mode, speakers);
+      setChatMode(mode); setVipSpeakers(speakers);
+    } catch (e) {
+      setChatModeError(e instanceof Error ? e.message : 'تعذر تغيير وضع المحادثة.');
+    } finally { setChatModeBusy(false); }
+  };
   const typingText = formatTypingText(
     visibleTypingNames(typingList, activeMember?.id, presenceNowMs)
   );
@@ -3617,6 +3639,11 @@ export function RoomPage({
           </div>
         ) : (
         <div className="space-y-1.5">
+          {vipReadOnly && (
+            <p role="status" className="rounded-xl p-3 bg-amber-950/40 border border-amber-400/40 text-amber-100 text-sm">
+              الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط، وأنت تقرأ فقط.
+            </p>
+          )}
           <label
             htmlFor="chat-message-text"
             className="block text-xs sm:text-sm font-semibold text-slate-200"
@@ -3657,6 +3684,7 @@ export function RoomPage({
                     : 'اكتب رسالتك هنا...'
                 }
                 required={!pendingMedia}
+                disabled={vipReadOnly}
                 className="w-full min-h-[46px] pe-24 ps-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
               />
               {/* SPEC-CHATSCREEN R2.3: attach is an icon INSIDE the input
@@ -3668,7 +3696,7 @@ export function RoomPage({
                   <button
                     type="button"
                     onClick={() => mediaInputRef.current?.click()}
-                    disabled={isSending}
+                    disabled={isSending || vipReadOnly}
                     aria-label="إرفاق"
                     title="إرفاق"
                     className="absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-60"
@@ -3682,7 +3710,7 @@ export function RoomPage({
                   <button
                     type="button"
                     onClick={() => void handleStartRecording()}
-                    disabled={isSending || pendingMedia !== null}
+                    disabled={isSending || pendingMedia !== null || vipReadOnly}
                     aria-label="تسجيل رسالة صوتية"
                     title="تسجيل رسالة صوتية"
                     className="absolute end-12 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-40"
@@ -3693,7 +3721,7 @@ export function RoomPage({
             </div>
             <button
               type="submit"
-              disabled={isSending}
+              disabled={isSending || vipReadOnly}
               className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <Send className="w-4 h-4" aria-hidden="true" />
@@ -3938,6 +3966,33 @@ export function RoomPage({
         </section>
 
         {shareSection}
+
+        {isCreatorActive && (
+          <section aria-label="وضع المحادثة" className="cyber-card rounded-2xl p-5 sm:p-6 space-y-3">
+            <h2 className="font-display font-bold text-base sm:text-lg text-white">وضع المحادثة</h2>
+            <p className="text-sm text-slate-300">العادي: الكل يقرأ ويتكلم. VIP: الكل يقرأ، والكلام لمن تختاره فقط (وأنت دائماً).</p>
+            <div className="flex gap-2">
+              <button type="button" disabled={chatModeBusy} onClick={() => void handleChatModeChange('normal', vipSpeakers)}
+                className={`min-h-[44px] px-4 rounded-xl font-bold text-sm border ${chatMode === 'normal' ? 'bg-sky-500 text-white border-sky-400' : 'border-sky-400/30 text-sky-200'}`}>عادي</button>
+              <button type="button" disabled={chatModeBusy} onClick={() => void handleChatModeChange('vip', vipSpeakers)}
+                className={`min-h-[44px] px-4 rounded-xl font-bold text-sm border ${chatMode === 'vip' ? 'bg-amber-500 text-white border-amber-400' : 'border-amber-400/30 text-amber-200'}`}>وضع VIP</button>
+            </div>
+            {chatMode === 'vip' && (
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-slate-200">من يحق له الكلام؟</p>
+                {members.filter((m) => m.status === 'approved' && m.userId && !m.isCreator).map((m) => (
+                  <label key={m.id} className="flex items-center gap-2.5 min-h-[44px] rounded-xl border border-sky-400/20 px-3 text-sm text-slate-100">
+                    <input type="checkbox" className="w-5 h-5" disabled={chatModeBusy}
+                      checked={vipSpeakers.includes(m.userId as string)}
+                      onChange={(e) => void handleChatModeChange('vip', e.target.checked ? [...vipSpeakers, m.userId as string] : vipSpeakers.filter((x) => x !== m.userId))} />
+                    <span>{m.name}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+            {chatModeError && <p role="alert" className="text-sm text-rose-200">{chatModeError}</p>}
+          </section>
+        )}
 
         <RoomMembersPanel
           entries={partitionedMembers.all}
