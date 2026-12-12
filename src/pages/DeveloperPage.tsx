@@ -3,6 +3,7 @@ import {
   Ban,
   CheckCircle2,
   ClipboardList,
+  Flag,
   KeyRound,
   MessageSquare,
   RefreshCw,
@@ -38,13 +39,16 @@ import {
   developerSetAccountStatus,
   developerUpdateRoomSettings,
   fetchDeveloperDashboardData,
+  fetchDeveloperReports,
   fetchDeveloperRoomMessages,
+  formatReportReasonLabel,
   filterDeveloperAccounts,
   filterDeveloperRooms,
   formatDeveloperActionLabel,
   DeveloperDeleteUserBlockedError,
   type DeveloperDashboardData,
   type DeveloperLogAction,
+  type DeveloperReportsData,
   type DeveloperRoomSummary,
   type DeveloperUserSummary,
 } from '../services/developer';
@@ -63,7 +67,7 @@ interface DeveloperPageProps {
   onBackHome: () => void;
 }
 
-type DeveloperTab = 'rooms' | 'accounts' | 'logs' | 'bot-tokens';
+type DeveloperTab = 'rooms' | 'accounts' | 'reports' | 'logs' | 'bot-tokens';
 
 // SPEC-DELUSER-FIX2 R5 — build stamp, injected by Vite at build time
 // (vite.config.ts `define`). The typeof guard keeps bun test / plain
@@ -140,6 +144,9 @@ export function DeveloperPage({
 
   const [activeTab, setActiveTab] = useState<DeveloperTab>('rooms');
   const [data, setData] = useState<DeveloperDashboardData | null>(null);
+  const [reportsData, setReportsData] =
+    useState<DeveloperReportsData | null>(null);
+  const [reportsError, setReportsError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{
@@ -241,8 +248,22 @@ export function DeveloperPage({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const next = await fetchDeveloperDashboardData();
+      const [next, nextReports] = await Promise.all([
+        fetchDeveloperDashboardData(),
+        // Reports load beside the dashboard for the tab badge; a
+        // reports failure never blocks the rest of the dashboard.
+        fetchDeveloperReports().catch((err) => {
+          setReportsError(
+            extractReadableError(err, 'تعذر تحميل البلاغات.')
+          );
+          return null;
+        }),
+      ]);
       setData(next);
+      if (nextReports) {
+        setReportsData(nextReports);
+        setReportsError(null);
+      }
       return true;
     } catch (err) {
       setLoadError(
@@ -708,7 +729,7 @@ export function DeveloperPage({
       <div
         role="tablist"
         aria-label="أقسام غرفة تحكم المطور"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
+        className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
       >
         <button
           type="button"
@@ -746,6 +767,29 @@ export function DeveloperPage({
           {data && (
             <span className="font-mono-tabular text-xs opacity-80">
               ({data.accounts.length})
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'reports'}
+          onClick={() => setActiveTab('reports')}
+          className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors ${
+            activeTab === 'reports'
+              ? 'bg-[#00b4ff] text-[#030712]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <Flag className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>البلاغات</span>
+          {reportsData && reportsData.total > 0 && (
+            <span
+              aria-label={`${reportsData.total} بلاغ`}
+              className="min-w-[20px] px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[11px] font-bold font-mono-tabular leading-none"
+            >
+              {reportsData.total}
             </span>
           )}
         </button>
@@ -1319,6 +1363,80 @@ export function DeveloperPage({
                         <span dir="ltr" className="font-mono-tabular">
                           @{entry.developerUsername}
                         </span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {/* REPORTS TAB */}
+          {activeTab === 'reports' && (
+            <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-sky-400/15">
+                <h2 className="font-display text-xl font-bold text-white">
+                  بلاغات الغرف
+                </h2>
+                <span className="text-xs text-slate-400 font-mono-tabular">
+                  {reportsData ? `${reportsData.total} بلاغ` : '—'}
+                </span>
+              </div>
+
+              {reportsError ? (
+                <p role="alert" className="text-sm text-rose-200 text-center py-6">
+                  {reportsError}
+                </p>
+              ) : !reportsData ? (
+                <p className="text-sm text-slate-400 text-center py-6">
+                  جاري تحميل البلاغات...
+                </p>
+              ) : reportsData.reports.length === 0 ? (
+                <p className="text-sm text-slate-400 text-center py-6">
+                  لا توجد بلاغات حتى الآن.
+                </p>
+              ) : (
+                <ul className="space-y-3">
+                  {reportsData.reports.map((report) => (
+                    <li
+                      key={report.id}
+                      className="rounded-xl bg-[#050d20]/90 border border-sky-400/20 p-4 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-lg border text-xs font-bold bg-rose-950/60 border-rose-400/40 text-rose-200">
+                            {formatReportReasonLabel(report.reason)}
+                          </span>
+                          <span className="font-display font-bold text-sm text-white">
+                            {report.roomName}
+                          </span>
+                        </div>
+                        <span className="text-xs text-slate-400 font-mono-tabular">
+                          {formatDateTime(report.createdAt)}
+                        </span>
+                      </div>
+
+                      {report.message && (
+                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                          <span className="text-slate-400">
+                            الرسالة المُبلَّغ عنها
+                            {report.message.senderName
+                              ? ` من ${report.message.senderName}`
+                              : ''}
+                            :{' '}
+                          </span>
+                          {report.message.text || '(بدون نص)'}
+                        </p>
+                      )}
+
+                      {report.details && (
+                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                          ملاحظة المُبلِّغ: {report.details}
+                        </p>
+                      )}
+
+                      <p className="text-[11px] text-slate-500">
+                        أبلغ بواسطة: {report.reporterName || 'عضو'}
                       </p>
                     </li>
                   ))}

@@ -83,6 +83,35 @@ self.addEventListener('push', (event) => {
   }
   const roomId = typeof data.roomId === 'string' ? data.roomId : '';
   if (!roomId) return;
+  // Developer report alert: its own grouped notification (never
+  // folded into the room's message count), opening the developer
+  // dashboard reports tab on click.
+  if (data.kind === 'room-report') {
+    const reportRoomName = typeof data.roomName === 'string' ? data.roomName : '';
+    const reporterName = typeof data.reporterName === 'string' ? data.reporterName : '';
+    const reasonLabels = {
+      spam: 'رسائل مزعجة',
+      abuse: 'إساءة',
+      inappropriate: 'محتوى غير لائق',
+      other: 'سبب آخر',
+    };
+    const reasonLabel = reasonLabels[data.reason] || 'بلاغ';
+    event.waitUntil(
+      self.registration.showNotification('بلاغ جديد', {
+        body:
+          `${reasonLabel} في غرفة «${reportRoomName || 'غرفة'}»` +
+          (reporterName ? ` — أبلغ بواسطة ${reporterName}` : ''),
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: 'dev-reports',
+        renotify: true,
+        silent: false,
+        timestamp: Date.now(),
+        data: { url: '/#/developer' },
+      })
+    );
+    return;
+  }
   const messageId = typeof data.messageId === 'string' ? data.messageId : '';
   const senderName = typeof data.senderName === 'string' ? data.senderName : '';
   const roomName = typeof data.roomName === 'string' ? data.roomName : '';

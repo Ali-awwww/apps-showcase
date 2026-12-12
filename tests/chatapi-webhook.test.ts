@@ -43,6 +43,19 @@ describe('isPublicHttpsWebhookUrl (SSRF guard)', () => {
     expect(isPublicHttpsWebhookUrl('not a url')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://example')).toBe(false);
   });
+
+  test('rejects IPv6 ranges beyond the literal prefixes', () => {
+    // Unique-local fc00::/7, link-local fe80::/10, IPv4-mapped, unspecified.
+    expect(isPublicHttpsWebhookUrl('https://[fd12:3456::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[fc00::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[fe90::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[febf::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[::ffff:127.0.0.1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[::ffff:7f00:1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[::]/hook')).toBe(false);
+    // A public IPv6 literal still passes.
+    expect(isPublicHttpsWebhookUrl('https://[2606:4700:4700::1111]/hook')).toBe(true);
+  });
 });
 
 describe('deliverWebhookOnce', () => {

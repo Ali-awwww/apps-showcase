@@ -1906,6 +1906,51 @@ export function RoomPage({
             : undefined,
         { memberType: joinRequestMemberType }
       );
+      // Already an approved member: the server answered kind:'joined'
+      // instead of a pending request — unlock the room at once. The
+      // live member record carries the current room code the unlocked
+      // subscriptions need; a code verified earlier is the fallback.
+      if (result.kind === 'joined' && result.memberId) {
+        const member = await getRoomMemberById(roomId, result.memberId);
+        const liveCode = normalizeRoomCode(
+          member?.roomCode || verifiedCode || ''
+        );
+        if (liveCode) setVerifiedCode(liveCode);
+        saveVisitorSessionForRoom({
+          roomId,
+          code: liveCode,
+          memberId: result.memberId,
+          memberName: member?.name || trimmedName,
+          status: 'approved',
+        });
+        setPendingRequestId(null);
+        setActiveMember(
+          member ?? {
+            id: result.memberId,
+            name: trimmedName,
+            status: 'approved',
+            roomCode: liveCode,
+            isCreator: false,
+            userId: authSession.user?.uid,
+            memberType: joinRequestMemberType,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }
+        );
+        if (authSession.user) {
+          void upsertUserRoomEntry(authSession.user.uid, {
+            roomId,
+            roomName: result.room?.name || roomInfo?.name || roomId,
+            role: 'member',
+            roomCode: liveCode,
+            memberId: result.memberId,
+            memberName: member?.name || trimmedName,
+          });
+        }
+        setGateStep('unlocked');
+        void maybeAskPushPermission();
+        return;
+      }
       const requestId = result.requestId;
       if (!requestId) {
         throw new Error('تعذر إرسال طلب الدخول حالياً.');

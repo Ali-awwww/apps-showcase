@@ -290,6 +290,93 @@ export async function getDevDashboard(
   }
 }
 
+
+// --- GET /api/dev/reports ---------------------------------------------------------------------------
+// Every room report across all rooms, developer only, newest first.
+// Reports live per room (listReports), so this walks the admin room
+// list (same 300-room cap as the dashboard) and aggregates; `total`
+// is the true count for the tab badge, the returned page is capped
+// by ?limit= (default 100, max 300). Rows carry the reporter NAME
+// only — the reporter uid never leaves the server, same rule as the
+// creator's per-room list. The reported message's sender + text ride
+// along (best effort) so the developer can judge without opening
+// the room; a deleted message simply omits them.
+export async function getDevReports(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: DevApiDeps = {},
+  query?: Record<string, string | string[] | undefined>
+): Promise<DevApiResult> {
+  try {
+    const dev = await requireDeveloper(env, authHeader, deps);
+    if (!dev.ok) return dev.result;
+    const { store } = dev;
+    const limit = parsePageLimit(query, 'limit', 100, 300);
+    const rooms = await store.listRoomsAdmin(300);
+    const all: Array<{
+      id: string;
+      roomId: string;
+      roomName: string;
+      messageId: string;
+      reporterName: string;
+      reason: string;
+      details?: string;
+      createdAt: string | null;
+      createdMs: number;
+    }> = [];
+    for (const room of rooms) {
+      const reports = await store.listReports(room.id);
+      for (const r of reports) {
+        const d = r.data;
+        all.push({
+          id: r.id,
+          roomId: room.id,
+          roomName: typeof room.data.name === 'string' ? room.data.name : room.id,
+          messageId: typeof d.messageId === 'string' ? d.messageId : '',
+          reporterName: typeof d.reporterName === 'string' ? d.reporterName : '',
+          reason: typeof d.reason === 'string' ? d.reason : '',
+          ...(typeof d.details === 'string' && d.details
+            ? { details: d.details }
+            : {}),
+          createdAt: iso(d.createdAt),
+          createdMs: docTsMs(r, 'createdAt'),
+        });
+      }
+    }
+    all.sort((a, b) => b.createdMs - a.createdMs || (a.id < b.id ? 1 : -1));
+    const page = all.slice(0, limit);
+    const reports = [];
+    for (const row of page) {
+      const { createdMs: _createdMs, ...rest } = row;
+      let message: { senderName: string; text: string } | undefined;
+      if (row.messageId) {
+        try {
+          const doc = await store.getMessage(row.roomId, row.messageId);
+          if (doc) {
+            message = {
+              senderName:
+                typeof doc.data.senderName === 'string'
+                  ? doc.data.senderName
+                  : '',
+              text: typeof doc.data.text === 'string' ? doc.data.text : '',
+            };
+          }
+        } catch {
+          // Best effort enrichment only.
+        }
+      }
+      reports.push({ ...rest, ...(message ? { message } : {}) });
+    }
+    return {
+      status: 200,
+      payload: { ok: true, total: all.length, reports },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل البلاغات حالياً.');
+    throw e;
+  }
+}
+
 // --- GET /api/dev/rooms/{id}/messages ----------------------------------------------------------
 export async function getDevRoomMessages(
   env: any,

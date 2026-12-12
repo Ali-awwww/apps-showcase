@@ -992,7 +992,8 @@ export function resolveCreatorDirectEntry(args: {
 // --- Join by code / join requests (SPEC-JOINCODE-1.0.0) ------------------
 // The room code IS the invitation: a valid code joins directly
 // (joinRoomByCode → kind:'joined'), a body without a code is only a
-// join request (submitJoinRequest → kind:'pending'). Both hit the same
+// join request (submitJoinRequest → kind:'pending', or kind:'joined'
+// when the caller is already an approved member). Both hit the same
 // unified endpoint POST /api/rooms/{id}/join-requests; the server
 // re-verifies the code and resolves the icon (D2, §4.1 step 7).
 
@@ -1243,6 +1244,39 @@ export async function submitJoinRequest(
     ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     ...(deps?.getIdToken ? { getIdToken: deps.getIdToken } : {}),
   });
+  // Already an approved member: the server answers kind:'joined'
+  // (own-membership gate) instead of creating a pending request.
+  // Save an approved session — keeping any code already stored for
+  // this room — and let the caller unlock the room at once.
+  if (payload.kind === 'joined') {
+    const memberId =
+      typeof payload.memberId === 'string' ? payload.memberId : '';
+    if (!memberId) {
+      throw new Error('تعذّر إرسال طلب الانضمام حالياً.');
+    }
+    const room =
+      payload.room && typeof payload.room === 'object'
+        ? (payload.room as Record<string, unknown>)
+        : null;
+    saveVisitorSessionForRoom({
+      roomId: validRoomId,
+      code: getVisitorSessionForRoom(validRoomId)?.code ?? '',
+      memberId,
+      memberName: name,
+      status: 'approved',
+    });
+    return {
+      kind: 'joined',
+      memberId,
+      room: {
+        id: typeof room?.id === 'string' ? room.id : validRoomId,
+        name:
+          typeof room?.name === 'string'
+            ? room.name
+            : roomName?.trim() || validRoomId,
+      },
+    };
+  }
   const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
   if (!requestId) {
     throw new Error('تعذّر إرسال طلب الانضمام حالياً.');

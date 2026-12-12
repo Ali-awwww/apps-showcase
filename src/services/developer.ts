@@ -371,6 +371,79 @@ export async function fetchDeveloperDashboardData(
   };
 }
 
+export interface DeveloperReportRecord {
+  id: string;
+  roomId: string;
+  roomName: string;
+  messageId: string;
+  reporterName: string;
+  reason: string;
+  details: string | null;
+  createdAt: Date | null;
+  message: { senderName: string; text: string } | null;
+}
+
+export interface DeveloperReportsData {
+  total: number;
+  reports: DeveloperReportRecord[];
+}
+
+export function formatReportReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'spam':
+      return 'رسائل مزعجة';
+    case 'abuse':
+      return 'إساءة';
+    case 'inappropriate':
+      return 'محتوى غير لائق';
+    case 'other':
+      return 'سبب آخر';
+    default:
+      return reason || 'بلاغ';
+  }
+}
+
+// GET /api/dev/reports — every room report, developer only, newest
+// first; `total` feeds the tab badge.
+export async function fetchDeveloperReports(
+  deps?: ApiFetchDeps
+): Promise<DeveloperReportsData> {
+  const payload = await apiFetch('/api/dev/reports?limit=300', { ...deps });
+  const rows = Array.isArray(payload.reports) ? payload.reports : [];
+  const reports: DeveloperReportRecord[] = (
+    rows as Record<string, unknown>[]
+  ).map((r) => {
+    const message =
+      r.message && typeof r.message === 'object'
+        ? (r.message as Record<string, unknown>)
+        : null;
+    return {
+      id: typeof r.id === 'string' ? r.id : '',
+      roomId: typeof r.roomId === 'string' ? r.roomId : '',
+      roomName: typeof r.roomName === 'string' ? r.roomName : '',
+      messageId: typeof r.messageId === 'string' ? r.messageId : '',
+      reporterName: typeof r.reporterName === 'string' ? r.reporterName : '',
+      reason: typeof r.reason === 'string' ? r.reason : '',
+      details: typeof r.details === 'string' && r.details ? r.details : null,
+      createdAt: toDateOrNull(r.createdAt),
+      message: message
+        ? {
+            senderName:
+              typeof message.senderName === 'string'
+                ? message.senderName
+                : '',
+            text: typeof message.text === 'string' ? message.text : '',
+          }
+        : null,
+    };
+  });
+  return {
+    total:
+      typeof payload.total === 'number' ? payload.total : reports.length,
+    reports,
+  };
+}
+
 export async function fetchDeveloperRoomMessages(
   roomId: string,
   deps?: ApiFetchDeps

@@ -123,6 +123,68 @@ function isPrivateIpv4(host: string): boolean {
   return false;
 }
 
+// Parse an IPv6 literal into its 8 segments, or null when malformed.
+// Handles `::` compression and an embedded IPv4 tail (::ffff:127.0.0.1).
+function parseIpv6Segments(inner: string): number[] | null {
+  let addr = inner.toLowerCase();
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
+  if (addr.includes('.')) {
+    const lastColon = addr.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const v4 = addr.slice(lastColon + 1).split('.').map((p) => Number(p));
+    if (
+      v4.length !== 4 ||
+      v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+    ) {
+      return null;
+    }
+    const hi = ((v4[0] as number) << 8) | (v4[1] as number);
+    const lo = ((v4[2] as number) << 8) | (v4[3] as number);
+    addr = `${addr.slice(0, lastColon)}:${hi.toString(16)}:${lo.toString(16)}`;
+  }
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (part === '') return [];
+    const segs = part.split(':').map((s) => {
+      if (!/^[0-9a-f]{1,4}$/.test(s)) return NaN;
+      return parseInt(s, 16);
+    });
+    return segs.some((n) => Number.isNaN(n)) ? null : segs;
+  };
+  const head = parsePart(halves[0] as string);
+  if (head === null) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = parsePart(halves[1] as string);
+  if (tail === null || head.length + tail.length > 7) return null;
+  return [
+    ...head,
+    ...new Array(8 - head.length - tail.length).fill(0),
+    ...tail,
+  ];
+}
+
+// Blocked IPv6 ranges, checked on parsed segments (literal-prefix checks
+// miss fd12::/fe90:: style addresses inside the same ranges):
+// ::/128 unspecified, ::1/128 loopback, fc00::/7 unique-local,
+// fe80::/10 link-local, ::ffff:0:0/96 IPv4-mapped. Malformed = blocked.
+function isBlockedIpv6(inner: string): boolean {
+  const segs = parseIpv6Segments(inner);
+  if (segs === null) return true;
+  const [a, b, c, d, e, f] = segs as [number, number, number, number, number, number];
+  if (segs.every((s) => s === 0)) return true; // ::
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && f === 0) {
+    if (segs[6] === 0 && segs[7] === 1) return true; // ::1
+  }
+  if ((a & 0xfe00) === 0xfc00) return true; // fc00::/7
+  if ((a & 0xffc0) === 0xfe80) return true; // fe80::/10
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && f === 0xffff) {
+    return true; // ::ffff:0:0/96
+  }
+  return false;
+}
+
 // SSRF guard: HTTPS only; no localhost, no loopback/link-local/private
 // addresses (literal IPs). Hostnames pass here — the fetch itself is
 // same-origin-safe by construction (no credentials, POST only, 10s
@@ -141,16 +203,7 @@ export function isPublicHttpsWebhookUrl(raw: string): boolean {
   if (host === 'localhost' || host.endsWith('.localhost')) return false;
   if (host === '::1' || host === '[::1]') return false;
   if (host.startsWith('[') && host.endsWith(']')) {
-    const inner = host.slice(1, -1).toLowerCase();
-    if (
-      inner === '::1' ||
-      inner.startsWith('fe80:') ||
-      inner.startsWith('fc00:') ||
-      inner.startsWith('fd00:')
-    ) {
-      return false;
-    }
-    return true;
+    return !isBlockedIpv6(host.slice(1, -1));
   }
   if (isPrivateIpv4(host)) return false;
   if (!host.includes('.')) return false;

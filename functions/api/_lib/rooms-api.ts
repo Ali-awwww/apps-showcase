@@ -19,6 +19,11 @@ import {
 } from './notify-guard.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
 import { resolveKv } from './kv-d1.ts';
+import {
+  isAllowedPushEndpoint,
+  MAX_PUSH_SUBSCRIPTIONS_PER_USER,
+} from './push-endpoint.ts';
+import { sendWebPush } from './web-push.ts';
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
@@ -822,6 +827,84 @@ export async function createRoom(
   }
 }
 
+
+// Best-effort removal of the caller's own stale pending join
+// request(s) once they are an approved member (joined by code after
+// asking, or approved on another device): the creator must not keep
+// seeing a request from someone already inside. Only rows whose uid
+// is the caller's own are deleted, and a cleanup failure never fails
+// the join itself.
+async function cleanOwnPendingRequests(
+  store: ChatStore,
+  roomId: string,
+  uid: string
+): Promise<void> {
+  try {
+    const pending = await store.listJoinRequests(roomId);
+    for (const req of pending) {
+      if (req.data.uid === uid) {
+        await store.deleteJoinRequest(roomId, req.id);
+      }
+    }
+  } catch {
+    // Best effort — the member is in either way.
+  }
+}
+
+// Own-membership gate shared by BOTH join paths below: a caller who
+// already has a member row in this room never gets a fresh join or a
+// fresh request — banned/removed are refused, and an approved member
+// is answered as already joined (200 kind:'joined', same memberId),
+// so a code-less request can never create a pending request for them
+// or downgrade their user_rooms pointer to 'pending'. Returns null
+// when the caller has no member row (or a row in no gated status) and
+// the calling path should proceed as before.
+async function ownMembershipJoinResult(
+  store: ChatStore,
+  room: FirestoreDoc,
+  roomId: string,
+  members: FirestoreDoc[],
+  uid: string,
+  declaredType: { memberType?: MemberType },
+  createdAt: Date
+): Promise<RoomsApiResult | null> {
+  const own = members.find((m) => m.data.userId === uid);
+  if (!own) return null;
+  if (own.data.status === 'banned') {
+    return err(400, 'تم حظرك من هذه الغرفة.');
+  }
+  if (own.data.status === 'removed') {
+    return err(400, 'تم إخراجك من هذه الغرفة.');
+  }
+  if (own.data.status === 'approved') {
+    // Self-declaration on re-entry: only their own row, only
+    // from their own authenticated call. Applies on both paths —
+    // the code-less body carries the same declaration, and dropping
+    // it silently would leave the row stale.
+    if (declaredType.memberType && own.data.memberType !== declaredType.memberType) {
+      await store.patchRoomMember(roomId, own.id, {
+        memberType: declaredType.memberType,
+        updatedAt: createdAt,
+      });
+      await store.bumpMembersVersion(roomId);
+    }
+    await cleanOwnPendingRequests(store, roomId, uid);
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        kind: 'joined',
+        memberId: own.id,
+        room: {
+          id: roomId,
+          name: typeof room.data.name === 'string' ? room.data.name : roomId,
+        },
+      },
+    };
+  }
+  return null;
+}
+
 // --- POST /api/rooms/{id}/join-requests ------------------------------------------------------
 // SPEC-JOINCODE-1.0.0 §4.1 — the unified join endpoint, two paths:
 //   A. body carries a non-empty roomCode → direct join (kind:'joined').
@@ -888,38 +971,16 @@ export async function submitJoinRequest(
         return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
       }
       const members = await store.listRoomMembers(roomId);
-      const own = members.find((m) => m.data.userId === uid);
-      if (own) {
-        if (own.data.status === 'banned') {
-          return err(400, 'تم حظرك من هذه الغرفة.');
-        }
-        if (own.data.status === 'removed') {
-          return err(400, 'تم إخراجك من هذه الغرفة.');
-        }
-        if (own.data.status === 'approved') {
-          // Self-declaration on re-entry: only their own row, only
-          // from their own authenticated call.
-          if (declaredType.memberType && own.data.memberType !== declaredType.memberType) {
-            await store.patchRoomMember(roomId, own.id, {
-              memberType: declaredType.memberType,
-              updatedAt: createdAt,
-            });
-            await store.bumpMembersVersion(roomId);
-          }
-          return {
-            status: 200,
-            payload: {
-              ok: true,
-              kind: 'joined',
-              memberId: own.id,
-              room: {
-                id: roomId,
-                name: typeof room.data.name === 'string' ? room.data.name : roomId,
-              },
-            },
-          };
-        }
-      }
+      const ownResult = await ownMembershipJoinResult(
+        store,
+        room,
+        roomId,
+        members,
+        uid,
+        declaredType,
+        createdAt
+      );
+      if (ownResult) return ownResult;
       const resolvedAvatar = resolveJoinAvatar(members, avatar);
       const memberId = generateMessageId();
       const proofId = generateMessageId();
@@ -962,6 +1023,7 @@ export async function submitJoinRequest(
         }
       );
       if (!ok) return err(503, 'تعذّر الدخول حالياً.');
+      await cleanOwnPendingRequests(store, roomId, uid);
       return {
         status: 201,
         payload: {
@@ -982,15 +1044,21 @@ export async function submitJoinRequest(
     if (room.data.creatorUid === uid) {
       return err(400, 'أنت منشئ هذه الغرفة ولا تحتاج إلى طلب دخول.');
     }
-    // SPEC-LAUNCH-ITEM2: a banned member cannot ask to come back either.
+    // Same own-membership gate as Path A (SPEC-LAUNCH-ITEM2 for
+    // banned): an approved member is answered as already joined —
+    // never a new pending request, never a downgraded user_rooms
+    // pointer — and a removed member cannot ask to come back either.
     const members = await store.listRoomMembers(roomId);
-    if (
-      members.some(
-        (m) => m.data.userId === uid && m.data.status === 'banned'
-      )
-    ) {
-      return err(400, 'تم حظرك من هذه الغرفة.');
-    }
+    const ownResult = await ownMembershipJoinResult(
+      store,
+      room,
+      roomId,
+      members,
+      uid,
+      declaredType,
+      createdAt
+    );
+    if (ownResult) return ownResult;
     const pending = await store.listJoinRequests(roomId);
     const existing = pending.find((r) => r.data.uid === uid);
     if (existing) {
@@ -1487,6 +1555,69 @@ function reportRow(doc: FirestoreDoc): Record<string, unknown> {
   };
 }
 
+
+// Best-effort push to the developer's own subscriptions when a new
+// room report lands, so it is seen without opening the dashboard.
+// The developer uid comes from platformConfig/developer (never
+// hard-coded); his master push switch is respected, endpoints are
+// host-allowlisted and capped like the message fan-out, and a
+// delivery failure never fails the report itself. The service
+// worker renders kind:'room-report' as its own notification that
+// opens the developer dashboard.
+async function notifyDeveloperOfReport(
+  env: any,
+  store: ChatStore,
+  roomId: string,
+  roomName: string,
+  reportId: string,
+  reason: string,
+  reporterName: string,
+  reporterUid: string,
+  deps: RoomsApiDeps
+): Promise<void> {
+  try {
+    const config = await store.getDeveloperConfig();
+    const devUid =
+      config && typeof config.data.uid === 'string' ? config.data.uid : '';
+    if (!devUid || devUid === reporterUid) return;
+    if ((await store.getPushSetting(devUid)) === false) return;
+    const subsByUid = await store.listPushSubscriptionsForUsers([devUid]);
+    const subs = (subsByUid[devUid] ?? [])
+      .filter((sub) => isAllowedPushEndpoint(sub.endpoint))
+      .sort(
+        (a, b) =>
+          b.lastSeenAtMs - a.lastSeenAtMs || b.createdAtMs - a.createdAtMs
+      )
+      .slice(0, MAX_PUSH_SUBSCRIPTIONS_PER_USER);
+    if (subs.length === 0) return;
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        kind: 'room-report',
+        roomId,
+        roomName,
+        reportId,
+        reason,
+        reporterName,
+      })
+    );
+    for (const sub of subs) {
+      const outcome = await sendWebPush(sub, payload, env, {
+        fetchImpl: deps.deliverFetch,
+        nowMs: deps.nowMs,
+      });
+      if (outcome.status === 'expired') {
+        try {
+          await store.deletePushSubscription(sub.endpoint);
+        } catch {
+          // Best effort.
+        }
+      }
+    }
+  } catch {
+    // Best effort — the report is stored either way.
+  }
+}
+
 export async function submitRoomReport(
   env: any,
   roomIdRaw: string,
@@ -1566,6 +1697,17 @@ export async function submitRoomReport(
       createdAt: new Date(nowMs),
     });
     if (!ok) return err(503, 'تعذر إرسال البلاغ حالياً.');
+    await notifyDeveloperOfReport(
+      env,
+      store,
+      roomId,
+      typeof room.data.name === 'string' ? room.data.name : roomId,
+      reportId,
+      reason,
+      reporterName,
+      uid,
+      deps
+    );
     return { status: 201, payload: { ok: true, reportId } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر إرسال البلاغ حالياً.');
