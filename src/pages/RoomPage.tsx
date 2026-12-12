@@ -2936,7 +2936,7 @@ export function RoomPage({
 
   if (infoStatus === 'loading') {
     return (
-      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+      <main className="h-full min-h-0 w-full max-w-none flex flex-col px-4 sm:px-6 lg:px-8">
         {gateTopBar}
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
           <div className="cyber-card rounded-2xl p-8 text-center text-slate-300">
@@ -2949,7 +2949,7 @@ export function RoomPage({
 
   if (infoStatus === 'not_found') {
     return (
-      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+      <main className="h-full min-h-0 w-full max-w-none flex flex-col px-4 sm:px-6 lg:px-8">
         {gateTopBar}
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
           <div className="cyber-card rounded-2xl p-8 text-center space-y-5">
@@ -2990,7 +2990,7 @@ export function RoomPage({
 
   if (infoStatus === 'error') {
     return (
-      <main className="h-full min-h-0 w-full max-w-3xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+      <main className="h-full min-h-0 w-full max-w-none flex flex-col px-4 sm:px-6 lg:px-8">
         {gateTopBar}
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
           <div className="cyber-card rounded-2xl p-8 text-center space-y-4">
@@ -3155,7 +3155,7 @@ export function RoomPage({
                 <li
                   key={msg.id}
                   id={`room-message-${msg.id}`}
-                  className={`flex flex-col gap-1 w-fit max-w-[75%] ${isOwn ? 'ml-auto' : 'mr-auto'} ${bubbleToneBorder}`}
+                  className={`flex flex-col gap-1 w-fit max-w-[88%] sm:max-w-[75%] ${isOwn ? 'ml-auto' : 'mr-auto'} ${bubbleToneBorder}`}
                 >
                   {/* SPEC-CHATSCREEN R1.4: sender name + time SMALL ABOVE the
                       bubble (avatar next to the name, Q3), not a row inside
@@ -4227,7 +4227,7 @@ export function RoomPage({
   );
 
   return (
-    <main className="h-full min-h-0 w-full max-w-4xl mx-auto flex flex-col px-0 sm:px-6 lg:px-8">
+    <main className="h-full min-h-0 w-full max-w-none flex flex-col px-0 sm:px-6 lg:px-8">
       {roomView === 'info' && canShowInfo ? (
         infoScreen
       ) : (

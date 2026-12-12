@@ -41,18 +41,14 @@
   }
 }
 
-/* Phone preview frame: fills a real phone edge to edge (no side gaps,
-   no borders); on wider screens it centers at 430px and only then
-   shows the side borders/shadow that mark the preview gap. */
+/* Phone preview frame (zoom fix 2026-12-12): always the full
+   viewport width at any browser zoom. The old 430px cap left huge
+   empty sides when Ali zoomed Chrome to 50% (CSS viewport doubles,
+   frame stayed 430px). No cap, no borders, no gaps. */
 .phone-preview-frame {
-  width: min(430px, 100vw);
-  margin-inline: auto;
-}
-@media (min-width: 431px) {
-  .phone-preview-frame {
-    border-inline: 1px solid rgb(56 189 248 / 0.25);
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
-  }
+  width: 100dvw;
+  max-width: none;
+  margin-inline: 0;
 }
 
 /* App-card meta reserve (phone-layout cycle): phone meta shows tag +

@@ -43,24 +43,21 @@ describe('layout mode logic', () => {
     expect(readStoredLayoutMode(storage)).toBe('auto');
   });
 
-  test('frame classes constrain phone/tablet and widen desktop', () => {
+  test('no width caps in any preview mode (zoom fix)', () => {
     expect(frameClassForMode('auto')).toBe('');
     expect(frameClassForMode('phone')).toBe('phone-preview-frame');
-    expect(frameClassForMode('tablet')).toContain('max-w-[834px]');
-    expect(frameClassForMode('desktop')).toContain('min-w-[1024px]');
+    for (const mode of ['tablet', 'desktop'] as const) {
+      expect(frameClassForMode(mode)).toContain('w-full');
+      expect(frameClassForMode(mode)).not.toMatch(/max-w-\[|min-w-\[/);
+    }
   });
 
-  test('phone frame fills narrow screens, borders only past 430px', () => {
+  test('phone frame is full viewport width at any zoom', () => {
     const css = readFileSync(
       new URL('../src/index.css', import.meta.url),
       'utf8',
     );
-    expect(css).toContain('width: min(430px, 100vw)');
-    const media = css.indexOf('@media (min-width: 431px)');
-    expect(media).toBeGreaterThan(-1);
-    // Borders live inside the wider-than-frame media query, so a real
-    // phone (frame fills the screen) shows no side borders or gaps.
-    expect(css.indexOf('border-inline', media)).toBeGreaterThan(media);
-    expect(css.slice(0, media)).not.toContain('border-inline');
+    expect(css).toContain('width: 100dvw');
+    expect(css).not.toContain('min(430px');
   });
 });

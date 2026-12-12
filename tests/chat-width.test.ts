@@ -12,7 +12,7 @@ const CSS = read('../src/index.css');
 
 describe('phone chat full-screen', () => {
   test('bubbles keep current 75% width + alignment + tones', () => {
-    expect(ROOM.includes('w-fit max-w-[75%]')).toBe(true);
+    expect(ROOM.includes('w-fit max-w-[88%] sm:max-w-[75%]')).toBe(true);
     expect(ROOM.includes('max-w-[92%]')).toBe(false);
     expect(ROOM.includes("${isOwn ? 'ml-auto' : 'mr-auto'}")).toBe(true);
     expect(ROOM.includes("'bg-sky-500/25'")).toBe(true);
@@ -21,7 +21,7 @@ describe('phone chat full-screen', () => {
 
   test('no outer margins / frame padding on phone, framed at sm+', () => {
     expect(
-      ROOM.includes('max-w-4xl mx-auto flex flex-col px-0 sm:px-6 lg:px-8')
+      ROOM.includes('w-full max-w-none flex flex-col px-0 sm:px-6 lg:px-8')
     ).toBe(true);
     expect(
       ROOM.includes('cyber-card chat-panel-frame p-0 sm:p-7')
