@@ -181,6 +181,30 @@ html.layout-desktop .meta-reserve {
   border-color: rgba(0, 180, 255, 0.52);
   box-shadow: 0 0 28px -8px rgba(0, 180, 255, 0.28);
 }
+/* Chat panel frame (chat-width cycle, Ali 2026-12-12): on phone the
+   room chat is truly full-screen — no rounded frame/border around
+   the panel. sm+ (mirroring the sm custom-variant conditions,
+   including forced tablet/desktop preview) keeps the framed card. */
+.chat-panel-frame {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+@media (min-width: 640px) {
+  html:not(.layout-phone) .chat-panel-frame {
+    border: 1px solid rgba(56, 189, 248, 0.18);
+    border-radius: 1rem;
+    background: linear-gradient(160deg, rgba(11, 23, 51, 0.92) 0%, rgba(6, 13, 30, 0.96) 100%);
+  }
+}
+html.layout-tablet .chat-panel-frame,
+html.layout-desktop .chat-panel-frame {
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 1rem;
+  background: linear-gradient(160deg, rgba(11, 23, 51, 0.92) 0%, rgba(6, 13, 30, 0.96) 100%);
+}
+
 
 .cyber-btn-primary {
   background: linear-gradient(135deg, #0284c7 0%, #00b4ff 100%);

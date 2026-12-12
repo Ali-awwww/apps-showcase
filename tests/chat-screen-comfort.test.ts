@@ -888,7 +888,8 @@ describe('composer in-flow clearance (SPEC-CHATSCREEN-FIX1)', () => {
     await mountRoomPage();
     const cls = messagesWrapper().className;
     expect(cls).not.toContain('pb-32');
-    expect(cls).toContain('pb-3');
+    expect(cls).toContain('pb-2');
+    expect(cls).toContain('sm:pb-4');
     // SPEC-FULLSCREEN §3.2: the flex chain owns the height now — the
     // viewport-relative max-height is gone.
     expect(cls).toContain('flex-1');

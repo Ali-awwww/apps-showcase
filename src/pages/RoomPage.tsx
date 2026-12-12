@@ -2816,7 +2816,7 @@ export function RoomPage({
   const topBarBackButtonClassName =
     'min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] transition-colors shrink-0';
   const chatTopBar = (
-    <header className="flex items-center gap-3 py-3 shrink-0">
+    <header className="flex items-center gap-3 px-2 sm:px-0 py-2 sm:py-3 shrink-0">
       <button
         type="button"
         onClick={onBackRooms}
@@ -2981,7 +2981,7 @@ export function RoomPage({
   const chatSection = (
     <section
       aria-label="المحادثة"
-      className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5 flex-1 min-h-0 flex flex-col"
+      className="cyber-card chat-panel-frame p-0 sm:p-7 space-y-2 sm:space-y-5 flex-1 min-h-0 flex flex-col"
     >
       {messagesError && (
         <div
@@ -3004,7 +3004,7 @@ export function RoomPage({
         onScroll={(e) => {
           messagesScrollTopRef.current = e.currentTarget.scrollTop;
         }}
-        className="chat-panel-dots overflow-y-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-3 sm:pb-4 flex-1 min-h-0"
+        className="chat-panel-dots overflow-y-auto px-2 sm:px-4 pt-2 sm:pt-4 pb-2 sm:pb-4 flex-1 min-h-0"
         aria-live="polite"
       >
         {messagesLoading && messages.length === 0 ? (
@@ -3353,7 +3353,7 @@ export function RoomPage({
           never a text preview. */}
       <div
         aria-live="polite"
-        className="min-h-[20px] text-xs sm:text-sm text-slate-400"
+        className="min-h-[20px] px-2 sm:px-0 text-xs sm:text-sm text-slate-400"
       >
         {typingText ? (
           <span>
@@ -3369,7 +3369,7 @@ export function RoomPage({
           «المحادثة» card, in normal flow at the card's bottom edge. It is
           NOT fixed, so it never leaves the card and never overlaps the
           footer. The separator is the card's own border tone. */}
-      <form onSubmit={handleSendSubmit} noValidate>
+      <form onSubmit={handleSendSubmit} noValidate className="px-2 pb-2 sm:px-0 sm:pb-0">
         <div className="border-t border-sky-400/15 pt-4 space-y-3">
         {activeMember && (
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
@@ -4052,7 +4052,7 @@ export function RoomPage({
   );
 
   return (
-    <main className="h-full min-h-0 w-full max-w-4xl mx-auto flex flex-col px-4 sm:px-6 lg:px-8">
+    <main className="h-full min-h-0 w-full max-w-4xl mx-auto flex flex-col px-0 sm:px-6 lg:px-8">
       {roomView === 'info' && canShowInfo ? (
         infoScreen
       ) : (
