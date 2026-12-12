@@ -469,6 +469,7 @@ export function RoomPage({
   const [vipSpeakers, setVipSpeakers] = useState<string[]>([]);
   const [chatModeBusy, setChatModeBusy] = useState(false);
   const [chatModeError, setChatModeError] = useState<string | null>(null);
+  const [vipPickerOpen, setVipPickerOpen] = useState(false);
   const [onboardingDoneLocally, setOnboardingDoneLocally] = useState(false);
   const lastSyncedProfileSigRef = useRef<string | null>(null);
   // SPEC-JOINCODE-1.0.0 D9: a verified code whose owner still needs
@@ -2986,9 +2987,24 @@ export function RoomPage({
     try {
       await updateRoomChatMode(roomId, mode, speakers);
       setChatMode(mode); setVipSpeakers(speakers);
+      return true;
     } catch (e) {
       setChatModeError(e instanceof Error ? e.message : 'تعذر تغيير وضع المحادثة.');
+      return false;
     } finally { setChatModeBusy(false); }
+  };
+  // Composer VIP toggle (Ali circled the spot above the send button):
+  // one tap flips normal/VIP. Switching to VIP with no speakers yet
+  // enables creator-only immediately and opens the inline speaker
+  // picker so the creator chooses who may talk without leaving chat.
+  const handleVipToggle = async () => {
+    if (chatMode === 'vip') {
+      setVipPickerOpen(false);
+      await handleChatModeChange('normal', vipSpeakers);
+    } else {
+      const ok = await handleChatModeChange('vip', vipSpeakers);
+      if (ok && vipSpeakers.length === 0) setVipPickerOpen(true);
+    }
   };
   const typingText = formatTypingText(
     visibleTypingNames(typingList, activeMember?.id, presenceNowMs)
@@ -3643,6 +3659,61 @@ export function RoomPage({
             <p role="status" className="rounded-xl p-3 bg-amber-950/40 border border-amber-400/40 text-amber-100 text-sm">
               الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط، وأنت تقرأ فقط.
             </p>
+          )}
+          {isCreatorActive && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={chatMode === 'vip'}
+                  aria-label="وضع VIP"
+                  disabled={chatModeBusy}
+                  onClick={() => void handleVipToggle()}
+                  className={`relative min-h-[44px] min-w-[52px] shrink-0 rounded-full border transition-colors disabled:opacity-50 ${chatMode === 'vip' ? 'bg-amber-500 border-amber-400' : 'bg-[#050d20] border-sky-400/40'}`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-white transition-all ${chatMode === 'vip' ? 'start-6' : 'start-1'}`}
+                  />
+                </button>
+                <span className="text-sm font-bold text-slate-100">وضع VIP</span>
+                <span className="text-xs text-slate-400">
+                  {chatMode === 'vip' ? 'الكل يقرأ، والكلام لمن تختاره' : 'عادي: الكل يتكلم'}
+                </span>
+                {chatMode === 'vip' && (
+                  <button
+                    type="button"
+                    disabled={chatModeBusy}
+                    onClick={() => setVipPickerOpen((v) => !v)}
+                    className="ms-auto min-h-[44px] px-3 rounded-xl border border-amber-400/40 text-amber-200 text-sm font-semibold disabled:opacity-50"
+                  >
+                    المتكلمون ({vipSpeakers.length})
+                  </button>
+                )}
+              </div>
+              {chatMode === 'vip' && vipPickerOpen && (
+                <div className="rounded-xl border border-amber-400/30 bg-amber-950/25 p-3 space-y-2">
+                  <p className="text-sm font-semibold text-slate-100">من يحق له الكلام؟ (أنت دائماً)</p>
+                  {members.filter((m) => m.status === 'approved' && m.userId && !m.isCreator).map((m) => (
+                    <label key={m.id} className="flex items-center gap-2.5 min-h-[44px] rounded-xl border border-sky-400/20 px-3 text-sm text-slate-100">
+                      <input type="checkbox" className="w-5 h-5" disabled={chatModeBusy}
+                        checked={vipSpeakers.includes(m.userId as string)}
+                        onChange={(e) => void handleChatModeChange('vip', e.target.checked ? [...vipSpeakers, m.userId as string] : vipSpeakers.filter((x) => x !== m.userId))} />
+                      <span>{m.name}</span>
+                    </label>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setVipPickerOpen(false)}
+                    className="min-h-[44px] px-4 rounded-xl bg-amber-500 text-white font-bold text-sm"
+                  >
+                    تم
+                  </button>
+                </div>
+              )}
+              {chatModeError && <p role="alert" className="text-sm text-rose-200">{chatModeError}</p>}
+            </div>
           )}
           <label
             htmlFor="chat-message-text"
