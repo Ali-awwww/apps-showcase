@@ -1376,3 +1376,165 @@ describe('fetchPreviousReleases (cycle 10, 454 — the latest is excluded, the t
     expect(result?.excludedCurrentTag).toBe(false);
   });
 });
+
+// 2026-12-12 — same resilience pattern as /api/latest (stale-merge +
+// backoff-cap fixes): a rejected GITHUB_TOKEN must not fail the list,
+// a rate limit must be remembered (capped at 15 minutes) instead of
+// re-hammering GitHub on every request, and a transient failure must
+// serve the last known list instead of an empty section.
+describe('getRepoReleases resilience (401 fallback + backoff + stale)', () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const headersOf = (map: Record<string, string>) => ({
+    get: (name: string) => map[name.toLowerCase()] ?? null,
+  });
+
+  test('a 401 with a token retries unauthenticated and succeeds', async () => {
+    const seenAuth: Array<string | undefined> = [];
+    globalThis.fetch = (async (_url: string, opts: any) => {
+      seenAuth.push(opts?.headers?.Authorization);
+      if (opts?.headers?.Authorization) {
+        return { ok: false, status: 401, headers: headersOf({}), json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: headersOf({}),
+        json: async () => [MA_RELEASE, MA_RELEASE_OLD],
+      };
+    }) as any;
+    const result = await getRepoReleases(
+      { GITHUB_TOKEN: 'bad-token' },
+      'abu-jrin-market',
+      10
+    );
+    expect(result.source).toBe('live');
+    expect(result.fetchError).toBe(false);
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.10', 'v1.5.9']);
+    expect(seenAuth).toEqual(['Bearer bad-token', undefined]);
+  });
+
+  test('a rate limit is stored capped at 15 minutes and the next call skips GitHub', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: false,
+        status: 403,
+        headers: headersOf({
+          'x-ratelimit-remaining': '0',
+          'retry-after': '3600',
+        }),
+        json: async () => ({}),
+      };
+    }) as any;
+    const { kv, store } = fakeKv();
+    const env = { VISITS_KV: kv };
+    const first = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(first.fetchError).toBe(true);
+    expect(first.items).toEqual([]);
+    const stored = JSON.parse(
+      store.get('releases:abu-jrin-market:v1:limit-10:page-1') ?? '{}'
+    );
+    expect(typeof stored.retryAfterUntil).toBe('number');
+    // Retry-After said 1 hour; the stored backoff is capped at 15 min.
+    expect(stored.retryAfterUntil - stored.fetchedAt).toBeLessThanOrEqual(
+      15 * 60 * 1000
+    );
+    const second = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(fetchCalls).toBe(1);
+    expect(second.fetchError).toBe(true);
+    expect(second.items).toEqual([]);
+  });
+
+  test('a transient failure serves the stale cached list, then backs off', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: false,
+        status: 429,
+        headers: headersOf({ 'retry-after': '600' }),
+        json: async () => ({}),
+      };
+    }) as any;
+    const { kv, store } = fakeKv();
+    const oldFetchedAt = Date.now() - 60 * 60 * 1000;
+    store.set(
+      'releases:abu-jrin-market:v1:limit-10:page-1',
+      JSON.stringify({
+        fetchedAt: oldFetchedAt,
+        items: [{ tag: 'v1.5.10', fetchError: false }],
+        fetchError: false,
+        totalReleases: 2,
+        excludedCurrentTag: false,
+      })
+    );
+    const env = { VISITS_KV: kv };
+    const result = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(result.source).toBe('stale-cache');
+    expect(result.fetchError).toBe(true);
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.10']);
+    expect(result.totalReleases).toBe(2);
+    expect(new Date(result.fetchedAt).getTime()).toBe(oldFetchedAt);
+    const again = await getRepoReleases(env, 'abu-jrin-market', 10);
+    expect(fetchCalls).toBe(1);
+    expect(again.source).toBe('stale-cache');
+    expect(again.items.map((i) => i.tag)).toEqual(['v1.5.10']);
+  });
+
+  test('a far-future stored backoff cannot freeze the list past fetchedAt + 15 min', async () => {
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: headersOf({}),
+        json: async () => [MA_RELEASE],
+      };
+    }) as any;
+    const { kv, store } = fakeKv();
+    store.set(
+      'releases:abu-jrin-market:v1:limit-10:page-1',
+      JSON.stringify({
+        fetchedAt: Date.now() - 20 * 60 * 1000,
+        items: [{ tag: 'v1.5.9', fetchError: false }],
+        fetchError: false,
+        totalReleases: 1,
+        excludedCurrentTag: false,
+        retryAfterUntil: Date.now() + 2 * 60 * 60 * 1000,
+      })
+    );
+    const result = await getRepoReleases(
+      { VISITS_KV: kv },
+      'abu-jrin-market',
+      10
+    );
+    expect(fetchCalls).toBe(1);
+    expect(result.source).toBe('live');
+    expect(result.items.map((i) => i.tag)).toEqual(['v1.5.10']);
+  });
+
+  test('the cached list is stored for 7 days so stale fallback survives', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      headers: headersOf({}),
+      json: async () => [MA_RELEASE],
+    })) as any;
+    const puts: Array<{ key: string; opts: any }> = [];
+    const kv = {
+      get: async () => null,
+      put: async (key: string, _value: string, opts?: any) => {
+        puts.push({ key, opts });
+      },
+    };
+    await getRepoReleases({ VISITS_KV: kv }, 'abu-jrin-market', 10);
+    expect(puts.length).toBe(1);
+    expect(puts[0].opts?.expirationTtl).toBe(7 * 24 * 60 * 60);
+  });
+});

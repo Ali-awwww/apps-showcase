@@ -547,6 +547,43 @@ interface FetchOneOutcome {
   retryAfterUntil: number | null;
 }
 
+// Shared GitHub rate-limit reading (2026-12-12): 429, or 403 with
+// x-ratelimit-remaining: 0 / a Retry-After header, is a rate limit.
+// retryAfterUntil honours Retry-After, then x-ratelimit-reset, then a
+// 5-minute default — always capped at RATE_LIMIT_MAX_BACKOFF_MS so a
+// far-future reset can never freeze a snapshot for hours. Used by
+// both the latest fetch and the per-repo releases list, so the two
+// endpoints cannot drift apart again.
+function rateLimitInfo(response: {
+  status: number;
+  headers?: { get?: (name: string) => string | null };
+}): { rateLimited: boolean; retryAfterUntil: number | null } {
+  const retryAfter = response.headers?.get?.('retry-after');
+  const remaining = response.headers?.get?.('x-ratelimit-remaining');
+  const rateLimited =
+    response.status === 429 ||
+    (response.status === 403 && (remaining === '0' || retryAfter != null));
+  if (!rateLimited) {
+    return { rateLimited: false, retryAfterUntil: null };
+  }
+  const reset = Number(response.headers?.get?.('x-ratelimit-reset'));
+  let retryAfterUntil: number;
+  if (retryAfter != null && Number.isFinite(Number(retryAfter))) {
+    retryAfterUntil = Date.now() + Number(retryAfter) * 1000;
+  } else if (Number.isFinite(reset) && reset > 0) {
+    retryAfterUntil = reset * 1000;
+  } else {
+    retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
+  }
+  return {
+    rateLimited: true,
+    retryAfterUntil: Math.min(
+      retryAfterUntil,
+      Date.now() + RATE_LIMIT_MAX_BACKOFF_MS
+    ),
+  };
+}
+
 function emptyItemFor(repo: string): LatestReleaseItem {
   const meta = APPS.find((a) => a.repo === repo) ?? {
     repo,
@@ -608,26 +645,7 @@ async function fetchOneRelease(
       // fetch failure (cycle 7, backlog 259). 403/429 = rate limit and
       // anything else is a real failure, so it counts towards
       // partialFailure.
-      const retryAfter = response.headers?.get?.('retry-after');
-      const remaining = response.headers?.get?.('x-ratelimit-remaining');
-      const rateLimited =
-        response.status === 429 ||
-        (response.status === 403 && (remaining === '0' || retryAfter != null));
-      let retryAfterUntil: number | null = null;
-      if (rateLimited) {
-        const reset = Number(response.headers?.get?.('x-ratelimit-reset'));
-        if (retryAfter != null && Number.isFinite(Number(retryAfter))) {
-          retryAfterUntil = Date.now() + Number(retryAfter) * 1000;
-        } else if (Number.isFinite(reset) && reset > 0) {
-          retryAfterUntil = reset * 1000;
-        } else {
-          retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
-        }
-        retryAfterUntil = Math.min(
-          retryAfterUntil,
-          Date.now() + RATE_LIMIT_MAX_BACKOFF_MS
-        );
-      }
+      const { rateLimited, retryAfterUntil } = rateLimitInfo(response);
       return {
         item:
           response.status === 404 ? empty : { ...empty, fetchError: true },
@@ -1083,13 +1101,16 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
   );
 }
 
-// Fetch (or read from the 5-minute KV cache) the release LIST of one
-// app (cycle 7, backlog 258) — the «إصدارات سابقة» section. Same
-// GitHub-fetch + KV-cache pattern and the same quota behaviour as
-// getLatestReleases above: one GitHub call per repo per 5 minutes at
-// most, authenticated when GITHUB_TOKEN is set. Never throws: on total
-// failure it returns an "empty" result with fetchError:true, so the
-// caller can show a retry instead of pretending there are no releases.
+// Fetch (or read from the KV cache: fresh 5 minutes, stored 7 days)
+// the release LIST of one app (cycle 7, backlog 258) — the
+// «إصدارات سابقة» section. Same GitHub-fetch + KV-cache pattern and
+// the same quota behaviour as getLatestReleases above, including its
+// resilience (2026-12-12): a rejected token retries unauthenticated,
+// a rate limit is stored as a capped backoff, and a transient
+// failure serves the last known list as stale-cache. Never throws:
+// on total failure with nothing cached it returns an "empty" result
+// with fetchError:true, so the caller can show a retry instead of
+// pretending there are no releases.
 // A 404 (or an empty list) is an absence, not a failure — fetchError
 // stays false, exactly as in the latest-release fetch (backlog 259).
 export interface RepoReleasesResult {
@@ -1116,6 +1137,12 @@ export interface RepoReleasesResult {
 }
 
 const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
+// Storage TTL far exceeds the 5-minute freshness window (same lesson
+// as /api/latest, 2026-12-12): with both at 5 minutes the stale
+// fallback copy expired exactly when GitHub started failing, so a
+// transient failure served an empty section instead of the last
+// known list.
+const RELEASES_CACHE_STORAGE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 function releasesCacheKey(
   repo: string,
@@ -1170,13 +1197,37 @@ export async function getRepoReleases(
     | undefined;
   const token =
     typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'apps-showcase',
+  // Same resilience pattern as getLatestReleases (2026-12-12): a
+  // rejected token (401) disables it and retries unauthenticated
+  // instead of failing the list, and a rate limit is remembered in
+  // the cache payload (capped) so later calls serve stale instead
+  // of re-hammering GitHub. Every GitHub call below — main page,
+  // last page, top-up/newest support fetches — goes through this
+  // one wrapper.
+  let tokenDead = false;
+  let retryAfterUntil: number | null = null;
+  const githubFetch = async (url: string): Promise<Response> => {
+    const attempt = (useToken: boolean) => {
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'apps-showcase',
+      };
+      if (useToken && token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+    };
+    let response = await attempt(!tokenDead);
+    if (response.status === 401 && token && !tokenDead) {
+      tokenDead = true;
+      response = await attempt(false);
+    }
+    const info = rateLimitInfo(response);
+    if (info.rateLimited && info.retryAfterUntil !== null) {
+      retryAfterUntil = info.retryAfterUntil;
+    }
+    return response;
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
 
   // Fetch just the FIRST release of one GitHub page (per_page=1) —
   // the cycle-11 exclusion below needs at most one item from the next
@@ -1189,9 +1240,8 @@ export async function getRepoReleases(
     pageNo: number
   ): Promise<LatestReleaseItem | null> => {
     try {
-      const res = await fetch(
-        `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=1&page=${pageNo}`,
-        { headers, signal: AbortSignal.timeout(15000) }
+      const res = await githubFetch(
+        `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=1&page=${pageNo}`
       );
       if (!res.ok) return null;
       const raw = (await res.json()) as unknown;
@@ -1265,39 +1315,80 @@ export async function getRepoReleases(
     }
   };
 
-  // 1) Fresh KV cache (5 minutes).
+  // 1) Previous KV entry, fresh or stale. A fresh healthy one is
+  // served as-is; a stale one is kept so a transient GitHub failure
+  // serves the last known list instead of an empty section, and a
+  // stored rate-limit backoff is honoured without calling GitHub —
+  // capped at fetchedAt + RATE_LIMIT_MAX_BACKOFF_MS so a far-future
+  // reset stored before the cap cannot freeze the list (the
+  // /api/latest pattern, 2026-12-12).
+  interface CachedReleases {
+    fetchedAt: number;
+    items: LatestReleaseItem[];
+    fetchError: boolean;
+    totalReleases?: number | null;
+    excludedCurrentTag?: boolean;
+    newestTag?: string | null;
+    retryAfterUntil?: number | null;
+    // When the backoff was stored. The 15-minute cap anchors here,
+    // not at fetchedAt: a stale list fetched an hour ago that just
+    // hit a rate limit must still back off for the next minutes,
+    // while a far-future stored value can never freeze the list
+    // more than 15 minutes past its storing. Legacy entries without
+    // the field anchor at fetchedAt.
+    backoffStoredAt?: number;
+  }
+  let previous: CachedReleases | null = null;
   if (kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(
         releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag)
       );
       if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw) as {
-          fetchedAt: number;
-          items: LatestReleaseItem[];
-          fetchError: boolean;
-          totalReleases?: number | null;
-          excludedCurrentTag?: boolean;
-        };
+        const cached = JSON.parse(cachedRaw) as CachedReleases;
         if (
           cached &&
           Array.isArray(cached.items) &&
-          typeof cached.fetchedAt === 'number' &&
-          Date.now() - cached.fetchedAt < RELEASES_CACHE_TTL_SECONDS * 1000
+          typeof cached.fetchedAt === 'number'
         ) {
-          return toResult(
-            cached.items,
-            cached.fetchedAt,
-            'cache',
-            cached.fetchError ?? false,
-            cached.totalReleases ?? null,
-            cached.excludedCurrentTag ?? false
-          );
+          previous = cached;
+          if (
+            !cached.fetchError &&
+            Date.now() - cached.fetchedAt < RELEASES_CACHE_TTL_SECONDS * 1000
+          ) {
+            return toResult(
+              cached.items,
+              cached.fetchedAt,
+              'cache',
+              false,
+              cached.totalReleases ?? null,
+              cached.excludedCurrentTag ?? false
+            );
+          }
         }
       }
     } catch {
       // Ignore cache read errors and fetch live.
     }
+  }
+  if (
+    previous &&
+    typeof previous.retryAfterUntil === 'number' &&
+    Date.now() <
+      Math.min(
+        previous.retryAfterUntil,
+        (previous.backoffStoredAt ?? previous.fetchedAt) +
+          RATE_LIMIT_MAX_BACKOFF_MS
+      )
+  ) {
+    return toResult(
+      previous.items,
+      previous.fetchedAt,
+      previous.items.length > 0 ? 'stale-cache' : 'empty',
+      true,
+      previous.totalReleases ?? null,
+      previous.excludedCurrentTag ?? false
+    );
   }
 
   // 2) Live fetch from GitHub (authenticated when GITHUB_TOKEN is set).
@@ -1326,9 +1417,8 @@ export async function getRepoReleases(
   // absent top-up (last page) from a failed one.
   let pageHasNext = false;
   try {
-    const response = await fetch(
-      `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${clampedPage}`,
-      { headers, signal: AbortSignal.timeout(15000) }
+    const response = await githubFetch(
+      `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${clampedPage}`
     );
     if (response.ok) {
       const raw = (await response.json()) as unknown;
@@ -1342,9 +1432,8 @@ export async function getRepoReleases(
         pageHasNext = hasNext;
         if (hasNext && lastPage !== null && lastPage > clampedPage) {
           try {
-            const lastResponse = await fetch(
-              `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${lastPage}`,
-              { headers, signal: AbortSignal.timeout(15000) }
+            const lastResponse = await githubFetch(
+              `https://api.github.com/repos/${GITHUB_OWNER}/${encodeURIComponent(repo)}/releases?per_page=${clampedLimit}&page=${lastPage}`
             );
             if (lastResponse.ok) {
               const lastRaw = (await lastResponse.json()) as unknown;
@@ -1491,10 +1580,11 @@ export async function getRepoReleases(
   }
 
   if (liveItems !== null) {
-    // 3) Store in KV for the next 5 minutes (fail-open on KV errors).
-    // A degraded page (see above) is NOT stored: the next request
-    // re-fetches live instead of serving a known-short page for 5
-    // minutes.
+    // 3) Store in KV: fresh for 5 minutes, kept for 7 days so the
+    // stale fallback below survives a GitHub outage (fail-open on
+    // KV errors). A degraded page (see above) is NOT stored: the
+    // next request re-fetches live instead of serving a known-short
+    // page for 5 minutes.
     if (!exclusionDegraded && kv && typeof kv.put === 'function') {
       try {
         await kv.put(
@@ -1510,8 +1600,13 @@ export async function getRepoReleases(
             // cached page-1 entry instead of a live GitHub call.
             // Undefined on other pages (JSON drops the key).
             newestTag: liveNewestTag ?? undefined,
+            // A support fetch may have hit the rate limit even when
+            // the main page answered; remember it (already capped)
+            // so the next refresh backs off instead of hammering.
+            retryAfterUntil,
+            backoffStoredAt: retryAfterUntil ? fetchedAtMs : undefined,
           }),
-          { expirationTtl: RELEASES_CACHE_TTL_SECONDS }
+          { expirationTtl: RELEASES_CACHE_STORAGE_TTL_SECONDS }
         );
       } catch {
         // Ignore KV write errors.
@@ -1527,34 +1622,48 @@ export async function getRepoReleases(
     );
   }
 
-  // 4) Total failure: fall back to any stale cache, however old.
-  if (kv && typeof kv.get === 'function') {
+  // 4) Total failure: serve the previous list as stale-cache with
+  // its real fetchedAt, and store the backoff (rate-limit headers
+  // when GitHub sent them, else the 5-minute default — always
+  // capped by rateLimitInfo) so the next calls do not re-hammer
+  // GitHub. With no previous list, an empty failure entry carrying
+  // the backoff is stored for the same reason; it is never served
+  // as a fresh healthy cache (step 1 checks fetchError).
+  if (!retryAfterUntil) {
+    retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
+  }
+  if (kv && typeof kv.put === 'function') {
     try {
-      const cachedRaw = await kv.get(
-        releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag)
+      await kv.put(
+        releasesCacheKey(repo, clampedLimit, clampedPage, excludedTag),
+        JSON.stringify(
+          previous && !previous.fetchError
+            ? { ...previous, retryAfterUntil, backoffStoredAt: Date.now() }
+            : {
+                fetchedAt: fetchedAtMs,
+                items: [],
+                fetchError: true,
+                totalReleases: null,
+                excludedCurrentTag: false,
+                retryAfterUntil,
+                backoffStoredAt: Date.now(),
+              }
+        ),
+        { expirationTtl: RELEASES_CACHE_STORAGE_TTL_SECONDS }
       );
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw) as {
-          fetchedAt: number;
-          items: LatestReleaseItem[];
-          fetchError: boolean;
-          totalReleases?: number | null;
-          excludedCurrentTag?: boolean;
-        };
-        if (cached && Array.isArray(cached.items)) {
-          return toResult(
-            cached.items,
-            cached.fetchedAt,
-            'stale-cache',
-            true,
-            cached.totalReleases ?? null,
-            cached.excludedCurrentTag ?? false
-          );
-        }
-      }
     } catch {
-      // Ignore cache read errors.
+      // Ignore KV write errors.
     }
+  }
+  if (previous && !previous.fetchError) {
+    return toResult(
+      previous.items,
+      previous.fetchedAt,
+      previous.items.length > 0 ? 'stale-cache' : 'empty',
+      true,
+      previous.totalReleases ?? null,
+      previous.excludedCurrentTag ?? false
+    );
   }
 
   return toResult([], fetchedAtMs, 'empty', true);
