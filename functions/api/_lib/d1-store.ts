@@ -143,6 +143,11 @@ function memberDoc(r: Record<string, unknown>): FirestoreDoc {
   putIfPresent(data, 'avatarType', r.avatar_type);
   putIfPresent(data, 'avatarIcon', r.avatar_icon);
   putIfPresent(data, 'avatarUrl', r.avatar_url);
+  // 0009: member_type only when declared ('human' | 'ai'); NULL/absent
+  // (pre-migration DB or not yet declared) leaves the field off.
+  if (r.member_type === 'human' || r.member_type === 'ai') {
+    data.memberType = r.member_type;
+  }
   return { id: r.member_id as string, data };
 }
 
@@ -174,6 +179,10 @@ function messageDoc(r: Record<string, unknown>): FirestoreDoc {
   putIfPresent(data, 'mediaType', r.media_type);
   putIfPresent(data, 'mediaUrl', r.media_url);
   putIfPresent(data, 'mediaThumbUrl', r.media_thumb_url);
+  // 0009: voice duration (seconds) reads back when stored.
+  if (typeof r.media_duration_sec === 'number' && r.media_duration_sec > 0) {
+    data.mediaDurationSec = r.media_duration_sec;
+  }
   putIfPresent(data, 'replyToMessageId', r.reply_to_message_id);
   if (r.edited === 1) data.edited = true;
   const mentions = jsonParseArray(r.mentions);
@@ -242,6 +251,80 @@ function webhookDoc(r: Record<string, unknown>): FirestoreDoc {
   else if (r.enabled === 0) data.enabled = false;
   putIfPresent(data, 'lastDeliveredAt', msToDate(r.last_delivered_at as number | null));
   return { id: r.webhook_id as string, data };
+}
+
+// 0009 — member insert with member_type included ONLY when a type is
+// declared. Pre-migration databases (and old-schema tests) have no
+// member_type column; an unconditional column would break every join
+// there, while a declaring join correctly requires migration 0009.
+function memberInsertStmt(
+  db: D1DatabaseLike,
+  roomId: string,
+  memberId: string,
+  data: Record<string, unknown>
+) {
+  const baseCols =
+    'member_id, room_id, name, rank, status, room_code, pre_allowed, is_creator, user_id, avatar_type, avatar_icon, avatar_url, proof_id, created_at, updated_at';
+  const baseVals: D1Value[] = [
+    memberId,
+    roomId,
+    str(data.name) ?? '',
+    str(data.rank),
+    str(data.status) ?? 'approved',
+    str(data.roomCode) ?? '',
+    data.preAllowed === undefined ? null : bool01(data.preAllowed),
+    bool01(data.isCreator),
+    str(data.userId),
+    str(data.avatarType),
+    str(data.avatarIcon),
+    str(data.avatarUrl),
+    str(data.proofId) ?? '',
+    toMs(data.createdAt) ?? 0,
+    toMs(data.updatedAt) ?? toMs(data.createdAt) ?? 0,
+  ];
+  const memberType =
+    data.memberType === 'human' || data.memberType === 'ai'
+      ? data.memberType
+      : null;
+  const cols = memberType ? `${baseCols}, member_type` : baseCols;
+  const vals = memberType ? [...baseVals, memberType] : baseVals;
+  const marks = vals.map(() => '?').join(', ');
+  return db
+    .prepare(`INSERT INTO room_members (${cols}) VALUES (${marks})`)
+    .bind(...vals);
+}
+
+// 0009 — same conditional-column rule for join_requests.member_type.
+function joinRequestInsertStmt(
+  db: D1DatabaseLike,
+  roomId: string,
+  requestId: string,
+  data: Record<string, unknown>
+) {
+  const baseCols =
+    'request_id, room_id, name, requested_rank, room_code, uid, avatar_type, avatar_icon, avatar_url, created_at';
+  const baseVals: D1Value[] = [
+    requestId,
+    roomId,
+    str(data.name) ?? '',
+    str(data.requestedRank),
+    str(data.roomCode) ?? '',
+    str(data.uid),
+    str(data.avatarType),
+    str(data.avatarIcon),
+    str(data.avatarUrl),
+    toMs(data.createdAt) ?? 0,
+  ];
+  const memberType =
+    data.memberType === 'human' || data.memberType === 'ai'
+      ? data.memberType
+      : null;
+  const cols = memberType ? `${baseCols}, member_type` : baseCols;
+  const vals = memberType ? [...baseVals, memberType] : baseVals;
+  const marks = vals.map(() => '?').join(', ');
+  return db
+    .prepare(`INSERT INTO join_requests (${cols}) VALUES (${marks})`)
+    .bind(...vals);
 }
 
 export class D1ChatStore implements ChatStore {
@@ -803,6 +886,10 @@ export class D1ChatStore implements ChatStore {
       ['proof_id', str(data.proofId) ?? ''],
       ['created_at', toMs(data.createdAt) ?? 0],
       ['updated_at', toMs(data.updatedAt) ?? toMs(data.createdAt) ?? 0],
+      // 0009: only when declared (see memberInsertStmt).
+      ...(data.memberType === 'human' || data.memberType === 'ai'
+        ? [['member_type', data.memberType] as [string, D1Value]]
+        : []),
     ]);
   }
   async listRoomMembers(roomId: string): Promise<FirestoreDoc[]> {
@@ -845,6 +932,12 @@ export class D1ChatStore implements ChatStore {
       avatarIcon: ['avatar_icon', str(patch.avatarIcon)],
       avatarUrl: ['avatar_url', str(patch.avatarUrl)],
       proofId: ['proof_id', str(patch.proofId)],
+      memberType: [
+        'member_type',
+        patch.memberType === 'human' || patch.memberType === 'ai'
+          ? patch.memberType
+          : null,
+      ],
       updatedAt: ['updated_at', toMs(patch.updatedAt)],
     };
     const set: Array<[string, D1Value]> = [];
@@ -937,6 +1030,12 @@ export class D1ChatStore implements ChatStore {
         ['media_type', str(data.mediaType)],
         ['media_url', str(data.mediaUrl)],
         ['media_thumb_url', str(data.mediaThumbUrl)],
+        // 0009: voice duration only when present (pre-migration safe).
+        ...(typeof data.mediaDurationSec === 'number' &&
+        Number.isFinite(data.mediaDurationSec) &&
+        data.mediaDurationSec > 0
+          ? [['media_duration_sec', data.mediaDurationSec] as [string, D1Value]]
+          : []),
         ['reply_to_message_id', str(data.replyToMessageId)],
         ['edited', data.edited === undefined ? null : bool01(data.edited)],
         ['mentions', data.mentions === undefined ? null : JSON.stringify(data.mentions)],
@@ -995,6 +1094,9 @@ export class D1ChatStore implements ChatStore {
         ...(row.avatar_type ? { avatarType: row.avatar_type } : {}),
         ...(row.avatar_icon ? { avatarIcon: row.avatar_icon } : {}),
         ...(row.avatar_url ? { avatarUrl: row.avatar_url } : {}),
+        ...(row.member_type === 'human' || row.member_type === 'ai'
+          ? { memberType: row.member_type }
+          : {}),
       },
     };
   }
@@ -1022,6 +1124,9 @@ export class D1ChatStore implements ChatStore {
         ['avatar_icon', str(data.avatarIcon)],
         ['avatar_url', str(data.avatarUrl)],
         ['created_at', toMs(data.createdAt) ?? 0],
+        ...(data.memberType === 'human' || data.memberType === 'ai'
+          ? [['member_type', data.memberType] as [string, D1Value]]
+          : []),
       ]);
       return true;
     } catch {
@@ -1586,27 +1691,7 @@ export class D1ChatStore implements ChatStore {
             toMs(roomData.createdAt) ?? 0,
             toMs(roomData.updatedAt)
           ),
-        this.db
-          .prepare(
-            'INSERT INTO room_members (member_id, room_id, name, rank, status, room_code, pre_allowed, is_creator, user_id, avatar_type, avatar_icon, avatar_url, proof_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(
-            memberId,
-            roomId,
-            str(memberData.name) ?? '',
-            str(memberData.rank),
-            str(memberData.status) ?? 'approved',
-            str(memberData.roomCode) ?? '',
-            memberData.preAllowed === undefined ? null : bool01(memberData.preAllowed),
-            bool01(memberData.isCreator),
-            str(memberData.userId),
-            str(memberData.avatarType),
-            str(memberData.avatarIcon),
-            str(memberData.avatarUrl),
-            str(memberData.proofId) ?? '',
-            toMs(memberData.createdAt) ?? 0,
-            toMs(memberData.updatedAt) ?? toMs(memberData.createdAt) ?? 0
-          ),
+        memberInsertStmt(this.db, roomId, memberId, memberData),
         this.db
           .prepare(
             'INSERT INTO user_rooms (uid, room_id, room_name, role, room_code, creator_token, member_id, request_id, member_name, rank, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -1656,22 +1741,7 @@ export class D1ChatStore implements ChatStore {
   ): Promise<boolean> {
     try {
       await this.db.batch([
-        this.db
-          .prepare(
-            'INSERT INTO join_requests (request_id, room_id, name, requested_rank, room_code, uid, avatar_type, avatar_icon, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(
-            requestId,
-            roomId,
-            str(requestData.name) ?? '',
-            str(requestData.requestedRank),
-            str(requestData.roomCode) ?? '',
-            str(requestData.uid),
-            str(requestData.avatarType),
-            str(requestData.avatarIcon),
-            str(requestData.avatarUrl),
-            toMs(requestData.createdAt) ?? 0
-          ),
+        joinRequestInsertStmt(this.db, roomId, requestId, requestData),
         this.db
           .prepare(
             'INSERT INTO user_rooms (uid, room_id, room_name, role, room_code, creator_token, member_id, request_id, member_name, rank, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid, room_id) DO UPDATE SET role = excluded.role, request_id = excluded.request_id, member_name = excluded.member_name, updated_at = excluded.updated_at'
@@ -1711,27 +1781,7 @@ export class D1ChatStore implements ChatStore {
   ): Promise<boolean> {
     try {
       await this.db.batch([
-        this.db
-          .prepare(
-            'INSERT INTO room_members (member_id, room_id, name, rank, status, room_code, pre_allowed, is_creator, user_id, avatar_type, avatar_icon, avatar_url, proof_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(
-            memberId,
-            roomId,
-            str(memberData.name) ?? '',
-            str(memberData.rank),
-            str(memberData.status) ?? 'approved',
-            str(memberData.roomCode) ?? '',
-            memberData.preAllowed === undefined ? null : bool01(memberData.preAllowed),
-            bool01(memberData.isCreator),
-            str(memberData.userId),
-            str(memberData.avatarType),
-            str(memberData.avatarIcon),
-            str(memberData.avatarUrl),
-            str(memberData.proofId) ?? '',
-            toMs(memberData.createdAt) ?? 0,
-            toMs(memberData.updatedAt) ?? toMs(memberData.createdAt) ?? 0
-          ),
+        memberInsertStmt(this.db, roomId, memberId, memberData),
         this.db
           .prepare(
             'INSERT INTO user_rooms (uid, room_id, room_name, role, room_code, creator_token, member_id, request_id, member_name, rank, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(uid, room_id) DO UPDATE SET role = excluded.role, member_id = excluded.member_id, request_id = excluded.request_id, member_name = excluded.member_name, updated_at = excluded.updated_at'
@@ -1793,27 +1843,7 @@ export class D1ChatStore implements ChatStore {
   ): Promise<boolean> {
     try {
       const stmts = [
-        this.db
-          .prepare(
-            'INSERT INTO room_members (member_id, room_id, name, rank, status, room_code, pre_allowed, is_creator, user_id, avatar_type, avatar_icon, avatar_url, proof_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(
-            memberId,
-            roomId,
-            str(memberData.name) ?? '',
-            str(memberData.rank),
-            str(memberData.status) ?? 'approved',
-            str(memberData.roomCode) ?? '',
-            memberData.preAllowed === undefined ? null : bool01(memberData.preAllowed),
-            bool01(memberData.isCreator),
-            str(memberData.userId),
-            str(memberData.avatarType),
-            str(memberData.avatarIcon),
-            str(memberData.avatarUrl),
-            str(memberData.proofId) ?? '',
-            toMs(memberData.createdAt) ?? 0,
-            toMs(memberData.updatedAt) ?? toMs(memberData.createdAt) ?? 0
-          ),
+        memberInsertStmt(this.db, roomId, memberId, memberData),
       ];
       // A uid-less (legacy) request binds no user_rooms pointer — the
       // member row stays unclaimed, exactly as the Firestore flow.

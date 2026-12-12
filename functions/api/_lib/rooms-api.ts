@@ -120,6 +120,10 @@ function memberRecord(doc: FirestoreDoc): Record<string, unknown> {
     ...(typeof d.roomCode === 'string' ? { roomCode: d.roomCode } : {}),
     isCreator: d.isCreator === true,
     ...(typeof d.userId === 'string' ? { userId: d.userId } : {}),
+    // Member type declaration (0009): only when declared.
+    ...(d.memberType === 'human' || d.memberType === 'ai'
+      ? { memberType: d.memberType }
+      : {}),
     ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
     ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
     ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
@@ -134,6 +138,9 @@ function joinRequestRecord(doc: FirestoreDoc): Record<string, unknown> {
     id: doc.id,
     name: typeof d.name === 'string' ? d.name : '',
     ...(typeof d.uid === 'string' ? { uid: d.uid } : {}),
+    ...(d.memberType === 'human' || d.memberType === 'ai'
+      ? { memberType: d.memberType }
+      : {}),
     ...(typeof d.avatarType === 'string' ? { avatarType: d.avatarType } : {}),
     ...(typeof d.avatarIcon === 'string' ? { avatarIcon: d.avatarIcon } : {}),
     ...(typeof d.avatarUrl === 'string' ? { avatarUrl: d.avatarUrl } : {}),
@@ -224,6 +231,22 @@ function normalizeAvatar(input: any): {
     out.avatarUrl = input.avatarUrl;
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+// Member type declaration (0009): 'human' | 'ai', declared by the
+// member themself only. Absent = not declared yet (old clients; the
+// room-entry prompt catches them). Present-but-invalid = 400.
+export type MemberType = 'human' | 'ai';
+export function parseMemberType(
+  body: Record<string, unknown> | null | undefined
+): { ok: true; memberType?: MemberType } | { ok: false } {
+  if (!body || body.memberType === undefined || body.memberType === null) {
+    return { ok: true };
+  }
+  if (body.memberType === 'human' || body.memberType === 'ai') {
+    return { ok: true, memberType: body.memberType };
+  }
+  return { ok: false };
 }
 
 // SPEC-JOINCODE-1.0.0 §4.1 step 7 — server-side icon resolution for the
@@ -716,6 +739,8 @@ export async function createRoom(
     if (creatorName.length > 60) {
       return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
     }
+    const creatorType = parseMemberType(body);
+    if (!creatorType.ok) return err(400, 'نوع العضو غير صالح.');
     const roomId = generateMessageId();
     const creatorToken = generateCreatorToken();
     const memberId = generateMessageId();
@@ -740,6 +765,9 @@ export async function createRoom(
         roomCode: code,
         isCreator: true,
         userId: uid,
+        ...(creatorType.memberType
+          ? { memberType: creatorType.memberType }
+          : {}),
         ...(avatar ? { ...avatar } : {}),
         proofId: 'initial_room_creation',
         createdAt,
@@ -805,6 +833,8 @@ export async function submitJoinRequest(
       return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
     }
     const avatar = normalizeAvatar(body?.avatar);
+    const declaredType = parseMemberType(body);
+    if (!declaredType.ok) return err(400, 'نوع العضو غير صالح.');
     const requestedRank =
       typeof body?.requestedRank === 'string' ? body.requestedRank : undefined;
     const createdAt = new Date(nowMs);
@@ -849,6 +879,15 @@ export async function submitJoinRequest(
           return err(400, 'تم إخراجك من هذه الغرفة.');
         }
         if (own.data.status === 'approved') {
+          // Self-declaration on re-entry: only their own row, only
+          // from their own authenticated call.
+          if (declaredType.memberType && own.data.memberType !== declaredType.memberType) {
+            await store.patchRoomMember(roomId, own.id, {
+              memberType: declaredType.memberType,
+              updatedAt: createdAt,
+            });
+            await store.bumpMembersVersion(roomId);
+          }
           return {
             status: 200,
             payload: {
@@ -876,6 +915,9 @@ export async function submitJoinRequest(
           roomCode: liveCode,
           isCreator: false,
           userId: uid,
+          ...(declaredType.memberType
+            ? { memberType: declaredType.memberType }
+            : {}),
           ...(resolvedAvatar ? { ...resolvedAvatar } : {}),
           proofId,
           createdAt,
@@ -947,6 +989,9 @@ export async function submitJoinRequest(
         name,
         roomCode: '',
         uid,
+        ...(declaredType.memberType
+          ? { memberType: declaredType.memberType }
+          : {}),
         ...(requestedRank ? { requestedRank } : {}),
         ...(avatar ? { ...avatar } : {}),
         createdAt,
@@ -1078,6 +1123,10 @@ export async function approveJoinRequest(
         roomCode,
         isCreator: false,
         ...(reqUid ? { userId: reqUid } : {}),
+        ...(request.data.memberType === 'human' ||
+        request.data.memberType === 'ai'
+          ? { memberType: request.data.memberType }
+          : {}),
         ...(typeof request.data.avatarType === 'string'
           ? { avatarType: request.data.avatarType }
           : {}),
@@ -1661,10 +1710,20 @@ export async function updateOwnMemberProfile(
       return err(403, 'لا يمكنك تعديل ملف عضو آخر.');
     }
     const patch: Record<string, unknown> = {};
+    if (body?.memberType !== undefined) {
+      // Declaration / self-correction. The self-only check above is
+      // the bypass prevention: nobody — creator included — can set
+      // another member's type.
+      const declared = parseMemberType(body);
+      if (!declared.ok || !declared.memberType) {
+        return err(400, 'نوع العضو غير صالح.');
+      }
+      patch.memberType = declared.memberType;
+    }
     if (body?.name !== undefined) {
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 60) {
-        return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
+      return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
       }
       patch.name = name;
     }

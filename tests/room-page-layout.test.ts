@@ -70,6 +70,7 @@ type CannedMember = {
   roomCode: string;
   isCreator: boolean;
   userId?: string;
+  memberType?: 'human' | 'ai';
   createdAt: Date;
   updatedAt: Date;
 };
@@ -90,6 +91,7 @@ function makeMember(overrides: Partial<CannedMember> & { id: string; name: strin
     status: 'approved',
     roomCode: ROOM_CODE,
     isCreator: false,
+    memberType: 'human',
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
@@ -156,6 +158,7 @@ const directJoinCalls: Array<{
   roomId: string;
   code: string;
   name: string;
+  memberType?: string;
 }> = [];
 
 const noop = () => {};
@@ -342,9 +345,11 @@ mock.module('../src/services/rooms', () => ({
   joinRoomByCode: async (
     roomId: string,
     code: string,
-    name: string
+    name: string,
+    _avatar?: unknown,
+    deps?: { memberType?: string }
   ) => {
-    directJoinCalls.push({ roomId, code, name });
+    directJoinCalls.push({ roomId, code, name, memberType: deps?.memberType });
     return {
       kind: 'joined',
       memberId: 'mem_new',
@@ -1104,7 +1109,7 @@ describe('code gate direct join (SPEC-JOINCODE §7.2.4)', () => {
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   }
 
-  test('a new visitor with a valid code enters the chat at once — no join-request form, no pending screen', async () => {
+  test('a new visitor with a valid code declares «إنسان» then enters the chat — no join-request form, no pending screen', async () => {
     const newcomer = makeProfile({
       uid: 'uid_newcomer',
       username: 'newcomer',
@@ -1135,9 +1140,20 @@ describe('code gate direct join (SPEC-JOINCODE §7.2.4)', () => {
         .click();
       await sleep(50);
     });
-    // The code went through the direct join, not a join request.
+    // Member-type choice screen: one clear decision before joining.
+    expect(document.body.textContent).toContain('أنت تدخل هذه الغرفة بصفة؟');
+    const humanBtn = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('إنسان')
+    )!;
+    expect(humanBtn).toBeTruthy();
+    await act(async () => {
+      humanBtn.click();
+      await sleep(50);
+    });
+    // The code went through the direct join, not a join request, and
+    // the declared type travelled with it.
     expect(directJoinCalls).toEqual([
-      { roomId: ROOM_ID, code: ROOM_CODE, name: 'جديد' },
+      { roomId: ROOM_ID, code: ROOM_CODE, name: 'جديد', memberType: 'human' },
     ]);
     // The chat opens at once.
     expect(

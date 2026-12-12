@@ -64,6 +64,7 @@ type CannedMember = {
   roomCode: string;
   isCreator: boolean;
   userId?: string;
+  memberType?: 'human' | 'ai';
   createdAt: Date;
   updatedAt: Date;
 };
@@ -85,6 +86,7 @@ function makeMember(overrides: Partial<CannedMember> & { id: string; name: strin
     status: 'approved',
     roomCode: ROOM_CODE,
     isCreator: false,
+    memberType: 'human',
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,

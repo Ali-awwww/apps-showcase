@@ -2,7 +2,8 @@ import { Ban, ShieldCheck, UserCheck, UserMinus, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import type { RoomMemberPanelEntry } from '../lib/presence';
 import { PRESET_AVATAR_ICONS } from '../lib/avatars';
-import type { RoomMemberRecord } from '../services/rooms';
+import type { MemberType, RoomMemberRecord } from '../services/rooms';
+import { MemberTypeBadge, MemberTypeChoice } from './MemberTypeChoice';
 import { MemberAvatar, PresetAvatarGlyph } from './MemberAvatar';
 
 interface RoomMembersPanelProps {
@@ -38,6 +39,10 @@ interface RoomMembersPanelProps {
   iconBusy?: boolean;
   iconError?: string | null;
   onChangeIcon?: (iconId: string) => void;
+  // Member type: my own declaration (self-only change).
+  myMemberType?: MemberType;
+  myTypeBusy?: boolean;
+  onChangeMyType?: (memberType: MemberType) => void;
 }
 
 export function RoomMembersPanel({
@@ -60,6 +65,9 @@ export function RoomMembersPanel({
   iconBusy,
   iconError,
   onChangeIcon,
+  myMemberType,
+  myTypeBusy,
+  onChangeMyType,
 }: RoomMembersPanelProps) {
   const onlineCount = entries.filter((entry) => entry.isOnline).length;
   const memberById = new Map<string, RoomMemberRecord>();
@@ -182,6 +190,23 @@ export function RoomMembersPanel({
         </div>
       )}
 
+      {activeMemberId && onChangeMyType && (
+        <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
+          <h3 className="font-display font-bold text-sm text-sky-300">
+            نوعي في هذه الغرفة
+          </h3>
+          <p className="text-xs text-slate-400">
+            تصريحك أنت وحدك — لا يستطيع أحد تغييره عنك. إن صرّحت أنك وكيل AI
+            يستطيع منشئ الغرفة إدارة حسابك ومفاتيحه من إعدادات الغرفة؛ وإن كنت إنساناً لا يستطيع أحد المساس بحسابك.
+          </p>
+          <MemberTypeChoice
+            value={myMemberType ?? null}
+            busy={myTypeBusy}
+            onChoose={onChangeMyType}
+          />
+        </div>
+      )}
+
       <div className="rounded-xl bg-[#050d20]/85 border border-sky-400/20 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-display font-bold text-sm text-sky-300">
@@ -227,8 +252,9 @@ export function RoomMembersPanel({
                       online={entry.isOnline}
                     />
                     <div className="min-w-0">
-                      <p className="font-display font-bold text-sm text-slate-100 truncate">
-                        {entry.name}
+                      <p className="font-display font-bold text-sm text-slate-100 truncate flex items-center gap-2">
+                        <span className="truncate">{entry.name}</span>
+                        <MemberTypeBadge memberType={record?.memberType} />
                       </p>
                       {entry.isCreator && (
                         <p className="text-xs text-emerald-300 font-semibold truncate">
@@ -326,8 +352,9 @@ export function RoomMembersPanel({
                       avatarUrl={member.avatarUrl}
                       size="sm"
                     />
-                    <p className="font-display font-bold text-sm text-slate-100 truncate">
-                      {member.name}
+                    <p className="font-display font-bold text-sm text-slate-100 truncate flex items-center gap-2">
+                      <span className="truncate">{member.name}</span>
+                      <MemberTypeBadge memberType={member.memberType} />
                     </p>
                   </div>
                   {onUnbanMember && (

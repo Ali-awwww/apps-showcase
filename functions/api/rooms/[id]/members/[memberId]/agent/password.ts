@@ -1,0 +1,46 @@
+// Agent management — thin Pages route wrapper; logic + guard live in
+// _lib/agent-management.ts (creator-only, target declared 'ai' only).
+import { changeAgentPassword } from '../../../../../_lib/agent-management.ts';
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Access-Control-Allow-Origin': 'https://apps-showcase.pages.dev',
+    },
+  });
+}
+
+function authHeader(context: any): string | null {
+  return context?.request?.headers?.get('authorization') ?? null;
+}
+
+async function readJsonBody(context: any): Promise<Record<string, unknown> | null> {
+  try {
+    return (await context.request.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export async function onRequestPost(context: any): Promise<Response> {
+  const body = await readJsonBody(context);
+  if (!body) return jsonResponse({ ok: false, error: 'يرجى إرسال البيانات بشكل صحيح.' }, 400);
+  let result;
+  try {
+    result = await changeAgentPassword(
+      context?.env,
+      context?.params?.id ?? '',
+      context?.params?.memberId ?? '',
+      body,
+      authHeader(context),
+      { kv: context?.env?.VISITS_KV }
+    );
+  } catch {
+    return jsonResponse({ ok: false, error: 'تعذر تغيير كلمة السر حالياً.' }, 500);
+  }
+  return jsonResponse(result.payload, result.status);
+}

@@ -308,3 +308,76 @@ export async function deleteFirebaseAuthUser(
     return 'unavailable';
   }
 }
+
+export type UpdateAuthPasswordResult = 'updated' | 'not-found' | 'unavailable';
+
+// Agent management (2026-12-12) — set a Firebase Auth user's password
+// via the Identity Toolkit Admin REST API (accounts:update), with the
+// EXISTING service account and the identitytoolkit scope already in
+// the JWT — same mechanism as deleteFirebaseAuthUser above. The new
+// password exists only in this request body: it is never logged,
+// stored, audited or returned. Outcomes mirror the delete helper:
+// 'updated' (200), 'not-found' (USER_NOT_FOUND), 'unavailable'
+// (anything else: no service account, exchange failure, 403, 5xx,
+// timeout). Note: Firebase revokes refresh tokens on a password
+// change, but an already-issued ID token can stay valid until its
+// ~1h expiry — documented in SPEC, not hidden.
+export async function updateFirebaseAuthUserPassword(
+  env: any,
+  uid: string,
+  newPassword: string,
+  deps: AccessTokenDeps = {}
+): Promise<UpdateAuthPasswordResult> {
+  const sa = parseServiceAccount(env);
+  if (!sa) return 'unavailable';
+  const token =
+    deps.accessToken ??
+    (await getServiceAccountAccessTokenDetailed(env, deps)).token;
+  if (!token) return 'unavailable';
+  try {
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `https://identitytoolkit.googleapis.com/v1/projects/${sa.projectId}/accounts:update`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ localId: uid, password: newPassword }),
+      },
+      deps.timeoutMs ?? 10_000
+    );
+    if (res.ok) return 'updated';
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    const messages: string[] = [];
+    if (body && typeof body === 'object') {
+      const err = (body as Record<string, unknown>).error;
+      if (err && typeof err === 'object') {
+        const e = err as Record<string, unknown>;
+        if (typeof e.message === 'string') messages.push(e.message);
+        if (Array.isArray(e.errors)) {
+          for (const item of e.errors) {
+            if (
+              item &&
+              typeof item === 'object' &&
+              typeof (item as Record<string, unknown>).message === 'string'
+            ) {
+              messages.push((item as Record<string, unknown>).message as string);
+            }
+          }
+        }
+      }
+    }
+    if (messages.some((m) => m.includes('USER_NOT_FOUND'))) return 'not-found';
+    return 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}

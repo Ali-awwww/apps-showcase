@@ -126,6 +126,10 @@ export interface CreateRoomResult {
   creatorName: string;
 }
 
+// Member type declaration (2026-12-12): declared by the member
+// themself on joining; absent = not declared yet (prompted on entry).
+export type MemberType = 'human' | 'ai';
+
 export interface RoomMemberRecord {
   id: string;
   name: string;
@@ -133,6 +137,7 @@ export interface RoomMemberRecord {
   roomCode?: string;
   isCreator: boolean;
   userId?: string;
+  memberType?: MemberType;
   avatarType?: AvatarType;
   avatarIcon?: PresetAvatarIconId;
   avatarUrl?: string;
@@ -144,6 +149,7 @@ export interface JoinRequestRecord {
   id: string;
   name: string;
   uid?: string;
+  memberType?: MemberType;
   avatarType?: AvatarType;
   avatarIcon?: PresetAvatarIconId;
   avatarUrl?: string;
@@ -468,6 +474,9 @@ function mapMemberRecord(raw: Record<string, unknown>): RoomMemberRecord {
     ...(typeof raw.roomCode === 'string' ? { roomCode: raw.roomCode } : {}),
     isCreator: raw.isCreator === true,
     ...(typeof raw.userId === 'string' ? { userId: raw.userId } : {}),
+    ...(raw.memberType === 'human' || raw.memberType === 'ai'
+      ? { memberType: raw.memberType }
+      : {}),
     ...extractAvatarFields(raw),
     createdAt: toDateOrNull(raw.createdAt),
     updatedAt: toDateOrNull(raw.updatedAt),
@@ -988,6 +997,8 @@ export function resolveCreatorDirectEntry(args: {
 // re-verifies the code and resolves the icon (D2, §4.1 step 7).
 
 export interface JoinRoomByCodeDeps extends ApiFetchDeps {
+  // Declared type («إنسان» / «وكيل AI») chosen on the join screen.
+  memberType?: MemberType;
   getUid?: () => string;
   fetchMembers?: (roomId: string, code: string) => Promise<RoomMemberRecord[]>;
   createMemberDoc?: (
@@ -1082,6 +1093,7 @@ export async function joinRoomByCode(
       roomCode: code,
       isCreator: false,
       uid,
+      ...(deps?.memberType ? { memberType: deps.memberType } : {}),
       ...(joinAvatar
         ? {
             avatarType: joinAvatar.avatarType,
@@ -1127,6 +1139,7 @@ export async function joinRoomByCode(
     body: {
       name,
       roomCode: code,
+      ...(deps?.memberType ? { memberType: deps.memberType } : {}),
       ...(normalizedAvatar
         ? {
             avatar: {
@@ -1169,6 +1182,7 @@ export async function joinRoomByCode(
 }
 
 export interface SubmitJoinRequestDeps extends ApiFetchDeps {
+  memberType?: MemberType;
   getUid?: () => string;
 }
 
@@ -1212,6 +1226,7 @@ export async function submitJoinRequest(
     method: 'POST',
     body: {
       name,
+      ...(deps?.memberType ? { memberType: deps.memberType } : {}),
       ...(normalizedAvatar
         ? {
             avatar: {
@@ -1261,6 +1276,9 @@ async function listJoinRequestsFull(
         id: typeof r.id === 'string' ? r.id : '',
         name: typeof r.name === 'string' ? r.name : '',
         ...(typeof r.uid === 'string' ? { uid: r.uid } : {}),
+        ...(r.memberType === 'human' || r.memberType === 'ai'
+          ? { memberType: r.memberType as MemberType }
+          : {}),
         ...extractAvatarFields(r),
         createdAt: toDateOrNull(r.createdAt),
       }))
@@ -3029,6 +3047,30 @@ export async function updateOwnRoomMemberProfile(
         : {}),
     },
     ...deps,
+  });
+}
+
+// Declare (or self-correct) my own member type in a room. Self-only
+// server-side: the endpoint 403s on anyone else's member row, creator
+// included — nobody can reclassify another member.
+export async function declareMemberType(
+  roomId: string,
+  memberId: string,
+  memberType: MemberType,
+  deps?: ApiFetchDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  const validMemberId = memberId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validMemberId)) {
+    throw new Error('معرّف العضو غير صالح.');
+  }
+  requireAuth(deps);
+  await apiFetch(`/api/rooms/${validRoomId}/members/${validMemberId}`, {
+    method: 'PATCH',
+    body: { memberType },
+    defaultError: 'تعذر حفظ اختيارك حالياً. يرجى المحاولة مرة أخرى.',
+    ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps?.getIdToken ? { getIdToken: deps.getIdToken } : {}),
   });
 }
 

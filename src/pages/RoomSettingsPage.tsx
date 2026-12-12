@@ -8,6 +8,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { AgentManagementPanel } from '../components/AgentManagementPanel';
 import { AuthGatePanel } from '../components/AuthGatePanel';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
@@ -27,6 +28,7 @@ import {
   ROOM_CONSTRAINTS,
   updateRoomSettings,
   verifyRoomCodeAndFetchMembers,
+  type RoomMemberRecord,
 } from '../services/rooms';
 
 interface RoomSettingsPageProps {
@@ -66,6 +68,7 @@ export function RoomSettingsPage({
   const [reloadTick, setReloadTick] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [roomMembers, setRoomMembers] = useState<RoomMemberRecord[]>([]);
   const [isRepairing, setIsRepairing] = useState(false);
   const [repairNotice, setRepairNotice] = useState<{
     kind: 'success' | 'error';
@@ -87,7 +90,8 @@ export function RoomSettingsPage({
       getRoomPublicInfo(roomId),
       verifyRoomCodeAndFetchMembers(roomId, normalizedCreatorCode),
     ])
-      .then(([info]) => {
+      .then(([info, members]) => {
+        setRoomMembers(members);
         if (!active) return;
         if (!info) {
           setLoadError('الغرفة غير موجودة.');
@@ -524,6 +528,31 @@ export function RoomSettingsPage({
           </form>
         )}
       </section>
+
+      {!isLoading && !loadError && (
+        <section
+          aria-label="إدارة وكلاء AI"
+          className="cyber-card rounded-2xl p-6 sm:p-8 mt-6 space-y-4"
+        >
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">
+              إدارة وكلاء AI
+            </h2>
+            <p className="text-sm text-slate-300">
+              الأعضاء الذين صرّحوا أنهم وكلاء AI في هذه الغرفة فقط. من هنا
+              تغيّر كلمة سر حساب الوكيل وتدير مفاتيح البوت والويب هوك دون
+              الدخول إلى حسابه. الأعضاء البشر لا يظهرون هنا ولا يمكن المساس
+              بحساباتهم.
+            </p>
+          </div>
+          <AgentManagementPanel
+            roomId={roomId}
+            agents={roomMembers.filter(
+              (m) => m.status === 'approved' && m.memberType === 'ai'
+            )}
+          />
+        </section>
+      )}
     </main>
   );
 }

@@ -13,6 +13,7 @@ import {
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { AuthGatePanel } from '../components/AuthGatePanel';
 import { MemberAvatar } from '../components/MemberAvatar';
+import { MemberTypeBadge } from '../components/MemberTypeChoice';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
   isAuthenticatedSession,
@@ -401,6 +402,7 @@ export function JoinRequestsPage({
                           <span className="font-display font-bold text-base text-white">
                             {item.request.name}
                           </span>
+                          <MemberTypeBadge memberType={item.request.memberType} />
                         </div>
                         <p className="text-xs text-slate-400 font-mono-tabular">
                           {formatTime(item.request.createdAt)}
@@ -552,6 +554,7 @@ export function JoinRequestsPage({
                           <span className="font-semibold text-slate-100">
                             {item.request.name}
                           </span>
+                          <MemberTypeBadge memberType={item.request.memberType} />
                         </div>
                         <span
                           className={

@@ -38,6 +38,7 @@ import {
   RoomIdentityForm,
   type SavedRoomIdentityResult,
 } from '../components/RoomIdentityForm';
+import { MemberTypeChoice } from '../components/MemberTypeChoice';
 import { RoomMembersPanel } from '../components/RoomMembersPanel';
 import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
@@ -118,6 +119,7 @@ import {
 import {
   clearVisitorSessionForRoom,
   creatorMemberFromUserRoom,
+  declareMemberType,
   deleteMessage,
   editOwnMessage,
   getCreatorSessionForRoom,
@@ -152,6 +154,7 @@ import {
   upsertRoomPresence,
   verifyRoomCodeAndFetchMembers,
   type CreatorRoomSession,
+  type MemberType,
   type ReportReason,
   type RoomMemberRecord,
   type RoomReportRecord,
@@ -175,6 +178,7 @@ function formatMessageTime(date: Date | null): string {
 
 type GateStep =
   | 'code'
+  | 'member_type'
   | 'join_request'
   | 'pending_approval'
   | 'rejected'
@@ -304,6 +308,13 @@ export function RoomPage({
   const [visitorNameEdited, setVisitorNameEdited] = useState(false);
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
+  // Member type declaration: chosen on the join-request form / the
+  // code-join choice screen; existing members declare via the
+  // blocking prompt on entry.
+  const [joinRequestMemberType, setJoinRequestMemberType] =
+    useState<MemberType | null>(null);
+  const [typePromptBusy, setTypePromptBusy] = useState(false);
+  const [typePromptError, setTypePromptError] = useState<string | null>(null);
   // SPEC-CHATAPI-1.0.0 §9 F5 (REV-B3): members visible to the joiner,
   // fetched once at code verification — the join picker greys out the
   // icons they hold. A visitor only sees a subset of the members,
@@ -457,7 +468,15 @@ export function RoomPage({
   // SPEC-JOINCODE-1.0.0 D9: a verified code whose owner still needs
   // onboarding waits here — the direct join runs automatically once the
   // profile is saved, with no extra tap.
-  const pendingDirectJoinRef = useRef<{ code: string } | null>(null);
+  const pendingDirectJoinRef = useRef<{
+    code: string;
+    name?: string;
+    avatar?: {
+      avatarType?: AvatarType;
+      avatarIcon?: string;
+      avatarUrl?: string;
+    };
+  } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   // SPEC-CHATSCREEN R2.2 (Q2): the messages area owns the scroll now —
@@ -1463,6 +1482,21 @@ export function RoomPage({
     );
   }, [members, activeMember, presences, presenceNowMs]);
 
+  // Member type: my own server member row (once the list has loaded).
+  // Existing members with no declared type get ONE blocking choice on
+  // entry, replacing the chat until they answer. No prompt while the
+  // list is still loading or failed to load (it returns next entry).
+  const ownMemberRecord = useMemo(() => {
+    const uid = authSession.user?.uid;
+    if (!uid) return null;
+    return (
+      members.find((m) => m.userId === uid && m.status === 'approved') ?? null
+    );
+  }, [members, authSession.user]);
+  const needsTypeDeclaration = Boolean(
+    gateStep === 'unlocked' && ownMemberRecord && !ownMemberRecord.memberType
+  );
+
   // SPEC-JOINCODE-1.0.0 (D9): direct join by a valid code — name and
   // icon come from the completed profile; the server re-verifies the
   // code and resolves the icon. On success the room unlocks at once;
@@ -1476,7 +1510,8 @@ export function RoomPage({
       avatarType?: AvatarType;
       avatarIcon?: string;
       avatarUrl?: string;
-    }
+    },
+    memberType?: MemberType
   ): Promise<'joined' | 'removed' | 'failed'> => {
     const uid = authSession.user?.uid;
     if (!uid) return 'failed';
@@ -1501,7 +1536,9 @@ export function RoomPage({
             }
           : undefined);
     try {
-      const result = await joinRoomByCode(roomId, code, joinName, avatarArg);
+      const result = await joinRoomByCode(roomId, code, joinName, avatarArg, {
+        memberType,
+      });
       // Transient stand-in until the members subscription delivers the
       // server member doc (which carries the server-resolved icon).
       const member: RoomMemberRecord = {
@@ -1511,6 +1548,7 @@ export function RoomPage({
         roomCode: code,
         isCreator: false,
         userId: uid,
+        ...(memberType ? { memberType } : {}),
         ...(avatarArg?.avatarType
           ? { avatarType: avatarArg.avatarType }
           : {}),
@@ -1743,7 +1781,10 @@ export function RoomPage({
           setGateStep('join_request');
           return;
         }
-        await attemptDirectJoin(candidate);
+        // New member: one clear choice first («إنسان» / «وكيل AI»),
+        // then the join completes with the declared type.
+        pendingDirectJoinRef.current = { code: candidate };
+        setGateStep('member_type');
       } else {
         setVerifyError('يلزم تسجيل الدخول أولاً.');
       }
@@ -1786,6 +1827,10 @@ export function RoomPage({
       );
       return;
     }
+    if (!joinRequestMemberType) {
+      setRequestError('اختر أولاً: هل أنت إنسان أم وكيل AI؟');
+      return;
+    }
 
     setIsSubmittingRequest(true);
     setRequestError(null);
@@ -1812,7 +1857,8 @@ export function RoomPage({
                 avatarIcon: authSession.profile.avatarIcon,
                 avatarUrl: authSession.profile.avatarUrl,
               }
-            : undefined
+            : undefined,
+        { memberType: joinRequestMemberType }
       );
       const requestId = result.requestId;
       if (!requestId) {
@@ -1870,23 +1916,74 @@ export function RoomPage({
     // against the full list at join time.
     const pendingJoin = pendingDirectJoinRef.current;
     if (pendingJoin) {
-      pendingDirectJoinRef.current = null;
       const savedIcon =
         saved.avatarType === 'icon' && saved.avatarIcon
           ? (chooseIconForJoin(joinMembers, saved.avatarIcon) ??
             saved.avatarIcon)
           : saved.avatarIcon;
-      const outcome = await attemptDirectJoin(pendingJoin.code, saved.displayName, {
-        avatarType: saved.avatarType,
-        avatarIcon: savedIcon,
-        avatarUrl: saved.avatarUrl,
-      });
-      // A failed deferred join returns to the code screen, where the
-      // error set by attemptDirectJoin is visible ('removed' already
-      // moved to its own screen).
-      if (outcome === 'failed') {
+      // One clear choice before the deferred join completes.
+      pendingDirectJoinRef.current = {
+        code: pendingJoin.code,
+        name: saved.displayName,
+        avatar: {
+          avatarType: saved.avatarType,
+          avatarIcon: savedIcon,
+          avatarUrl: saved.avatarUrl,
+        },
+      };
+      setGateStep('member_type');
+    }
+  };
+
+  // Code-join choice screen: tapping «إنسان» / «وكيل AI» completes
+  // the pending direct join with the declared type.
+  const handleJoinTypeChoice = async (memberType: MemberType) => {
+    const pending = pendingDirectJoinRef.current;
+    if (!pending || typePromptBusy) return;
+    setTypePromptBusy(true);
+    setTypePromptError(null);
+    try {
+      const outcome = await attemptDirectJoin(
+        pending.code,
+        pending.name,
+        pending.avatar,
+        memberType
+      );
+      if (outcome === 'joined') {
+        pendingDirectJoinRef.current = null;
+      } else if (outcome === 'failed') {
+        // Error is on the code screen (verifyError); go back there.
         setGateStep('code');
       }
+    } finally {
+      setTypePromptBusy(false);
+    }
+  };
+
+  // Existing-member prompt + own-type change in the members panel:
+  // declare my own type (self-only server-side), then reflect it
+  // locally at once.
+  const handleDeclareMyType = async (memberType: MemberType) => {
+    const memberId = ownMemberRecord?.id ?? activeMember?.id;
+    if (!memberId || typePromptBusy) return;
+    setTypePromptBusy(true);
+    setTypePromptError(null);
+    try {
+      await declareMemberType(roomId, memberId, memberType);
+      setMembers((prev) =>
+        prev.map((m) => (m.id === memberId ? { ...m, memberType } : m))
+      );
+      setActiveMember((prev) =>
+        prev && prev.id === memberId ? { ...prev, memberType } : prev
+      );
+    } catch (err) {
+      setTypePromptError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر حفظ اختيارك حالياً. يرجى المحاولة مرة أخرى.'
+      );
+    } finally {
+      setTypePromptBusy(false);
     }
   };
 
@@ -3805,6 +3902,7 @@ export function RoomPage({
   const canShowInfo =
     gateStep === 'unlocked' &&
     !needsOnboarding &&
+    !needsTypeDeclaration &&
     isAuthenticatedSession(authSession) &&
     !isSuspendedSession(authSession);
 
@@ -3871,6 +3969,9 @@ export function RoomPage({
           iconBusy={iconBusy}
           iconError={iconError}
           onChangeIcon={(iconId) => void handleChangeMyIcon(iconId)}
+          myMemberType={ownMemberRecord?.memberType ?? activeMember?.memberType}
+          myTypeBusy={typePromptBusy}
+          onChangeMyType={(memberType) => void handleDeclareMyType(memberType)}
         />
 
         {isCreatorActive && (
@@ -3980,6 +4081,36 @@ export function RoomPage({
         <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
           <SuspendedAccountNotice username={authSession.profile?.username} />
         </div>
+      ) : gateStep === 'unlocked' && !needsOnboarding && needsTypeDeclaration ? (
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col justify-center py-4">
+          <section
+            aria-label="تصريح نوع العضو"
+            className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5"
+          >
+            <div className="space-y-1.5">
+              <h2 className="font-display text-xl font-bold text-white">
+                أنت في هذه الغرفة بصفة؟
+              </h2>
+              <p className="text-sm text-slate-300">
+                اختيار واحد يظهر بجانب اسمك في قائمة الأعضاء. إن كنت وكيل AI
+                يستطيع منشئ الغرفة إدارة حسابك ومفاتيحه؛ وإن كنت إنساناً لا
+                يستطيع أحد المساس بحسابك.
+              </p>
+            </div>
+            <MemberTypeChoice
+              busy={typePromptBusy}
+              onChoose={(memberType) => void handleDeclareMyType(memberType)}
+            />
+            {typePromptError && (
+              <div
+                role="alert"
+                className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+              >
+                {typePromptError}
+              </div>
+            )}
+          </section>
+        </div>
       ) : gateStep === 'unlocked' && !needsOnboarding ? (
         chatSection
       ) : (
@@ -4054,6 +4185,30 @@ export function RoomPage({
               أرسل طلب انضمام
             </button>
           </div>
+        </section>
+      )}
+
+      {!needsOnboarding && gateStep === 'member_type' && (
+        <section
+          aria-label="اختيار نوع العضو قبل الانضمام"
+          className="cyber-card rounded-2xl p-6 sm:p-8 space-y-5"
+        >
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">
+              أنت تدخل هذه الغرفة بصفة؟
+            </h2>
+            <p className="text-sm text-slate-300">
+              اختر واحداً وستدخل الغرفة مباشرة. يظهر اختيارك بجانب اسمك في
+              قائمة الأعضاء: إنسان أو وكيل AI.
+            </p>
+          </div>
+          <MemberTypeChoice
+            busy={typePromptBusy}
+            onChoose={(memberType) => void handleJoinTypeChoice(memberType)}
+          />
+          {typePromptBusy && (
+            <p className="text-sm text-slate-300">جاري الدخول إلى الغرفة...</p>
+          )}
         </section>
       )}
 
@@ -4194,6 +4349,19 @@ export function RoomPage({
                 )}
               </div>
             )}
+
+            <div className="space-y-2">
+              <p className="text-sm font-semibold text-slate-100">
+                أنت تنضم بصفة؟ <span className="text-[#00b4ff]">*</span>
+              </p>
+              <MemberTypeChoice
+                value={joinRequestMemberType}
+                onChoose={(memberType) => {
+                  setJoinRequestMemberType(memberType);
+                  if (requestError) setRequestError(null);
+                }}
+              />
+            </div>
 
             {requestError && (
               <div
