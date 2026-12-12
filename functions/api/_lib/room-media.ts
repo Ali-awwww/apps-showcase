@@ -179,6 +179,113 @@ function sanitizeFileName(raw: string, ext: string): string {
   return `${stem}.${ext}`;
 }
 
+// A 409 (x-upsert=false) can mean an earlier attempt in this very
+// request DID store the object but its response was lost (5xx /
+// network drop after storage committed), so the same-path retry
+// collides with our own bytes. Treating every 409 as success would
+// accept a different object that happens to sit at the path, and
+// always renaming leaves the stored copy orphaned. So a 409 counts
+// as success only after the existing object is verified to be this
+// upload via the Storage object-info endpoint
+// (GET /storage/v1/object/info/{bucket}/{path}, same anon key):
+//   - size is REQUIRED and must equal the uploaded byte length
+//     (info.size, falling back to metadata.size/contentLength);
+//   - content type, when reported (info.content_type or
+//     metadata.mimetype), must equal the server-derived type;
+//   - a reported content-encoding other than identity, or a delete
+//     marker, means it is not this upload's stored representation;
+//   - etag is compared only when it is a hex digest crypto.subtle
+//     can actually compute (SHA-1/256/384/512 by length). Storage
+//     etags are opaque (commonly an MD5 or multipart form, and
+//     subtle has no MD5), so any other etag shape is neither proof
+//     nor disproof and is ignored rather than guessed at; a hex
+//     digest of a computable length that does NOT match rejects.
+// Anything unverifiable (info request fails, non-200, unparsable, or
+// no size) returns false and the caller falls back to the safe
+// rename-once behaviour.
+const ETAG_DIGEST_BY_HEX_LENGTH: Record<number, string> = {
+  40: 'SHA-1',
+  64: 'SHA-256',
+  96: 'SHA-384',
+  128: 'SHA-512',
+};
+
+async function existingObjectIsThisUpload(args: {
+  cfg: { url: string; anonKey: string };
+  fetchImpl: typeof fetch;
+  path: string;
+  bytes: ArrayBuffer;
+  contentType: string;
+}): Promise<boolean> {
+  const { cfg, fetchImpl, path, bytes, contentType } = args;
+  let info: any;
+  try {
+    const res = await fetchImpl(
+      `${cfg.url}/storage/v1/object/info/${ROOM_MEDIA_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${cfg.anonKey}`,
+        },
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!res.ok) return false;
+    info = await res.json();
+  } catch {
+    return false;
+  }
+  if (!info || typeof info !== 'object') return false;
+  if (info.is_delete_marker === true) return false;
+
+  const metadata =
+    info.metadata && typeof info.metadata === 'object' ? info.metadata : {};
+  const rawSize = info.size ?? metadata.size ?? metadata.contentLength;
+  const size = typeof rawSize === 'string' ? Number(rawSize) : rawSize;
+  if (typeof size !== 'number' || !Number.isFinite(size)) return false;
+  if (size !== bytes.byteLength) return false;
+
+  const encoding = info.content_encoding ?? metadata.contentEncoding;
+  if (
+    typeof encoding === 'string' &&
+    encoding.trim() &&
+    encoding.trim().toLowerCase() !== 'identity'
+  ) {
+    return false;
+  }
+
+  const rawType = info.content_type ?? info.contentType ?? metadata.mimetype;
+  if (typeof rawType === 'string' && rawType.trim()) {
+    const existingType = rawType.split(';')[0].trim().toLowerCase();
+    if (existingType !== contentType) return false;
+  }
+
+  const rawEtag = info.etag ?? info.eTag ?? metadata.eTag ?? metadata.etag;
+  if (typeof rawEtag === 'string') {
+    const etag = rawEtag
+      .trim()
+      .replace(/^W\//i, '')
+      .replace(/^"|"$/g, '')
+      .toLowerCase();
+    const algorithm = /^[0-9a-f]+$/.test(etag)
+      ? ETAG_DIGEST_BY_HEX_LENGTH[etag.length]
+      : undefined;
+    if (algorithm) {
+      try {
+        const digest = await crypto.subtle.digest(algorithm, bytes);
+        const hex = [...new Uint8Array(digest)]
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        if (hex !== etag) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function handleRoomMediaUpload(
   env: any,
   input: { authHeader: string | null | undefined; formData: FormData },
@@ -248,13 +355,24 @@ export async function handleRoomMediaUpload(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const bytes = await blob.arrayBuffer();
   let res: Response | null = null;
+  const success = () => ({
+    status: 201,
+    payload: {
+      ok: true,
+      path,
+      url: `${cfg.url}/storage/v1/object/public/${ROOM_MEDIA_BUCKET}/${path}`,
+    },
+  });
   // Attempts: one retry for a transient 5xx/network failure, plus
   // one retry under a FRESH object name when storage answers 409
-  // (object already exists — x-upsert is false, so a name collision
-  // or a half-recorded earlier upload used to surface as a generic
-  // 502 and the user's media was lost). A 409 that survives the
-  // rename is reported as 409 with an Arabic message the client can
-  // show/retry, not masked as a storage outage.
+  // (object already exists — x-upsert is false). Before renaming, a
+  // 409 is checked against the object already at this path: if it
+  // verifiably IS this upload (an earlier attempt stored it but the
+  // response was lost), answer 201 for the same path — no second
+  // upload, no orphan. A different or unverifiable object is never
+  // accepted as success: rename once, and a 409 that survives the
+  // rename unverified is reported as 409 with an Arabic message
+  // the client can show/retry, not masked as a storage outage.
   let conflictRetries = 0;
   for (let attempt = 0; attempt < 3 && !res; attempt++) {
    try {
@@ -273,10 +391,23 @@ export async function handleRoomMediaUpload(
         signal: AbortSignal.timeout(30_000),
       }
     );
-    if (r.status === 409 && conflictRetries < 1) {
-      conflictRetries++;
-      path = newPath();
-      continue;
+    if (r.status === 409) {
+      if (
+        await existingObjectIsThisUpload({
+          cfg,
+          fetchImpl,
+          path,
+          bytes,
+          contentType,
+        })
+      ) {
+        return success();
+      }
+      if (conflictRetries < 1) {
+        conflictRetries++;
+        path = newPath();
+        continue;
+      }
     }
     if (r.ok || r.status < 500 || attempt === 2) res = r;
    } catch {
@@ -289,12 +420,5 @@ export async function handleRoomMediaUpload(
   if (!res || !res.ok) {
     return fail(502, 'خادم التخزين رفض الملف حالياً — حاول مرة أخرى بعد قليل.');
   }
-  return {
-    status: 201,
-    payload: {
-      ok: true,
-      path,
-      url: `${cfg.url}/storage/v1/object/public/${ROOM_MEDIA_BUCKET}/${path}`,
-    },
-  };
+  return success();
 }

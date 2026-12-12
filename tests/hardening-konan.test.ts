@@ -3,7 +3,8 @@
 //    (page only clamped below, excludeTag interpolated verbatim).
 // 2) Chat assistant: burst rate limit, input size caps, and
 //    server-side context (client history/appsContext not trusted).
-// 3) Room-media 409 (duplicate object) retry under a fresh name,
+// 3) Room-media 409 (duplicate object): verified-same object at the
+//    path is success in place; otherwise retry under a fresh name,
 //    Arabic error when it persists.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -385,8 +386,13 @@ describe('3) room-media 409 handling', () => {
     return fd;
   }
 
-  test('409 retries once under a fresh object name and succeeds', async () => {
-    const urls: string[] = [];
+  test('409 with a verified identical object succeeds at the same path, no re-upload', async () => {
+    // 'img' is 3 bytes; etag is its real SHA-256, quoted as storage
+    // returns it. This is the lost-response case: attempt stored the
+    // bytes, retry collides with them.
+    const { createHash } = await import('node:crypto');
+    const etag = `"${createHash('sha256').update('img').digest('hex')}"`;
+    const calls: Array<{ url: string; method: string; headers: any }> = [];
     let n = 0;
     const res = await handleRoomMediaUpload(
       env,
@@ -395,22 +401,71 @@ describe('3) room-media 409 handling', () => {
         store,
         verifyIdToken: async () => 'u1',
         uuid: () => `uuid-${++n}`,
-        fetchImpl: (async (url: string) => {
-          urls.push(url);
+        fetchImpl: (async (url: string, init: any) => {
+          calls.push({ url, method: init.method, headers: init.headers });
+          if (init.method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                size: 3,
+                content_type: 'image/jpeg',
+                etag,
+                metadata: { size: 3, mimetype: 'image/jpeg', eTag: etag },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response('{}', { status: 409 });
+        }) as any,
+      }
+    );
+    expect(res.status).toBe(201);
+    expect(res.payload.path).toBe('room1/uuid-1-photo.jpg');
+    expect(res.payload.url).toBe(
+      'https://proj.supabase.co/storage/v1/object/public/room-media/room1/uuid-1-photo.jpg'
+    );
+    // Exactly one upload POST plus the info check — no orphan copy.
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    expect(calls[1].url).toBe(
+      'https://proj.supabase.co/storage/v1/object/info/room-media/room1/uuid-1-photo.jpg'
+    );
+    expect(calls[1].headers.apikey).toBe('anon-key');
+    expect(calls[1].headers.Authorization).toBe('Bearer anon-key');
+    expect(n).toBe(1);
+  });
+
+  test('409 with a different-size object is not accepted; renames once and succeeds', async () => {
+    const posts: string[] = [];
+    let n = 0;
+    const res = await handleRoomMediaUpload(
+      env,
+      { authHeader: 'Bearer idtoken', formData: form() },
+      {
+        store,
+        verifyIdToken: async () => 'u1',
+        uuid: () => `uuid-${++n}`,
+        fetchImpl: (async (url: string, init: any) => {
+          if (init.method === 'GET') {
+            return new Response(
+              JSON.stringify({ size: 999, content_type: 'image/jpeg' }),
+              { status: 200 }
+            );
+          }
+          posts.push(url);
           return new Response('{}', {
-            status: urls.length === 1 ? 409 : 200,
+            status: posts.length === 1 ? 409 : 200,
           });
         }) as any,
       }
     );
     expect(res.status).toBe(201);
-    expect(urls).toHaveLength(2);
-    expect(urls[0]).toContain('uuid-1-photo.jpg');
-    expect(urls[1]).toContain('uuid-2-photo.jpg');
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toContain('uuid-1-photo.jpg');
+    expect(posts[1]).toContain('uuid-2-photo.jpg');
     expect(res.payload.url).toContain('uuid-2-photo.jpg');
   });
 
-  test('persistent 409 answers 409 with an Arabic error', async () => {
+  test('409 with same size but a mismatched SHA-256 etag is not accepted', async () => {
+    const posts: string[] = [];
     let n = 0;
     const res = await handleRoomMediaUpload(
       env,
@@ -419,11 +474,79 @@ describe('3) room-media 409 handling', () => {
         store,
         verifyIdToken: async () => 'u1',
         uuid: () => `uuid-${++n}`,
-        fetchImpl: (async () => new Response('{}', { status: 409 })) as any,
+        fetchImpl: (async (url: string, init: any) => {
+          if (init.method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                size: 3,
+                content_type: 'image/jpeg',
+                etag: `"${'0'.repeat(64)}"`,
+              }),
+              { status: 200 }
+            );
+          }
+          posts.push(url);
+          return new Response('{}', {
+            status: posts.length === 1 ? 409 : 200,
+          });
+        }) as any,
+      }
+    );
+    expect(res.status).toBe(201);
+    expect(posts).toHaveLength(2);
+    expect(res.payload.url).toContain('uuid-2-photo.jpg');
+  });
+
+  test('409 retries once under a fresh object name when the existing object cannot be verified', async () => {
+    const posts: string[] = [];
+    let n = 0;
+    const res = await handleRoomMediaUpload(
+      env,
+      { authHeader: 'Bearer idtoken', formData: form() },
+      {
+        store,
+        verifyIdToken: async () => 'u1',
+        uuid: () => `uuid-${++n}`,
+        fetchImpl: (async (url: string, init: any) => {
+          // Info endpoint unreachable: existence alone proves nothing.
+          if (init.method === 'GET') throw new Error('info down');
+          posts.push(url);
+          return new Response('{}', {
+            status: posts.length === 1 ? 409 : 200,
+          });
+        }) as any,
+      }
+    );
+    expect(res.status).toBe(201);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toContain('uuid-1-photo.jpg');
+    expect(posts[1]).toContain('uuid-2-photo.jpg');
+    expect(res.payload.url).toContain('uuid-2-photo.jpg');
+  });
+
+  test('persistent unverifiable 409 answers 409 with an Arabic error', async () => {
+    let n = 0;
+    let posts = 0;
+    const res = await handleRoomMediaUpload(
+      env,
+      { authHeader: 'Bearer idtoken', formData: form() },
+      {
+        store,
+        verifyIdToken: async () => 'u1',
+        uuid: () => `uuid-${++n}`,
+        fetchImpl: (async (_url: string, init: any) => {
+          if (init.method === 'GET') {
+            // Info answers but carries no size: still unverifiable.
+            return new Response('{}', { status: 200 });
+          }
+          posts++;
+          return new Response('{}', { status: 409 });
+        }) as any,
       }
     );
     expect(res.status).toBe(409);
     expect(String(res.payload.error)).toContain('تعارض');
+    expect(posts).toBe(2);
   });
 
   test('client maps 409 to Arabic and treats it as retryable', () => {
