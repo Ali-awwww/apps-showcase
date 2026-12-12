@@ -51,8 +51,8 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
           nav and GitHub button shrink (smaller text/padding/gaps) and
           the row may wrap as a last resort, so nothing is ever cut.
           At sm+ every class is identical to before — desktop unchanged. */}
-      <div className="max-w-7xl mx-auto min-h-14 py-1.5 px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-2 sm:gap-8">
-        <div className="flex flex-col items-start leading-none gap-1 shrink-0">
+      <div className="max-w-7xl mx-auto py-2 px-4 sm:px-6 lg:px-8 flex flex-col items-stretch gap-2">
+        <div className="flex flex-col items-center text-center leading-none gap-1">
           <a
             href="#/"
             onClick={(e) => {
@@ -72,7 +72,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
 
         <nav
           aria-label="التنقل الرئيسي"
-          className="order-3 sm:order-none w-full sm:w-auto mt-1 sm:mt-0 grid grid-cols-4 sm:flex sm:items-center gap-1 sm:gap-7 text-xs sm:text-sm font-medium"
+          className="w-full max-w-3xl mx-auto grid grid-cols-4 gap-1 sm:gap-2 text-xs sm:text-sm font-medium"
         >
           <a
             href="#/"
@@ -80,7 +80,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/');
             }}
-            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] h-11 px-1 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isHome
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -94,7 +94,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/new');
             }}
-            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] h-11 px-1 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isNew
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -110,7 +110,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/tutorials');
             }}
-            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] h-11 px-1 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isTutorials
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -124,7 +124,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/rooms');
             }}
-            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 gap-1.5 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] h-11 px-1 gap-1.5 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isRooms
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -135,19 +135,19 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
           </a>
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="w-full max-w-3xl mx-auto grid grid-flow-col auto-cols-fr gap-2">
           {isDeveloper && (
             <button
               type="button"
               onClick={() => onNavigate('/developer')}
-              className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex w-full h-11 items-center justify-center gap-1.5 px-2 py-1.5 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 isDeveloperRoute
                   ? 'border-amber-300 text-white bg-amber-950/70'
                   : 'text-amber-200 bg-amber-950/35 border-amber-400/40 hover:border-amber-300 hover:text-white'
               }`}
             >
               <Terminal className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
-              <span className="hidden sm:inline">غرفة تحكم المطور</span>
+              <span className="hidden sm:inline truncate">غرفة تحكم المطور</span>
               <span className="sm:hidden">المطور</span>
             </button>
           )}
@@ -156,7 +156,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
             <button
               type="button"
               onClick={() => onNavigate('/account')}
-              className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex w-full h-11 items-center justify-center gap-1.5 px-2 py-1.5 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 isOrphan
                   ? 'border-amber-400/70 text-amber-100 bg-amber-950/50 hover:border-amber-300 hover:text-white'
                   : isAccount
@@ -194,7 +194,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
             href={GITHUB_PROFILE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex w-full h-11 items-center justify-center gap-1.5 px-2 py-1.5 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             <span>GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />

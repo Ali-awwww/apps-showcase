@@ -13,7 +13,7 @@ interface LayoutModeSwitcherProps {
 // screen. «تلقائي» follows the real screen (the default).
 export function LayoutModeSwitcher({ mode, onChange }: LayoutModeSwitcherProps) {
   return (
-    <label className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg whitespace-nowrap shrink-0">
+    <label className="inline-flex w-full h-11 items-center justify-center gap-1.5 px-2 py-1.5 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg whitespace-nowrap shrink-0">
       <span>العرض</span>
       <select
         aria-label="وضع العرض"

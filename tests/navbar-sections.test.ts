@@ -5,10 +5,10 @@ const src = readFileSync(new URL('../src/components/Navbar.tsx', import.meta.url
 
 describe('top sections row', () => {
   test('phone: own row below, centered, four equal columns', () => {
-    expect(src).toContain('order-3 sm:order-none w-full sm:w-auto mt-1 sm:mt-0 grid grid-cols-4 sm:flex');
+    expect(src).toContain('w-full max-w-3xl mx-auto grid grid-cols-4');
   });
   test('each section equal height, centered text, 44px touch on phone', () => {
-    const items = src.match(/justify-center text-center min-h-\[44px\] sm:min-h-0/g) ?? [];
+    const items = src.match(/justify-center text-center min-h-\[44px\] h-11/g) ?? [];
     expect(items.length).toBe(4);
   });
 });
