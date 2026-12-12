@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   LAYOUT_MODE_STORAGE_KEY,
   frameClassForMode,
@@ -44,8 +45,22 @@ describe('layout mode logic', () => {
 
   test('frame classes constrain phone/tablet and widen desktop', () => {
     expect(frameClassForMode('auto')).toBe('');
-    expect(frameClassForMode('phone')).toContain('max-w-[430px]');
+    expect(frameClassForMode('phone')).toBe('phone-preview-frame');
     expect(frameClassForMode('tablet')).toContain('max-w-[834px]');
     expect(frameClassForMode('desktop')).toContain('min-w-[1024px]');
+  });
+
+  test('phone frame fills narrow screens, borders only past 430px', () => {
+    const css = readFileSync(
+      new URL('../src/index.css', import.meta.url),
+      'utf8',
+    );
+    expect(css).toContain('width: min(430px, 100vw)');
+    const media = css.indexOf('@media (min-width: 431px)');
+    expect(media).toBeGreaterThan(-1);
+    // Borders live inside the wider-than-frame media query, so a real
+    // phone (frame fills the screen) shows no side borders or gaps.
+    expect(css.indexOf('border-inline', media)).toBeGreaterThan(media);
+    expect(css.slice(0, media)).not.toContain('border-inline');
   });
 });

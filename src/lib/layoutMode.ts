@@ -54,14 +54,18 @@ export function storeLayoutMode(storage: ModeStorage, mode: LayoutMode): void {
   }
 }
 
-// Frame around the whole app when a mode is forced. Phone/tablet are
-// centered columns with side borders; desktop is at least 1024 wide
-// (on a real phone that means horizontal scrolling of the frame —
-// the honest way to preview a laptop layout on a small screen).
+// Frame around the whole app when a mode is forced. Phone is
+// min(430px, 100vw) via .phone-preview-frame in index.css, so on a
+// real phone it fills the screen edge to edge with no side gaps and
+// no borders; borders/shadow appear only when the viewport is wider
+// than 430px and a real gap exists. Tablet is a centered column with
+// side borders; desktop is at least 1024 wide (on a real phone that
+// means horizontal scrolling of the frame — the honest way to preview
+// a laptop layout on a small screen).
 export function frameClassForMode(mode: LayoutMode): string {
   switch (mode) {
     case 'phone':
-      return 'mx-auto w-full max-w-[430px] border-x border-sky-400/25 shadow-[0_0_40px_rgba(0,0,0,0.6)]';
+      return 'phone-preview-frame';
     case 'tablet':
       return 'mx-auto w-full max-w-[834px] border-x border-sky-400/25 shadow-[0_0_40px_rgba(0,0,0,0.6)]';
     case 'desktop':

@@ -41,6 +41,20 @@
   }
 }
 
+/* Phone preview frame: fills a real phone edge to edge (no side gaps,
+   no borders); on wider screens it centers at 430px and only then
+   shows the side borders/shadow that mark the preview gap. */
+.phone-preview-frame {
+  width: min(430px, 100vw);
+  margin-inline: auto;
+}
+@media (min-width: 431px) {
+  .phone-preview-frame {
+    border-inline: 1px solid rgb(56 189 248 / 0.25);
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+  }
+}
+
 /* App-card meta reserve (phone-layout cycle): phone meta shows tag +
    size only in a 2-col compact card and reserves exactly 2 lines;
    sm+ keeps the container-query tiers (2 lines under a 430px content
