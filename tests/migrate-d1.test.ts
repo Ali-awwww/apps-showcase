@@ -155,7 +155,7 @@ function seedFirestore(db: FakeDb) {
     senderUid: 'uid1',
     text: 'look',
     mediaType: 'image',
-    mediaUrl: 'https://example.com/img.jpg',
+    mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-img.jpg',
     ts: D('2026-12-10T10:02:00.000Z'),
     roomCode: '12345678',
   });

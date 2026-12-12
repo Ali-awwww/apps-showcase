@@ -675,7 +675,7 @@ describe('d1 contract: media send (S10 fix D-S10-3)', () => {
     const body = {
       roomId: ROOM,
       mediaType: 'image',
-      mediaUrl: 'https://example.com/img.jpg',
+      mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-img.jpg',
     };
     const fs = await handleSendMessage(w.fsEnv, body as any, 'Bearer id-uid1', w.fsDeps);
     const d1 = await handleSendMessage(w.d1Env, body as any, 'Bearer id-uid1', w.d1Deps);

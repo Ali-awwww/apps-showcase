@@ -382,7 +382,7 @@ describe('migration 0009 media duration', () => {
     const { store } = await seed();
     const ok = await store.createMessage('room1', 'msg1', {
       senderName: 'Frame', memberId: 'm2', senderUid: 'uid2',
-      mediaType: 'audio', mediaUrl: 'https://example.com/v.webm',
+      mediaType: 'audio', mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-v.webm',
       mediaDurationSec: 7.5, ts: new Date(NOW), roomCode: CODE,
     });
     expect(ok).toBe(true);

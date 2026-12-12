@@ -59,8 +59,71 @@ function fail(status: number, error: string) {
   return { status, payload: { ok: false, error } };
 }
 
+// The platform storage base URL: env override, else the default
+// project. URL validation must NOT require an anon key (a read/write
+// guard that only works when storage is fully configured would fail
+// open exactly when it is not), so this is separate from
+// supabaseStorageConfig below.
+export function roomMediaStorageBaseUrl(env: any): string {
+  return String(
+    env?.SUPABASE_URL || env?.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL
+  ).replace(/\/+$/, '');
+}
+
+const ROOM_MEDIA_PUBLIC_PREFIX = `/storage/v1/object/public/${ROOM_MEDIA_BUCKET}/`;
+const MAX_ROOM_MEDIA_URL_LENGTH = 1000;
+
+// SPEC-MEDIAURL-1.0.0 — a room-media URL is valid only when it points
+// at the platform's own storage bucket. Accepting any https URL let a
+// member make every viewer's browser load media straight from the
+// member's server (viewer IP/timing leak, upload controls bypassed).
+// Rules: https only, no credentials, origin exactly the storage base
+// (env override or default), public room-media path with a non-empty
+// remainder, and no dot/slash segments after percent-decoding (the URL
+// parser already normalises literal `..`/`%2e%2e`; `..%2f` survives
+// parsing and is caught here). Returns the normalised URL or undefined.
+export function sanitizeRoomMediaUrl(env: any, raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_ROOM_MEDIA_URL_LENGTH) return undefined;
+  if (/[\s\\\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  let base: URL;
+  let parsed: URL;
+  try {
+    base = new URL(roomMediaStorageBaseUrl(env));
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (base.protocol !== 'https:' || parsed.protocol !== 'https:') {
+    return undefined;
+  }
+  if (parsed.username || parsed.password) return undefined;
+  if (parsed.origin !== base.origin) return undefined;
+  if (!parsed.pathname.startsWith(ROOM_MEDIA_PUBLIC_PREFIX)) return undefined;
+  const rest = parsed.pathname.slice(ROOM_MEDIA_PUBLIC_PREFIX.length);
+  if (!rest.replace(/\//g, '')) return undefined;
+  for (const segment of rest.split('/')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return undefined;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return undefined;
+    }
+  }
+  return parsed.toString();
+}
+
 export function supabaseStorageConfig(env: any): { url: string; anonKey: string } | null {
-  const url = String(env?.SUPABASE_URL || env?.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
+  const url = roomMediaStorageBaseUrl(env);
   const anonKey = String(
     env?.SUPABASE_ANON_KEY || env?.SUPABASE_KEY || env?.VITE_SUPABASE_ANON_KEY || ''
   ).trim();

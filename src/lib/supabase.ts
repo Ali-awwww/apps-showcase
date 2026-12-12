@@ -2,6 +2,21 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export const ROOM_MEDIA_BUCKET = 'room-media';
 
+// Public project URL — mirror of DEFAULT_SUPABASE_URL in
+// functions/api/_lib/room-media.ts (server). Used only as the
+// fallback storage origin for media-URL validation when the build
+// carries no VITE_SUPABASE_URL; it is not a secret.
+export const DEFAULT_SUPABASE_URL =
+  'https://rfielbpyvgcpqqebmtgd.supabase.co';
+
+// Storage base URL for media-URL validation (SPEC-MEDIAURL-1.0.0).
+// Unlike getSupabaseConfig this does not require the anon key: the
+// read guard must keep working when uploads are unconfigured.
+export function getSupabaseStorageBaseUrl(): string {
+  const url = readEnvValue('VITE_SUPABASE_URL') || DEFAULT_SUPABASE_URL;
+  return url.replace(/\/+$/, '');
+}
+
 export interface SupabaseEnvConfig {
   url: string;
   anonKey: string;

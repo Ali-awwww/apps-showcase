@@ -71,7 +71,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
           });
           onProgress?.(40);
           onProgress?.(100);
-          return `https://example.supabase.co/storage/v1/object/public/${bucket}/${path}`;
+          return `https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/${bucket}/${path}`;
         },
       }
     );
@@ -89,7 +89,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
     expect(result).toEqual({
       mediaType: 'image',
       mediaUrl:
-        'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/9f1c2e3a-4b5d-4678-9abc-def012345678-camera-photo-1.jpg',
+        'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/9f1c2e3a-4b5d-4678-9abc-def012345678-camera-photo-1.jpg',
     });
 
     // Still rejects image if compressed output exceeds 5MB
@@ -143,7 +143,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
         {
           uploadObject: async () => {
             uploadInvoked = true;
-            return 'https://example.supabase.co/should-not-run';
+            return 'https://rfielbpyvgcpqqebmtgd.supabase.co/should-not-run';
           },
         }
       )
@@ -174,7 +174,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
           new Blob([new Uint8Array(512)], { type: 'image/jpeg' }),
         uploadObject: async ({ bucket, path }) => {
           uploadedPaths.push(`${bucket}/${path}`);
-          return `https://example.supabase.co/storage/v1/object/public/${bucket}/${path}`;
+          return `https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/${bucket}/${path}`;
         },
       }
     );
@@ -186,9 +186,9 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
     expect(videoResult).toEqual({
       mediaType: 'video',
       mediaUrl:
-        'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-2-demo-clip.mp4',
+        'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-2-demo-clip.mp4',
       mediaThumbUrl:
-        'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-1-thumb.jpg',
+        'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-1-thumb.jpg',
     });
   });
 
@@ -199,7 +199,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
     let uploadAttempted = false;
     const uploader = async () => {
       uploadAttempted = true;
-      return 'https://example.supabase.co/storage/v1/object/public/room-media/x.jpg';
+      return 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/x.jpg';
     };
 
     // 1. Visitor (no member record)
@@ -273,7 +273,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
         memberId: 'mem_1',
         mediaType: 'image',
         mediaUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg',
       },
       {
         getSenderUid: () => 'uid_1',
@@ -286,7 +286,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
 
     expect(writtenPayloads[0].mediaType).toBe('image');
     expect(writtenPayloads[0].mediaUrl).toBe(
-      'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg'
+      'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg'
     );
     expect(writtenPayloads[0].text).toBe(undefined);
 
@@ -300,9 +300,9 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
         text: 'شرح سريع للواجهة',
         mediaType: 'video',
         mediaUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-vid.mp4',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-vid.mp4',
         mediaThumbUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg',
       },
       {
         getSenderUid: () => 'uid_1',
@@ -315,7 +315,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
 
     expect(writtenPayloads[1].mediaType).toBe('video');
     expect(writtenPayloads[1].mediaThumbUrl).toBe(
-      'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg'
+      'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg'
     );
     expect(writtenPayloads[1].text).toBe('شرح سريع للواجهة');
 
@@ -342,7 +342,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
       createElement(RoomMessageMedia, {
         mediaType: 'image',
         mediaUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-pic.jpg',
         caption: 'صورة تجربة',
       })
     );
@@ -354,14 +354,14 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
       createElement(RoomMessageMedia, {
         mediaType: 'video',
         mediaUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-vid.mp4',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-vid.mp4',
         mediaThumbUrl:
-          'https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg',
+          'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg',
       })
     );
     expect(videoHtml).toContain('<video');
     expect(videoHtml).toContain('controls=""');
-    expect(videoHtml).toContain('poster="https://example.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg"');
+    expect(videoHtml).toContain('poster="https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room_media_1/uuid-thumb.jpg"');
 
     const unsafeHtml = renderToStaticMarkup(
       createElement(RoomMessageMedia, {
@@ -399,7 +399,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
       uuidGenerator: () => 'av-uuid-9',
       uploadObject: async ({ bucket, path }) => {
         avatarPath = `${bucket}/${path}`;
-        return `https://example.supabase.co/storage/v1/object/public/${bucket}/${path}`;
+        return `https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/${bucket}/${path}`;
       },
     });
     expect(avatarPath).toBe('room-media/avatars/uid_9/av-uuid-9-face.webp');

@@ -1,4 +1,4 @@
-import { sanitizeHttpsMediaUrl, type RoomMediaType } from '../lib/media';
+import { sanitizeRoomMediaUrl, type RoomMediaType } from '../lib/media';
 import { VoiceMessageBubble } from './VoiceMessageBubble';
 
 interface RoomMessageMediaProps {
@@ -16,7 +16,7 @@ export function RoomMessageMedia({
   mediaDurationSec,
   caption,
 }: RoomMessageMediaProps) {
-  const safeMediaUrl = sanitizeHttpsMediaUrl(mediaUrl);
+  const safeMediaUrl = sanitizeRoomMediaUrl(mediaUrl);
   if (
     !safeMediaUrl ||
     (mediaType !== 'image' && mediaType !== 'video' && mediaType !== 'audio')
@@ -35,7 +35,7 @@ export function RoomMessageMedia({
   }
 
   const safeThumbUrl =
-    mediaType === 'video' ? sanitizeHttpsMediaUrl(mediaThumbUrl) : undefined;
+    mediaType === 'video' ? sanitizeRoomMediaUrl(mediaThumbUrl) : undefined;
 
   if (mediaType === 'image') {
     return (

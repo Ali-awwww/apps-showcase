@@ -72,7 +72,7 @@ async function buildDb() {
     senderUid: 'uid1',
     text: 'صورة',
     mediaType: 'image',
-    mediaUrl: 'https://example.invalid/pic.jpg',
+    mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-pic.jpg',
     roomCode: 'CODE1',
     ts: T2,
   });

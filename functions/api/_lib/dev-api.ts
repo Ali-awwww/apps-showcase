@@ -17,6 +17,7 @@ import {
   type GuardDeps,
 } from './notify-guard.ts';
 import { resolveKv } from './kv-d1.ts';
+import { sanitizeRoomMediaUrl } from './room-media.ts';
 
 export interface DevApiResult {
   status: number;
@@ -78,8 +79,20 @@ async function requireDeveloper(
   return { ok: true, store, uid };
 }
 
-function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
+function publicMessage(
+  env: any,
+  doc: { id: string; data: Record<string, unknown> }
+) {
   const d = doc.data;
+  // SPEC-MEDIAURL-1.0.0 read guard (same as room-messages.ts): stored
+  // media only surfaces when it points at the platform storage bucket.
+  const safeMediaUrl =
+    typeof d.mediaType === 'string'
+      ? sanitizeRoomMediaUrl(env, d.mediaUrl)
+      : undefined;
+  const safeThumbUrl = safeMediaUrl
+    ? sanitizeRoomMediaUrl(env, d.mediaThumbUrl)
+    : undefined;
   const mentions = Array.isArray(d.mentions)
     ? (d.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
     : [];
@@ -104,14 +117,12 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
       ? { replyToMessageId: d.replyToMessageId }
       : {}),
     mentions,
-    ...(typeof d.mediaType === 'string' && typeof d.mediaUrl === 'string'
+    ...(safeMediaUrl
       ? {
           media: {
-            mediaType: d.mediaType,
-            mediaUrl: d.mediaUrl,
-            ...(typeof d.mediaThumbUrl === 'string'
-              ? { mediaThumbUrl: d.mediaThumbUrl }
-              : {}),
+            mediaType: d.mediaType as string,
+            mediaUrl: safeMediaUrl,
+            ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
             ...(validMediaDurationSec(d.mediaDurationSec) !== undefined
               ? { mediaDurationSec: validMediaDurationSec(d.mediaDurationSec) }
               : {}),
@@ -303,7 +314,7 @@ export async function getDevRoomMessages(
     const docs = await store.listRoomMessages(roomId, limit);
     return {
       status: 200,
-      payload: { ok: true, roomId, messages: docs.map(publicMessage) },
+      payload: { ok: true, roomId, messages: docs.map((doc: any) => publicMessage(env, doc)) },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل رسائل الغرفة حالياً.');

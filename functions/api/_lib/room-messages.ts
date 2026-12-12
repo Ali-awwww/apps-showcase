@@ -31,6 +31,7 @@ import {
 import { checkMembershipWithLeg } from './membership.ts';
 import { validMediaDurationSec } from './message-display.ts';
 import { resolveKv } from './kv-d1.ts';
+import { sanitizeRoomMediaUrl } from './room-media.ts';
 
 // VIP auto-expiry (0014): VIP lasts 60 minutes from enabling, then
 // the room is effectively normal again (badge gone, all may speak)
@@ -72,8 +73,21 @@ export interface RoomMessagesDeps extends GuardDeps {
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
-function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
+function publicMessage(
+  env: any,
+  doc: { id: string; data: Record<string, unknown> }
+) {
   const d = doc.data;
+  // SPEC-MEDIAURL-1.0.0 read guard: media stored before the write
+  // guard (or written around it) only surfaces when it points at the
+  // platform storage bucket — a foreign URL is dropped, text stays.
+  const safeMediaUrl =
+    typeof d.mediaType === 'string'
+      ? sanitizeRoomMediaUrl(env, d.mediaUrl)
+      : undefined;
+  const safeThumbUrl = safeMediaUrl
+    ? sanitizeRoomMediaUrl(env, d.mediaThumbUrl)
+    : undefined;
   const mentions = Array.isArray(d.mentions)
     ? (d.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
     : [];
@@ -103,14 +117,12 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
       ? { replyToMessageId: d.replyToMessageId }
       : {}),
     mentions,
-    ...(typeof d.mediaType === 'string' && typeof d.mediaUrl === 'string'
+    ...(safeMediaUrl
       ? {
           media: {
-            mediaType: d.mediaType,
-            mediaUrl: d.mediaUrl,
-            ...(typeof d.mediaThumbUrl === 'string'
-              ? { mediaThumbUrl: d.mediaThumbUrl }
-              : {}),
+            mediaType: d.mediaType as string,
+            mediaUrl: safeMediaUrl,
+            ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
             ...(validMediaDurationSec(d.mediaDurationSec) !== undefined
               ? { mediaDurationSec: validMediaDurationSec(d.mediaDurationSec) }
               : {}),
@@ -272,7 +284,7 @@ export async function fetchRoomMessagesPage(
         ok: true,
         roomId,
         roomName,
-        messages: page.map(publicMessage),
+        messages: page.map((doc) => publicMessage(env, doc)),
         hasMore,
         nextCursor: page.length > 0 ? page[page.length - 1]?.id ?? after ?? null : (after ?? null),
       },
@@ -839,21 +851,9 @@ async function beginWriteOp(
 }
 
 
-// Same rule as the client's sanitizeHttpsMediaUrl (src/lib/media.ts):
-// a parseable https: URL within the length cap. Media always comes
-// from the app's own Supabase uploads, so https-only is the check.
-function sanitizeHttpsUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 1000) return undefined;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:') return parsed.toString();
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
+// SPEC-MEDIAURL-1.0.0: media URLs must point at the platform storage
+// bucket (sanitizeRoomMediaUrl in room-media.ts) — https-only let a
+// member serve media from their own server to every viewer's browser.
 
 // --- POST: send a message (§5.1) --------------------------------------------
 
@@ -887,9 +887,10 @@ export async function handleSendMessage(
     // used to reject media outright, but the client sends images and
     // videos (Supabase URLs) through sendRoomMessage — the migration
     // must not break a working feature. Media is accepted with the
-    // same validation the client applies (https URL, image/video
-    // only, thumbnail for video only) and stored on the message row,
-    // which the read path already maps.
+    // same validation the client applies (platform-storage URL per
+    // SPEC-MEDIAURL-1.0.0, image/video/audio only, thumbnail for
+    // video only) and stored on the message row, which the read
+    // path already maps.
     let media: {
       mediaType: 'image' | 'video' | 'audio';
       mediaUrl: string;
@@ -912,11 +913,11 @@ export async function handleSendMessage(
           payload: { ok: false, error: 'نوع الوسائط غير مدعوم (image أو video أو audio فقط).' },
         };
       }
-      const safeUrl = sanitizeHttpsUrl(body?.mediaUrl);
+      const safeUrl = sanitizeRoomMediaUrl(env, body?.mediaUrl);
       if (!safeUrl) {
         return {
           status: 400,
-          payload: { ok: false, error: 'رابط الوسائط غير صالح (يجب أن يبدأ بـ https://).' },
+          payload: { ok: false, error: 'رابط الوسائط غير صالح (يجب أن يكون من تخزين المنصة عبر https://).' },
         };
       }
       let safeThumbUrl: string | undefined;
@@ -927,11 +928,11 @@ export async function handleSendMessage(
             payload: { ok: false, error: 'صورة المعاينة متاحة لرسائل الفيديو فقط.' },
           };
         }
-        safeThumbUrl = sanitizeHttpsUrl(body?.mediaThumbUrl);
+        safeThumbUrl = sanitizeRoomMediaUrl(env, body?.mediaThumbUrl);
         if (!safeThumbUrl) {
           return {
             status: 400,
-            payload: { ok: false, error: 'رابط صورة المعاينة غير صالح (يجب أن يبدأ بـ https://).' },
+            payload: { ok: false, error: 'رابط صورة المعاينة غير صالح (يجب أن يكون من تخزين المنصة عبر https://).' },
           };
         }
       }
@@ -1099,7 +1100,7 @@ export async function handleSendMessage(
         ok: true,
         roomId,
         roomName,
-        message: publicMessage({ id: messageId, data: doc }),
+        message: publicMessage(env, { id: messageId, data: doc }),
         webhooks,
         push,
       },
@@ -1219,7 +1220,7 @@ export async function handleEditMessage(
         ok: true,
         roomId,
         roomName,
-        message: publicMessage({ id: messageId, data: merged }),
+        message: publicMessage(env, { id: messageId, data: merged }),
       },
     };
   } catch (e) {

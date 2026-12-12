@@ -440,7 +440,7 @@ describe('WRITEAPI cases 5–7 — validation', () => {
         roomId: 'room1',
         text: 'صورة',
         mediaType: 'image',
-        mediaUrl: 'https://example.com/a.png',
+        mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-a.png',
       },
       `Bearer ${TOK1}`,
       NOW
@@ -448,7 +448,7 @@ describe('WRITEAPI cases 5–7 — validation', () => {
     expect(res.status).toBe(201);
     expect((res.payload as any).message.media).toEqual({
       mediaType: 'image',
-      mediaUrl: 'https://example.com/a.png',
+      mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-a.png',
     });
     expect(world.db.creates.length).toBe(1);
     const badUrl = await send(
@@ -471,7 +471,7 @@ describe('WRITEAPI cases 5–7 — validation', () => {
         roomId: 'room1',
         text: 'صورة',
         mediaType: 'file',
-        mediaUrl: 'https://example.com/a.mp3',
+        mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-a.mp3',
       },
       `Bearer ${TOK1}`,
       NOW + 6000

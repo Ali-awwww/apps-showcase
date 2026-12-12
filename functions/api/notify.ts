@@ -20,6 +20,7 @@ import {
 import { afterMessageWritten } from './_lib/after-message-written.ts';
 import { validMediaDurationSec } from './_lib/message-display.ts';
 import { resolveKv } from './_lib/kv-d1.ts';
+import { sanitizeRoomMediaUrl } from './_lib/room-media.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -101,6 +102,13 @@ export async function handleNotify(
     // behaviour is unchanged: a fan-out backend failure still answers
     // 500 via the FirestoreRestError catch below (the §8.2 asymmetry —
     // only the write handler downgrades it to webhooks: {status:'error'}).
+    // SPEC-MEDIAURL-1.0.0: a stored foreign mediaUrl (pre-guard rows)
+    // is never fanned out to webhook receivers; mediaType stays so
+    // the voice display-text fallback still applies.
+    const safeMediaUrl =
+      typeof message.data.mediaType === 'string'
+        ? sanitizeRoomMediaUrl(env, message.data.mediaUrl)
+        : undefined;
     const mentions = Array.isArray(message.data.mentions)
       ? (message.data.mentions as unknown[]).filter((m): m is string => typeof m === 'string')
       : [];
@@ -120,9 +128,7 @@ export async function handleNotify(
         ...(typeof message.data.mediaType === 'string'
           ? {
               mediaType: message.data.mediaType,
-              ...(typeof message.data.mediaUrl === 'string'
-                ? { mediaUrl: message.data.mediaUrl }
-                : {}),
+              ...(safeMediaUrl ? { mediaUrl: safeMediaUrl } : {}),
               ...(validMediaDurationSec(message.data.mediaDurationSec) !==
               undefined
                 ? {

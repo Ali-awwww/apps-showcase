@@ -15,7 +15,7 @@ import {
   type PresetAvatarIconId,
 } from '../lib/avatars';
 import {
-  sanitizeHttpsMediaUrl,
+  sanitizeRoomMediaUrl,
   type RoomMediaType,
 } from '../lib/media';
 import { auth } from '../lib/firebase';
@@ -438,12 +438,12 @@ export function extractMessageMediaFields(data: Record<string, unknown>): {
   if (rawType !== 'image' && rawType !== 'video' && rawType !== 'audio') {
     return {};
   }
-  const safeMediaUrl = sanitizeHttpsMediaUrl(data.mediaUrl);
+  const safeMediaUrl = sanitizeRoomMediaUrl(data.mediaUrl);
   if (!safeMediaUrl) {
     return {};
   }
   const safeThumbUrl =
-    rawType === 'video' ? sanitizeHttpsMediaUrl(data.mediaThumbUrl) : undefined;
+    rawType === 'video' ? sanitizeRoomMediaUrl(data.mediaThumbUrl) : undefined;
   const rawDuration = data.mediaDurationSec;
   const mediaDurationSec =
     rawType === 'audio' &&
@@ -2648,18 +2648,18 @@ export async function sendRoomMessage(
     ) {
       throw new Error('نوع الوسائط غير مدعوم (image أو video أو audio فقط).');
     }
-    const safeUrl = sanitizeHttpsMediaUrl(input.mediaUrl);
+    const safeUrl = sanitizeRoomMediaUrl(input.mediaUrl);
     if (!safeUrl) {
-      throw new Error('رابط الوسائط غير صالح (يجب أن يبدأ بـ https://).');
+      throw new Error('رابط الوسائط غير صالح (يجب أن يكون من تخزين المنصة عبر https://).');
     }
     let safeThumbUrl: string | undefined;
     if (input.mediaThumbUrl !== undefined) {
       if (input.mediaType !== 'video') {
         throw new Error('صورة المعاينة متاحة لرسائل الفيديو فقط.');
       }
-      safeThumbUrl = sanitizeHttpsMediaUrl(input.mediaThumbUrl);
+      safeThumbUrl = sanitizeRoomMediaUrl(input.mediaThumbUrl);
       if (!safeThumbUrl) {
-        throw new Error('رابط صورة المعاينة غير صالح (يجب أن يبدأ بـ https://).');
+        throw new Error('رابط صورة المعاينة غير صالح (يجب أن يكون من تخزين المنصة عبر https://).');
       }
     }
     let mediaDurationSec: number | undefined;

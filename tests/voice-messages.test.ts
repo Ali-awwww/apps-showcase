@@ -36,7 +36,7 @@ const NOW = 1780000000000;
 const T0 = new Date(NOW - 60000);
 const TOK1 = 'chat_tok-uid1';
 const AUDIO_URL =
-  'https://example.supabase.co/storage/v1/object/public/room-media/room1/uuid-voice.webm';
+  'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-voice.webm';
 
 async function seedWorld() {
   const db: FakeDb = newFakeDb();
@@ -154,7 +154,7 @@ describe('voice messages — server send validation', () => {
         roomId: 'room1',
         mediaType: 'audio',
         mediaUrl: AUDIO_URL,
-        mediaThumbUrl: 'https://example.com/thumb.jpg',
+        mediaThumbUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-thumb.jpg',
       },
       `Bearer ${TOK1}`,
       depsFor(world, NOW)
@@ -203,7 +203,7 @@ describe('voice messages — server send validation', () => {
       {
         roomId: 'room1',
         mediaType: 'image',
-        mediaUrl: 'https://example.com/pic.jpg',
+        mediaUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-pic.jpg',
         mediaDurationSec: 5,
       },
       { roomId: 'room1', text: 'مرحباً', mediaDurationSec: 5 },
@@ -406,7 +406,7 @@ describe('voice messages — client upload + send + read mapping', () => {
     const calls: Array<{ path: string; contentType: string; bucket: string }> = [];
     const uploader = async ({ bucket, path, contentType }: any) => {
       calls.push({ bucket, path, contentType });
-      return `https://example.supabase.co/storage/v1/object/public/${bucket}/${path}`;
+      return `https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/${bucket}/${path}`;
     };
     const webm = await uploadVoiceRoomMedia(
       {
@@ -422,7 +422,7 @@ describe('voice messages — client upload + send + read mapping', () => {
     expect(webm).toEqual({
       mediaType: 'audio',
       mediaUrl:
-        'https://example.supabase.co/storage/v1/object/public/room-media/room1/uuid-1-voice.webm',
+        'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-1-voice.webm',
       mediaDurationSec: 9,
     });
 
@@ -519,7 +519,7 @@ describe('voice messages — client upload + send + read mapping', () => {
         mediaType: 'audio',
         mediaUrl: AUDIO_URL,
         mediaDurationSec: 7.5,
-        mediaThumbUrl: 'https://example.com/thumb.jpg',
+        mediaThumbUrl: 'https://rfielbpyvgcpqqebmtgd.supabase.co/storage/v1/object/public/room-media/room1/uuid-thumb.jpg',
       })
     ).toEqual({ mediaType: 'audio', mediaUrl: AUDIO_URL, mediaDurationSec: 7.5 });
     expect(

@@ -1,5 +1,7 @@
 import {
   createSupabaseStorageClient,
+  DEFAULT_SUPABASE_URL,
+  getSupabaseStorageBaseUrl,
   ROOM_MEDIA_BUCKET,
 } from './supabase';
 import {
@@ -134,6 +136,65 @@ export function buildAvatarObjectPath(
   return `avatars/${validUid}/${uuid}-${safeFile}`;
 }
 
+// SPEC-MEDIAURL-1.0.0 — client mirror of the server guard
+// (sanitizeRoomMediaUrl in functions/api/_lib/room-media.ts): a
+// room-media URL is valid only on the platform storage origin under
+// the public room-media bucket path. The configured base
+// (VITE_SUPABASE_URL) and the default project origin are both
+// accepted so legitimate media is never hidden when the build env
+// and the server env disagree; any foreign host is dropped, so a
+// stored foreign URL can never make this browser load media from a
+// member's own server.
+export function sanitizeRoomMediaUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_MEDIA_URL_LENGTH) return undefined;
+  if (/[\s\\\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:') return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  const allowedOrigins = new Set<string>();
+  for (const base of [getSupabaseStorageBaseUrl(), DEFAULT_SUPABASE_URL]) {
+    try {
+      const baseUrl = new URL(base);
+      if (baseUrl.protocol === 'https:') allowedOrigins.add(baseUrl.origin);
+    } catch {
+      // A malformed configured base simply allows nothing extra.
+    }
+  }
+  if (!allowedOrigins.has(parsed.origin)) return undefined;
+  const prefix = `/storage/v1/object/public/${ROOM_MEDIA_BUCKET}/`;
+  if (!parsed.pathname.startsWith(prefix)) return undefined;
+  const rest = parsed.pathname.slice(prefix.length);
+  if (!rest.replace(/\//g, '')) return undefined;
+  for (const segment of rest.split('/')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return undefined;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return undefined;
+    }
+  }
+  return parsed.toString();
+}
+
+// https-only check, kept for upload-return values and avatars: the
+// server re-validates room media against the storage bucket at send
+// time (SPEC-MEDIAURL-1.0.0), so the upload path must not reject a
+// URL the storage proxy legitimately returned.
 export function sanitizeHttpsMediaUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
