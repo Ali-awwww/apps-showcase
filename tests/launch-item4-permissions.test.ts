@@ -50,16 +50,14 @@ const EXPECTED_COUNTS: Record<string, number> = {
   'phone-agent': 16,
   '-AW': 9,
   '-Vibe-coding': 3,
-  'crash-diagnoser': 3,
-  'family-games': 0,
   'sadiq-al-muslim': 4,
   'sibaq-al-maalumat': 1,
   'abu-jrin-market': 2,
 };
 
 describe('launch item 4 — permissions data is filled for every app', () => {
-  test('all eight apps declare a permissions array', () => {
-    expect(APPS_CATALOG.length).toBe(8);
+  test('all six apps declare a permissions array', () => {
+    expect(APPS_CATALOG.length).toBe(6);
     for (const app of APPS_CATALOG) {
       expect(Array.isArray(app.permissions)).toBe(true);
     }
@@ -86,10 +84,6 @@ describe('launch item 4 — permissions data is filled for every app', () => {
     }
   });
 
-  test('family-games declares explicitly zero sensitive permissions (offline by design)', () => {
-    const games = APPS_CATALOG.find((a) => a.repo === 'family-games');
-    expect(games?.permissions).toEqual([]);
-  });
 
   test('every permission has a real id, a plain-Arabic title and a why', () => {
     for (const app of APPS_CATALOG) {

@@ -159,7 +159,7 @@ describe('1) releases cache-key caps', () => {
       .prepare(
         'INSERT INTO release_cache (cache_key, payload, updated_at) VALUES (?, ?, ?)'
       )
-      .bind('latest:releases:v2', '{}', now - 8 * 24 * 60 * 60 * 1000)
+      .bind('latest:releases:v3', '{}', now - 8 * 24 * 60 * 60 * 1000)
       .run();
     const calls: string[] = [];
     githubEmpty(calls);
@@ -173,7 +173,7 @@ describe('1) releases cache-key caps', () => {
     expect(count!.n).toBeLessThanOrEqual(RELEASE_CACHE_MAX_ENTRIES);
     const expired = await d1
       .prepare('SELECT cache_key FROM release_cache WHERE cache_key = ?')
-      .bind('latest:releases:v2')
+      .bind('latest:releases:v3')
       .first();
     expect(expired).toBeNull();
   });
@@ -238,7 +238,7 @@ describe('2) chat-assistant hardening', () => {
         htmlUrl: 'https://github.com/Ali-awwww/phone-agent/blob/HEAD/README.md',
       },
     ]);
-    expect(context).toHaveLength(8);
+    expect(context).toHaveLength(6);
     const phone = context.find((c) => c.repo === 'phone-agent')!;
     expect(phone.name).toBe('وكيل الهاتف');
     expect(phone.readmeDescription).toContain('وصف خادمي موثوق');
@@ -251,7 +251,7 @@ describe('2) chat-assistant hardening', () => {
     // Fresh server caches: latest snapshot + READMEs, so the only
     // live fetch is Gemini itself.
     kv.data.set(
-      'latest:releases:v2',
+      'latest:releases:v3',
       JSON.stringify({
         fetchedAt: Date.now(),
         items: [],
@@ -260,7 +260,7 @@ describe('2) chat-assistant hardening', () => {
       })
     );
     kv.data.set(
-      'readmes:v3',
+      'readmes:v4',
       JSON.stringify({
         fetchedAt: Date.now(),
         apps: [

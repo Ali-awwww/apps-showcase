@@ -247,9 +247,9 @@ describe('256/289/290 — formatAppsContextJson (client table)', () => {
 });
 
 describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
-  test('crash-diagnoser payload carries delta + sizes, market its web URL, phone-agent its scheme', () => {
+  test('-AW payload carries delta + sizes, market its web URL, phone-agent its scheme', () => {
     const releases: ReleasesMap = {
-      'crash-diagnoser': {
+      '-AW': {
         status: 'ready',
         release: {
           // Synthetic crash-diagnoser entry: tag v1.0.9 is the app's
@@ -280,7 +280,7 @@ describe('256/289/290 — buildAppsContextPayload (client payload)', () => {
     };
     const readmes: ReadmesMap = {};
     const payload = buildAppsContextPayload(releases, readmes);
-    const cd = payload.find((p) => p.repo === 'crash-diagnoser');
+    const cd = payload.find((p) => p.repo === '-AW');
     expect(cd?.deltaUrl).toBe(CD_DELTA_URL);
     expect(cd?.deltaSizeBytes).toBe(8719773);
     expect(cd?.apkSizeBytes).toBe(91943909);

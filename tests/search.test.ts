@@ -132,7 +132,7 @@ describe('rankAppSearch (cycle 20, 540 — Arabic orthography normalisation)', (
     repo: 'crash-diagnoser',
     name: 'مشخّص الكراش',
     category: 'أدوات',
-    iconId: 'crash-diagnoser',
+    iconId: '-AW',
   };
 
   test('plain-alef query matches a hamza-alef name', () => {

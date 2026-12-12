@@ -42,7 +42,7 @@ function makeKv(seedItems: LatestReleaseItem[] | null, seedAgeMs = 30 * 60 * 100
   const puts: Array<{ key: string; value: string; opts: any }> = [];
   if (seedItems) {
     store.set(
-      'latest:releases:v2',
+      'latest:releases:v3',
       JSON.stringify({
         fetchedAt: Date.now() - seedAgeMs,
         items: seedItems,
@@ -98,7 +98,7 @@ describe('getLatestReleases stale-merge', () => {
     const previous = APPS.map((a) => goodItem(a.repo, a.name, 'v-old'));
     const kv = makeKv(previous);
     stubFetch((repo) =>
-      repo === 'crash-diagnoser' || repo === 'family-games'
+      repo === 'phone-agent' || repo === '-AW'
         ? { status: 200, body: okRelease('v-new') }
         : { status: 403, body: { message: 'rate limited' } }
     );
@@ -111,15 +111,15 @@ describe('getLatestReleases stale-merge', () => {
     expect(sibaq?.apkUrl).toBeTruthy();
     expect(sibaq?.fetchError).toBe(false);
     // Succeeded apps show the new data.
-    expect(snapshot.items.find((i) => i.repo === 'crash-diagnoser')?.tag).toBe('v-new');
+    expect(snapshot.items.find((i) => i.repo === 'phone-agent')?.tag).toBe('v-new');
     // The cache now holds the merged snapshot, not the partial one.
-    const cached = JSON.parse(kv.store.get('latest:releases:v2')!);
+    const cached = JSON.parse(kv.store.get('latest:releases:v3')!);
     const cachedSibaq = cached.items.find((i: any) => i.repo === 'sibaq-al-maalumat');
     expect(cachedSibaq.tag).toBe('v-old');
     expect(cachedSibaq.fetchError).toBe(false);
     // Storage TTL far exceeds the freshness window so the stale copy
     // still exists when GitHub fails.
-    const snapshotPut = kv.puts.find((p) => p.key === 'latest:releases:v2');
+    const snapshotPut = kv.puts.find((p) => p.key === 'latest:releases:v3');
     expect(snapshotPut?.opts?.expirationTtl).toBeGreaterThan(24 * 60 * 60);
   });
 

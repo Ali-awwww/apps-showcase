@@ -210,7 +210,7 @@ describe('defect 2 — assistant quota reserved atomically before Gemini', () =>
     const kv = d1KvStore(d1);
     // Fresh latest snapshot in cache: no GitHub fetch.
     await kv.put(
-      'latest:releases:v2',
+      'latest:releases:v3',
       JSON.stringify({
         fetchedAt: Date.now(),
         items: [],

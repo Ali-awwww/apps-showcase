@@ -9,14 +9,14 @@ import { MODEL_FALLBACK_CHAIN } from '../functions/api/_lib/assistant-config';
 import { APPS_CATALOG } from '../src/data/apps';
 
 describe('shared assistant config (262)', () => {
-  test('ALLOWED_REPOS is exactly the eight catalog repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(8);
-    expect(APPS_CATALOG.length).toBe(8);
+  test('ALLOWED_REPOS is exactly the six catalog repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(6);
+    expect(APPS_CATALOG.length).toBe(6);
     for (const app of APPS_CATALOG) {
       expect(ALLOWED_REPOS.has(app.repo)).toBe(true);
     }
     // The repo the dev server used to miss (cycle 7, 262).
-    expect(ALLOWED_REPOS.has('crash-diagnoser')).toBe(true);
+    expect(ALLOWED_REPOS.has('crash-diagnoser')).toBe(false);
   });
 
   test('the shared model chain is the short production chain (2 models)', () => {

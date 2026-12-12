@@ -29,15 +29,13 @@ import type { ReleasesMap, ReadmesMap } from '../src/types/app';
   location: { origin: 'https://apps-showcase.pages.dev', pathname: '/' },
 };
 
-const RETIRED_REPOS = ['muslim-assistant', 'adhan-reminder'] as const;
+const RETIRED_REPOS = ['muslim-assistant', 'adhan-reminder', 'crash-diagnoser', 'family-games'] as const;
 
 const KEPT_REPOS = [
   'phone-agent',
   'abu-jrin-market',
   '-Vibe-coding',
   '-AW',
-  'crash-diagnoser',
-  'family-games',
   'sadiq-al-muslim',
   'sibaq-al-maalumat',
 ] as const;
@@ -81,8 +79,8 @@ const EMPTY_SNAPSHOT: LatestSnapshot = {
 };
 
 describe('482 — the two retired apps are gone from the catalog', () => {
-  test('APPS_CATALOG has exactly the eight remaining apps', () => {
-    expect(APPS_CATALOG.length).toBe(8);
+  test('APPS_CATALOG has exactly the six remaining apps', () => {
+    expect(APPS_CATALOG.length).toBe(6);
     expect(APPS_CATALOG.map((a) => a.repo).sort()).toEqual(
       [...KEPT_REPOS].sort()
     );
@@ -109,8 +107,8 @@ describe('482 — the two retired apps are gone from the catalog', () => {
 });
 
 describe('482 — the server mirror narrows with the catalog', () => {
-  test('ALLOWED_REPOS is exactly the same eight repos', () => {
-    expect(ALLOWED_REPOS.size).toBe(8);
+  test('ALLOWED_REPOS is exactly the same six repos', () => {
+    expect(ALLOWED_REPOS.size).toBe(6);
     for (const repo of KEPT_REPOS) {
       expect(ALLOWED_REPOS.has(repo)).toBe(true);
     }
@@ -136,19 +134,19 @@ describe('482 — the server mirror narrows with the catalog', () => {
   test('the KV cache keys were bumped (no stale 5-minute window)', () => {
     // A pre-deploy KV entry would serve the two for up to 5 min —
     // buildSnapshot does not filter by APPS — so the keys move.
-    expect(LATEST_LIB_SOURCE.includes("'latest:releases:v2'")).toBe(true);
-    expect(LATEST_LIB_SOURCE.includes("'latest:releases:v1'")).toBe(false);
-    expect(READMES_SOURCE.includes("'readmes:v3'")).toBe(true);
-    expect(READMES_SOURCE.includes("'readmes:v2'")).toBe(false);
+    expect(LATEST_LIB_SOURCE.includes("'latest:releases:v3'")).toBe(true);
+    expect(LATEST_LIB_SOURCE.includes("'latest:releases:v2'")).toBe(false);
+    expect(READMES_SOURCE.includes("'readmes:v4'")).toBe(true);
+    expect(READMES_SOURCE.includes("'readmes:v3'")).toBe(false);
   });
 });
 
 describe('482 — the chat no longer knows the two apps', () => {
-  test('the system prompt says «الثمانية» and lists only the eight', () => {
+  test('the system prompt says «الستة» and lists only the six', () => {
     const prompt = buildSystemInstruction([], EMPTY_SNAPSHOT);
-    expect(prompt.includes('الثمانية')).toBe(true);
+    expect(prompt.includes('الستة')).toBe(true);
     expect(prompt.includes('السبعة')).toBe(false);
-    expect(prompt.includes('الستة')).toBe(false);
+    expect(prompt.includes('الثمانية')).toBe(false);
     expect(prompt.includes('الخمسة')).toBe(false);
     expect(prompt.includes('التسعة')).toBe(false);
     for (const name of [
@@ -156,14 +154,12 @@ describe('482 — the chat no longer knows the two apps', () => {
       'سوق قرية أبو جرين',
       'فيب كودينغ',
       'AW',
-      'مشخّص الكراش',
-      'تحدي العائلة',
       'صديق المسلم',
       'سباق المعلومات',
     ]) {
       expect(prompt.includes(name)).toBe(true);
     }
-    for (const name of ['مساعد المسلم', 'مذكر الأذان', 'الرفيق']) {
+    for (const name of ['مساعد المسلم', 'مذكر الأذان', 'الرفيق', 'مشخّص الكراش', 'تحدي العائلة']) {
       expect(prompt.includes(name)).toBe(false);
     }
   });
@@ -196,8 +192,6 @@ describe('482 — dead types, icons and comments are gone', () => {
       expect(ICON_SOURCE.includes(`case '${repo}'`)).toBe(false);
     }
     expect(ICON_SOURCE.includes("case 'phone-agent'")).toBe(true);
-    // Cycle 40, 564: the new game has its own geometric case.
-    expect(ICON_SOURCE.includes("case 'family-games'")).toBe(true);
     // Restored 2026-12-09: صديق المسلم has its own geometric case
     // (open book) — a union member without a case renders an empty tile.
     expect(ICON_SOURCE.includes("case 'sadiq-al-muslim'")).toBe(true);
@@ -230,7 +224,8 @@ describe('482 — dead types, icons and comments are gone', () => {
     );
     expect(releasesSource.includes('nine showcase apps')).toBe(false);
     expect(releasesSource.includes('seven showcase apps')).toBe(false);
-    expect(releasesSource.includes('eight showcase apps')).toBe(true);
+    expect(releasesSource.includes('six showcase apps')).toBe(true)
+    expect(releasesSource.includes('eight showcase apps')).toBe(false);
   });
 });
 

@@ -158,68 +158,6 @@ export function AppGeometricIcon({
           </>
         );
 
-      case 'crash-diagnoser':
-        return (
-          <>
-            <polygon
-              points="24,5 39,14 39,34 24,43 9,34 9,14"
-              fill="rgba(0, 180, 255, 0.08)"
-              stroke="#38bdf8"
-              strokeWidth="1.6"
-            />
-            <circle
-              cx="21"
-              cy="21"
-              r="9"
-              fill="none"
-              stroke="#00b4ff"
-              strokeWidth="2"
-            />
-            <line
-              x1="28"
-              y1="28"
-              x2="36"
-              y2="36"
-              stroke="#00b4ff"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-            />
-            <path
-              d="M17 21 l2.5 2.5 4.5 -5"
-              fill="none"
-              stroke="#22c55e"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </>
-        );
-
-      case 'family-games':
-        // Cycle 40, backlog 564 — four 2×2 dots (the four players on
-        // one device) around a centre diamond, in the standard hexagon
-        // frame. Geometric primitives only, no copied game artwork.
-        return (
-          <>
-            <polygon
-              points="24,5 39,14 39,34 24,43 9,34 9,14"
-              fill="rgba(0, 180, 255, 0.08)"
-              stroke="#38bdf8"
-              strokeWidth="1.6"
-            />
-            <circle cx="18" cy="18" r="2.5" fill="#00b4ff" />
-            <circle cx="30" cy="18" r="2.5" fill="#00b4ff" />
-            <circle cx="18" cy="30" r="2.5" fill="#00b4ff" />
-            <circle cx="30" cy="30" r="2.5" fill="#00b4ff" />
-            <polygon
-              points="24,19 28,24 24,29 20,24"
-              fill="none"
-              stroke="#38bdf8"
-              strokeWidth="1.5"
-            />
-          </>
-        );
-
       case 'sadiq-al-muslim':
         // Open book (Mushaf) in the standard hexagon frame,
         // geometric primitives only.

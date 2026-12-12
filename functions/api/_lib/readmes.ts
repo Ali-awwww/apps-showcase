@@ -13,7 +13,7 @@ import { resolveKv } from './kv-d1.ts';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
-const READMES_CACHE_KEY = 'readmes:v3';
+const READMES_CACHE_KEY = 'readmes:v4';
 const READMES_CACHE_TTL_SECONDS = 5 * 60;
 const FETCH_TIMEOUT_MS = 10000;
 

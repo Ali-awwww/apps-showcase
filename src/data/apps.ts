@@ -241,56 +241,6 @@ export const APPS_CATALOG: AppDefinition[] = [
     ],
   },
   {
-    // Present in the live deployed bundle but missing from this checkout —
-    // restored here so a rebuild from this tree cannot silently drop it.
-    // No custom URL scheme: the app declares none, so there is no
-    // "Open the app" button for it (same as any app without androidScheme).
-    repo: 'crash-diagnoser',
-    name: 'مشخّص الكراش',
-    category: 'أدوات',
-    iconId: 'crash-diagnoser',
-    // Launch item 8 tags.
-    tags: ['تشخيص الأعطال', 'كراش', 'سجل الأعطال', 'شيزوكو'],
-    androidPackage: 'com.aistudio.crashdiagnoser',
-    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main.
-    permissions: [
-      {
-        id: 'android.permission.QUERY_ALL_PACKAGES',
-        title: 'قائمة التطبيقات المثبّتة',
-        why: 'يعرف أي تطبيق تعطّل ليشخّص سببه.',
-      },
-      {
-        id: 'android.permission.POST_NOTIFICATIONS',
-        title: 'الإشعارات',
-        why: 'يُعلمك عند اكتشاف عطل أو انتهاء التشخيص.',
-      },
-      {
-        id: 'android.permission.INTERNET',
-        title: 'الاتصال بالإنترنت',
-        why: 'لجلب المحتوى من الإنترنت عند الحاجة.',
-      },
-    ],
-  },
-  {
-    // Cycle 40, backlog 564: the family 4-player mini-games app.
-    // No androidScheme: the manifest at tag v1.0.0 declares no custom
-    // URL scheme (launcher intent-filter only), so there is no
-    // "Open the app" button for it. No webUrl: no web version exists.
-    // No README.md at the tag either, so the card/detail description
-    // sections stay hidden until the repo gains one.
-    repo: 'family-games',
-    name: 'تحدي العائلة',
-    category: 'ألعاب',
-    iconId: 'family-games',
-    // Launch item 8 tags.
-    tags: ['عائلة', 'لاعبين', 'بطولة', 'روبوت', 'دون اتصال'],
-    androidPackage: 'com.aistudio.familygames',
-    // Launch item 4 — source: app/src/main/AndroidManifest.xml on main:
-    // zero uses-permission — fully offline by design (the manifest's own
-    // comment: no ads can load, no data can leave the device).
-    permissions: [],
-  },
-  {
     // صديق المسلم — Mushaf app, restored to the showcase by Ali's
     // order 2026-12-09 (reverses the cycle-15 retirement). Lands in
     // «أدوات» — no new religious category, same reasoning as cycle 41.
@@ -386,6 +336,8 @@ export type RetiredSlugEntry =
 export const RETIRED_SLUGS: Record<string, RetiredSlugEntry> = {
   'muslim-assistant': { retired: true },
   'adhan-reminder': { retired: true },
+  'crash-diagnoser': { retired: true },
+  'family-games': { retired: true },
 };
 
 export function resolveSlugRedirect(

@@ -78,7 +78,7 @@ const QUICK_SUGGESTIONS = [
   'ما الذي يفعله وكيل الهاتف؟',
   'كيف أفتح نسخة الويب لسوق قرية أبو جرين؟',
   'ما آخر إصدار؟',
-  'ما الفرق بين AW ومشخّص الكراش؟',
+  'ما الفرق بين AW وفيب كودينغ؟',
   // Cycle 41, F2: the prayer question returns — صديق المسلم is a
   // prayer/Quran app, so it is answerable again (recommend صديق المسلم
   // from its live README: Quran reading, prayer times). Retired in

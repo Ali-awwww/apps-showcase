@@ -5,7 +5,7 @@
 // free-vs-paid, which is not in the attached data. A suggestion that can
 // only be answered with «لا أعرف» is a UX defect in all 5 cards' chat.
 //
-// Replacement (chosen): 'ما الفرق بين AW ومشخّص الكراش؟'
+// Replacement (chosen): 'ما الفرق بين AW وفيب كودينغ؟'
 //
 // Why THIS question is genuinely answerable (verified, not assumed):
 // - Both apps are LIVE: 'AW' (repo -AW) and 'مشخّص الكراش' (repo
@@ -80,7 +80,7 @@ const CHAT_SOURCE = readFileSync(
 );
 
 const FORBIDDEN_QUESTION = 'هل التطبيقات مجانية؟';
-const REPLACEMENT_QUESTION = 'ما الفرق بين AW ومشخّص الكراش؟';
+const REPLACEMENT_QUESTION = 'ما الفرق بين AW وفيب كودينغ؟';
 // Cycle 41, F2: the retired-in-cycle-15 prayer question is live again
 // — الرفيق is a prayer app, so 'ما أفضل تطبيق للصلاة؟' is genuinely
 // answerable from its live README (prayer times, adhan alerts) and
@@ -154,7 +154,7 @@ describe('267 — the 4th suggestion is not the forbidden question', () => {
     expect(suggestions.slice(0, 3)).toEqual([...FIRST_THREE]);
   });
 
-  test('the 4th suggestion is the AW / crash-diagnoser comparison', () => {
+  test('the 4th suggestion is the AW / Vibe-coding comparison', () => {
     const suggestions = extractSuggestions(CHATBOT_SOURCE);
     expect(suggestions[3]).toBe(REPLACEMENT_QUESTION);
     expect(suggestions[3]).not.toBe(FORBIDDEN_QUESTION);
@@ -236,7 +236,7 @@ describe('267 — the 4th suggestion is not the forbidden question', () => {
 describe('267 — the replacement is genuinely answerable', () => {
   test('both named apps are live, none retired', () => {
     const suggestions = extractSuggestions(CHATBOT_SOURCE);
-    for (const name of ['AW', 'مشخّص الكراش']) {
+    for (const name of ['AW', 'فيب كودينغ']) {
       expect(suggestions[3].includes(name)).toBe(true);
       expect(APPS_CATALOG.some((a) => a.name === name)).toBe(true);
     }
@@ -255,17 +255,17 @@ describe('267 — the replacement is genuinely answerable', () => {
     const items = [
       ctxItem({}),
       ctxItem({
-        repo: 'crash-diagnoser',
-        name: 'مشخّص الكراش',
-        githubUrl: 'https://github.com/Ali-awwww/crash-diagnoser',
-        readmeUrl: 'https://github.com/Ali-awwww/crash-diagnoser#readme',
+        repo: '-Vibe-coding',
+        name: 'فيب كودينغ',
+        githubUrl: 'https://github.com/Ali-awwww/-Vibe-coding',
+        readmeUrl: 'https://github.com/Ali-awwww/-Vibe-coding#readme',
         readmeDescription:
           'يراقب أعطال التطبيقات على الهاتف ويشرحها بالعربية',
         readmeFeatures: [
           'مراقبة الأعطال فور وقوعها',
           'تشخيص مبسّط بالعربية',
         ],
-        apkUrl: 'https://example.invalid/crash-diagnoser.apk',
+        apkUrl: 'https://example.invalid/vibe.apk',
       }),
     ];
     const snapshot = buildSnapshot([], Date.now(), 'empty', true, false);

@@ -16,7 +16,7 @@ const DIAGNOSER: AppDefinition = {
   repo: 'crash-diagnoser',
   name: 'مشخّص الكراش',
   category: 'أدوات',
-  iconId: 'crash-diagnoser',
+  iconId: '-AW',
   tags: ['تشخيص الأعطال', 'كراش', 'سجل الأعطال', 'شيزوكو'],
 };
 

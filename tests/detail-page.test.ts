@@ -172,7 +172,6 @@ describe('cycle 9 — WhatsNew split, feeds, meta tags, sitemap (items 402/403/4
       'abu-jrin-market',
       'Vibe-coding',
       'AW',
-      'crash-diagnoser',
     ]) {
       expect(sitemap.includes(`#/app/${slug}`)).toBe(true);
     }
@@ -311,7 +310,7 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
       new URL('../public/sitemap.xml', import.meta.url),
       'utf8'
     );
-    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(9);
+    expect(checkedIn.split(/<lastmod>20/g).length - 1).toBe(8);
     // SPEC-LAUNCH-ITEM3 §4: the legal pages are listed, sharing the
     // newest lastmod with the root and #/new.
     expect(checkedIn).toContain('#/privacy</loc><lastmod>2026-12-04</lastmod>');
@@ -332,7 +331,6 @@ describe('cycle 10 — 454 (off-by-one total) / 456 (Atom feed) / 457 (stale com
       'AW',
       'phone-agent',
       'Vibe-coding',
-      'crash-diagnoser',
       'abu-jrin-market',
     ]) {
       expect(checkedIn).toContain(`#/app/${slug}</loc>`);

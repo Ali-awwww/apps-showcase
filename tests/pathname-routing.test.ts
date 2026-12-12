@@ -314,7 +314,7 @@ describe('498 — end-to-end routing: URL → parseHashRoute → renderPage matc
   test('498 regression: lowercase slugs still work, and the 496 case fix holds end-to-end', () => {
     expectPage('', '/app/phone-agent', '/app/phone-agent', 'detail:phone-agent');
     expectPage('', '/app/Phone-Agent', '/app/phone-agent', 'detail:phone-agent');
-    expectPage('', '/app/crash-diagnoser', '/app/crash-diagnoser', 'detail:crash-diagnoser');
+    expectPage('', '/app/sadiq-al-muslim', '/app/sadiq-al-muslim', 'detail:sadiq-al-muslim');
     expectPage('', '/app/abu-jrin-market', '/app/abu-jrin-market', 'detail:abu-jrin-market');
   });
 
@@ -617,7 +617,7 @@ describe('539 — query string / second fragment inside the hash (cycle 20)', ()
 
   test('539: a second fragment inside the hash is not part of the route', () => {
     expectPage('#/app/phone-agent#section', '/', '/app/phone-agent', 'detail:phone-agent');
-    expectPage('#/app/crash-diagnoser#top', '/', '/app/crash-diagnoser', 'detail:crash-diagnoser');
+    expectPage('#/app/sadiq-al-muslim#top', '/', '/app/sadiq-al-muslim', 'detail:sadiq-al-muslim');
     expectPage('#/new#top', '/', '/new', 'page:/new');
   });
 

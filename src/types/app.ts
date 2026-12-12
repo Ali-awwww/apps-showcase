@@ -7,8 +7,6 @@ export type AppIconId =
   | 'abu-jrin-market'
   | '-Vibe-coding'
   | '-AW'
-  | 'crash-diagnoser'
-  | 'family-games'
   | 'sadiq-al-muslim'
   | 'sibaq-al-maalumat';
 
@@ -66,7 +64,7 @@ export interface AppDefinition {
    * accessibility service) with a plain-Arabic title + why. The
    * detail page renders the «الصلاحيات» section from this list BEFORE
    * the download button. An empty array means explicitly "no sensitive
-   * permissions" (family-games: fully offline by design); undefined
+   * permissions" (an app with none declared); undefined
    * means "not filled yet" and renders nothing. */
   permissions?: AppPermission[];
   /** Real screenshots of the app, as structured entries (cycle 11,

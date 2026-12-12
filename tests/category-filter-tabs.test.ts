@@ -172,14 +172,13 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
       (app) => selected === 'الكل' || app.category === selected
     );
 
-  test('«ألعاب» shows exactly the two games', () => {
+  test('«ألعاب» shows exactly the one game', () => {
     expect(filterBy('ألعاب').map((a) => a.repo)).toEqual([
-      'family-games',
       'sibaq-al-maalumat',
     ]);
   });
 
-  test('«الكل» still shows all eight apps', () => {
+  test('«الكل» still shows all six apps', () => {
     expect(filterBy('الكل').map((a) => a.repo).sort()).toEqual(
       [
         '-AW',
@@ -187,30 +186,21 @@ describe('«ألعاب» filter isolates the game (cycle 40, 564)', () => {
         'abu-jrin-market',
         'sadiq-al-muslim',
         'sibaq-al-maalumat',
-        'crash-diagnoser',
-        'family-games',
         'phone-agent',
       ].sort()
     );
   });
 
-  test('«أدوات» shows exactly the four tools (restored 2026-12-09: sadiq-al-muslim takes al-rafeeq’s place)', () => {
+  test('«أدوات» shows exactly the three tools (restored 2026-12-09: sadiq-al-muslim takes al-rafeeq’s place)', () => {
     // No new «ديني»/«إسلامي» category — صديق المسلم is a daily
     // utility, so it lands in «أدوات» with the other three tools.
     // Mirrors the «ألعاب» isolation test above.
     expect(filterBy('أدوات').map((a) => a.repo).sort()).toEqual(
-      ['-AW', 'sadiq-al-muslim', 'crash-diagnoser', 'phone-agent'].sort()
+      ['-AW', 'sadiq-al-muslim', 'phone-agent'].sort()
     );
   });
 
-  test('the game carries the «ألعاب» category and its package, no scheme, no web', () => {
-    const game = APPS_CATALOG.find((a) => a.repo === 'family-games');
-    expect(game !== undefined).toBe(true);
-    expect(game!.name).toBe('تحدي العائلة');
-    expect(game!.category).toBe('ألعاب');
-    expect(game!.iconId).toBe('family-games');
-    expect(game!.androidPackage).toBe('com.aistudio.familygames');
-    expect(game!.androidScheme).toBe(undefined);
-    expect(game!.webUrl).toBe(undefined);
+  test('the retired game is gone from the catalog', () => {
+    expect(APPS_CATALOG.find((a) => a.repo === 'family-games')).toBe(undefined);
   });
 });

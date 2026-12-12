@@ -39,12 +39,6 @@ export const APPS: Array<{
   },
   { repo: '-Vibe-coding', name: 'فيب كودينغ', category: 'تطوير' },
   { repo: '-AW', name: 'AW', category: 'أدوات' },
-  // Present in the live deployed /api/latest but missing from this checkout —
-  // restored here so a rebuild from this tree cannot silently drop it.
-  { repo: 'crash-diagnoser', name: 'مشخّص الكراش', category: 'أدوات' },
-  // Cycle 40, backlog 564 — no webUrl (no web version), no androidScheme
-  // (the manifest at tag v1.0.0 declares no custom URL scheme).
-  { repo: 'family-games', name: 'تحدي العائلة', category: 'ألعاب' },
   // Restored 2026-12-09 by Ali's order (reverses the cycle-15
   // retirement). Latest release v1.4.17 (2026-12-04). The manifest
   // declares the sadiqalmuslim deep-link scheme.
@@ -56,7 +50,7 @@ export const APPS: Array<{
   { repo: 'sibaq-al-maalumat', name: 'سباق المعلومات', category: 'ألعاب', webUrl: 'https://ali-awwww.github.io/sibaq-al-maalumat/', androidScheme: 'sibaqalmaalumat' },
 ];
 
-// The eight repos, as a set — the single source of truth for which repos
+// The six repos, as a set — the single source of truth for which repos
 // the assistant may talk about (cycle 7, backlog 262). The Functions
 // endpoint (functions/api/chat.ts) and the local dev server (server.ts)
 // both import this instead of carrying their own copies (server.ts used
@@ -73,7 +67,7 @@ export const ALLOWED_REPOS: ReadonlySet<string> = new Set(
 // 'VIBE-CODING', 'Phone-Agent'). The fold is re-implemented here
 // because the Functions bundle cannot import src/ — keep the two in
 // sync. This does NOT widen ALLOWED_REPOS: it still holds exactly
-// the eight raw repo names, and the caller still rejects with 400
+// the six raw repo names, and the caller still rejects with 400
 // when this returns null — retired/unknown repos never resolve.
 // Shared by /api/releases and /api/readmes (both already import
 // this module) so the two endpoints cannot drift apart again.
@@ -377,7 +371,7 @@ function makeReleaseCache(env: any): ReleaseCacheStore | undefined {
   };
 }
 
-const LATEST_CACHE_KEY = 'latest:releases:v2';
+const LATEST_CACHE_KEY = 'latest:releases:v3';
 // Freshness window: inside it the cached snapshot is served as-is.
 // 10 minutes keeps unauthenticated GitHub use at 48 requests/hour
 // (8 apps), under the 60/hour unauthenticated limit, while a new

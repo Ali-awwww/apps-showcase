@@ -122,27 +122,27 @@ describe('getLatestReleases with stubbed GitHub', () => {
 
   test('one 404 among healthy releases → partialFailure false', async () => {
     stubFetch((repo) =>
-      repo === 'crash-diagnoser'
+      repo === 'phone-agent'
         ? { status: 404, body: { message: 'Not Found' } }
         : { status: 200, body: okRelease }
     );
     const snapshot: LatestSnapshot = await getLatestReleases({});
     expect(snapshot.partialFailure).toBe(false);
     expect(snapshot.source).toBe('live');
-    const crash = snapshot.items.find((i) => i.repo === 'crash-diagnoser');
+    const crash = snapshot.items.find((i) => i.repo === 'phone-agent');
     expect(crash?.hasRelease).toBe(false);
     expect(crash?.fetchError).toBe(false);
   });
 
   test('one 500 among healthy releases → partialFailure true', async () => {
     stubFetch((repo) =>
-      repo === 'crash-diagnoser'
+      repo === 'phone-agent'
         ? { status: 500, body: {} }
         : { status: 200, body: okRelease }
     );
     const snapshot: LatestSnapshot = await getLatestReleases({});
     expect(snapshot.partialFailure).toBe(true);
-    const crash = snapshot.items.find((i) => i.repo === 'crash-diagnoser');
+    const crash = snapshot.items.find((i) => i.repo === 'phone-agent');
     expect(crash?.fetchError).toBe(true);
   });
 
@@ -169,7 +169,7 @@ describe('getLatestReleases with stubbed GitHub', () => {
         // removal — the stale entry must be seeded under the key
         // the code actually reads, or the (b) half of this test
         // can never see the stale cache.
-        'latest:releases:v2',
+        'latest:releases:v3',
         JSON.stringify({
           fetchedAt: Date.now() - 10 * 60 * 1000, // 10 minutes old: stale
           items: staleItems,

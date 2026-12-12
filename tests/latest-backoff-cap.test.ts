@@ -23,7 +23,7 @@ function item(repo: string, name: string, tag: string): LatestReleaseItem {
 
 function kvWith(previous: object) {
   const store = new Map<string, string>([
-    ['latest:releases:v2', JSON.stringify(previous)],
+    ['latest:releases:v3', JSON.stringify(previous)],
   ]);
   return {
     store,
@@ -66,7 +66,7 @@ describe('latest rate-limit backoff cap', () => {
     // Stale data still served during backoff.
     expect(snap.source).toBe('stale-cache');
     expect(snap.items[0].tag).toBe('v0.0.1');
-    const stored = JSON.parse(kv.store.get('latest:releases:v2')!);
+    const stored = JSON.parse(kv.store.get('latest:releases:v3')!);
     expect(stored.retryAfterUntil).toBeLessThanOrEqual(now + CAP_MS + 5000);
     expect(stored.retryAfterUntil).toBeGreaterThan(now);
   });

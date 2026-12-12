@@ -12,7 +12,7 @@ describe('257 — screenshots section stays hidden with zero screenshots', () =>
     for (const app of APPS_CATALOG) {
       expect(app.screenshots ?? []).toEqual([]);
     }
-    expect(APPS_CATALOG.length).toBe(8);
+    expect(APPS_CATALOG.length).toBe(6);
   });
 });
 

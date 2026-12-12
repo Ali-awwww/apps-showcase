@@ -486,8 +486,8 @@ describe('535 — resolveRepoParam (cycle 18)', () => {
     expect(resolveRepoParam('Vibe-coding')).toBe('-Vibe-coding');
     expect(resolveRepoParam('VIBE-CODING')).toBe('-Vibe-coding');
     expect(resolveRepoParam('-Vibe-coding')).toBe('-Vibe-coding');
-    expect(resolveRepoParam('crash-diagnoser')).toBe('crash-diagnoser');
-    expect(resolveRepoParam('Crash-Diagnoser')).toBe('crash-diagnoser');
+    expect(resolveRepoParam('crash-diagnoser')).toBeNull();
+    expect(resolveRepoParam('Crash-Diagnoser')).toBeNull();
     expect(resolveRepoParam('sadiq-al-muslim')).toBe('sadiq-al-muslim');
     expect(resolveRepoParam('SADIQ-AL-MUSLIM')).toBe('sadiq-al-muslim');
     expect(resolveRepoParam('Sadiq-Al-Muslim')).toBe('sadiq-al-muslim');
@@ -1142,9 +1142,9 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
     expect(head.includes('/api/readmes')).toBe(true);
   });
 
-  test('the mounted handler answers JSON for the eight apps (not the SPA page)', async () => {
+  test('the mounted handler answers JSON for the six apps (not the SPA page)', async () => {
     // Direct handler invocation with a stubbed GitHub fetch — the
-    // same proof the mount gives in dev: a JSON body with all eight
+    // same proof the mount gives in dev: a JSON body with all six
     // readmes, never index.html. (No live server is spawned in this
     // suite; the mount itself is pinned by the source test above.)
     const originalFetch = globalThis.fetch;
@@ -1171,8 +1171,6 @@ describe('dev server mounts (cycle 16, 488 — /api/readmes)', () => {
         'abu-jrin-market',
         '-Vibe-coding',
         '-AW',
-        'crash-diagnoser',
-        'family-games',
         'sadiq-al-muslim',
         'sibaq-al-maalumat',
       ]);
@@ -1211,7 +1209,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     text: async () => '# Test README',
   })) as any;
 
-  test('no ?repo= → 200 with all 8 READMEs (contract unchanged)', async () => {
+  test('no ?repo= → 200 with all 6 READMEs (contract unchanged)', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes',
       okFetch
@@ -1227,8 +1225,6 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       'abu-jrin-market',
       '-Vibe-coding',
       '-AW',
-      'crash-diagnoser',
-      'family-games',
       'sadiq-al-muslim',
       'sibaq-al-maalumat',
     ]);
@@ -1309,7 +1305,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
     }
   });
 
-  test('?repo= (empty) behaves like no param → 200 with all 8', async () => {
+  test('?repo= (empty) behaves like no param → 200 with all 6', async () => {
     const res = await callReadmes(
       'http://localhost:3000/api/readmes?repo=',
       okFetch
@@ -1320,7 +1316,7 @@ describe('/api/readmes ?repo= filtering (cycle 17, 494)', () => {
       apps: { repo: string }[];
     };
     expect(body.ok).toBe(true);
-    expect(body.apps).toHaveLength(8);
+    expect(body.apps).toHaveLength(6);
   });
 });
 

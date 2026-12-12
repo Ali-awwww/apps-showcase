@@ -17,7 +17,6 @@ const EXPECTED_URL_ENTRIES = [
   '<url><loc>https://apps-showcase.pages.dev/#/app/AW</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/phone-agent</loc><lastmod>2026-12-04</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/Vibe-coding</loc><lastmod>2026-12-04</lastmod></url>',
-  '<url><loc>https://apps-showcase.pages.dev/#/app/crash-diagnoser</loc><lastmod>2026-12-03</lastmod></url>',
   '<url><loc>https://apps-showcase.pages.dev/#/app/abu-jrin-market</loc><lastmod>2026-12-03</lastmod></url>',
 ];
 
