@@ -95,7 +95,7 @@ export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
       const prefix = opts?.prefix ?? '';
       const { results } = await db
         .prepare(
-          'SELECT key, value FROM kv_store WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT 1000'
+          'SELECT key, value FROM kv_store WHERE key LIKE ? ESCAPE \'\\\' AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT 1000'
         )
         .bind(`${prefix.replace(/[%_\\]/g, '\\$&')}%`, Date.now())
         .all<{ key: string; value: string }>();
