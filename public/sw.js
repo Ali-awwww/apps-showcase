@@ -53,13 +53,12 @@ self.addEventListener('fetch', (event) => {
 // The encrypted payload is { roomId, messageId, senderName, roomName,
 // text? } — the message text, trimmed and truncated to ~200 code
 // points, carried by Ali's order 2026-12-11 (SC15 revoked). The
-// notification shows the sender's name as the title and the message
-// text (truncated to ~120 code points) as the body; a message with no
-// text shows the generic «رسالة جديدة» as before. Each message gets
-// its OWN notification (tag: room:{roomId}:{messageId}, renotify,
-// timestamp, silent:false) so new messages stack and alert instead of
-// silently replacing one stuck notification (Ali, 2026-12-12). The
-// stack is capped at the newest 5 per room; older ones are closed.
+// notification is ONE grouped alert per room (tag: room:{roomId},
+// renotify, timestamp, silent:false): title is the room name, body is
+// «sender: text» plus an unread count when more than one message is
+// waiting. Per-message tags scattered like many apps, and a plain
+// same-tag replace without renotify stuck silently — grouping with
+// renotify fixes both (Ali, 2026-12-12).
 //
 // Suppression (§10-3): when any client of this site is VISIBLE, no
 // system notification is shown at all — the open site is the normal
@@ -83,42 +82,54 @@ self.addEventListener('push', (event) => {
     data = {};
   }
   const roomId = typeof data.roomId === 'string' ? data.roomId : '';
-  const messageId = typeof data.messageId === 'string' && data.messageId
-    ? data.messageId
-    : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const senderName = typeof data.senderName === 'string' ? data.senderName : '';
-  const rawText = typeof data.text === 'string' ? data.text.trim() : '';
   if (!roomId) return;
-  const title = senderName || 'رسالة جديدة';
-  const body = rawText ? Array.from(rawText).slice(0, 120).join('') : 'رسالة جديدة';
-  const options = {
-    body,
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
-    tag: `room:${roomId}:${messageId}`,
-    renotify: true,
-    silent: false,
-    timestamp: Date.now(),
-    data: { roomId, messageId, url: `/#/room/${roomId}` },
-  };
+  const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+  const senderName = typeof data.senderName === 'string' ? data.senderName : '';
+  const roomName = typeof data.roomName === 'string' ? data.roomName : '';
+  const rawText = typeof data.text === 'string' ? data.text.trim() : '';
+  const text = rawText ? Array.from(rawText).slice(0, 120).join('') : 'رسالة جديدة';
+  const tag = `room:${roomId}`;
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clients) => {
-        // Any visible client suppresses the system notification.
         if (clients.some((c) => c.visibilityState === 'visible')) return;
-        return self.registration.showNotification(title, options).then(() =>
-          // Cap the stack at the newest 5 notifications for this room.
-          self.registration.getNotifications().then((all) => {
-            const mine = all
-              .filter((n) => n.tag && n.tag.startsWith(`room:${roomId}:`))
-              .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-            // getNotifications may not include the just-shown one yet;
-            // keep 4 old + the new one = 5 visible at most.
-            const keep = mine.some((n) => n.tag === options.tag) ? 5 : 4;
-            mine.slice(keep).forEach((n) => n.close());
-          }).catch(() => {})
-        );
+        const existingP = self.registration.getNotifications
+          ? self.registration.getNotifications().catch(() => [])
+          : Promise.resolve([]);
+        return existingP.then((all) => {
+          // One grouped notification per room. Unread count rides in
+          // the existing notification's data; dismissing or clicking
+          // it removes the notification, so the count resets itself.
+          // Legacy per-message tags (room:{id}:{msg}) are folded into
+          // the count and closed, migrating the scattered stack.
+          let count = 1;
+          for (const n of all) {
+            if (n.tag === tag) {
+              const prev = n.data && Number(n.data.count);
+              count += Number.isFinite(prev) && prev > 0 ? prev : 1;
+            } else if (n.tag && n.tag.startsWith(`room:${roomId}:`)) {
+              count += 1;
+              n.close();
+            }
+          }
+          const others = count - 1;
+          const suffix = others > 0
+            ? ` (+${others} ${others === 1 ? 'رسالة أخرى' : 'رسائل أخرى'})`
+            : '';
+          const title = roomName || senderName || 'رسالة جديدة';
+          const body = (senderName ? `${senderName}: ${text}` : text) + suffix;
+          return self.registration.showNotification(title, {
+            body,
+            icon: '/icon-192.png',
+            badge: '/icon-192.png',
+            tag,
+            renotify: true,
+            silent: false,
+            timestamp: Date.now(),
+            data: { roomId, messageId, count, url: `/#/room/${roomId}` },
+          });
+        });
       })
   );
 });
@@ -129,7 +140,7 @@ self.addEventListener('notificationclick', (event) => {
   const clickedRoom = event.notification.data && event.notification.data.roomId;
   if (clickedRoom && self.registration.getNotifications) {
     self.registration.getNotifications().then((all) =>
-      all.filter((n) => n.tag && n.tag.startsWith(`room:${clickedRoom}:`)).forEach((n) => n.close())
+      all.filter((n) => n.tag === `room:${clickedRoom}` || (n.tag && n.tag.startsWith(`room:${clickedRoom}:`))).forEach((n) => n.close())
     ).catch(() => {});
   }
   const url = (event.notification.data && event.notification.data.url) || '/';
