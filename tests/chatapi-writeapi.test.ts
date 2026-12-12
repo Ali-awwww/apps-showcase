@@ -1015,7 +1015,7 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
   test('16b. daily cap does not mask a missing room: capped token + unknown room -> 404', async () => {
     const world = await seedWorld();
     const tokenHash = await sha256Hex(TOK1);
-    world.store.set(`writes:${tokenHash}:2026-05-28`, '100');
+    world.store.set(`writes:${tokenHash}:2026-05-28`, '1000');
     const res = await send(
       world,
       { roomId: 'roomNope', text: 'x' },
@@ -1026,14 +1026,15 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
     expect((res.payload as any).error).toBe('الغرفة غير موجودة.');
   });
 
-  test('17. daily cap: 100th send succeeds, 101st -> 429; edits/deletes do not consume it', async () => {
+  test('17. daily cap: 1000th bot-token send succeeds, 1001st -> 429; edits/deletes do not consume it', async () => {
     const world = await seedWorld();
     const ids: string[] = [];
-    // SPEC-LAUNCH-ITEM2: 3 s apart — 100 sends span 300 s, so no
-    // minute bucket ever holds more than 20 sends (the per-minute
-    // burst limit). The old 2.1 s pacing would trip the burst limit
-    // before the daily cap; the test's subject is the daily cap.
-    for (let i = 0; i < 100; i++) {
+    // Bot-token daily cap is 1000 (raised from 100, Ali 2026-12-12).
+    // Seed the counter at 998 so the boundary is exercised without
+    // 1000 sends; 3 s pacing keeps the 20/minute burst limit out.
+    const seedHash = await sha256Hex(TOK1);
+    world.store.set(`writes:${seedHash}:2026-05-28`, '998');
+    for (let i = 0; i < 2; i++) {
       const res = await send(
         world,
         { roomId: 'room1', text: `رسالة ${i}` },
@@ -1047,32 +1048,32 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
       world,
       { roomId: 'room1', text: 'الزائدة' },
       `Bearer ${TOK1}`,
-      NOW + 100 * 3000
+      NOW + 2 * 3000
     );
     expect(over.status).toBe(429);
     expect((over.payload as any).error).toBe(
-      'وصلت إلى الحد اليومي للإرسال (100 رسالة). حاول غداً.'
+      'وصلت إلى الحد اليومي للإرسال (1000 رسالة). حاول غداً.'
     );
     expect(over.retryAfterSeconds).toBeGreaterThan(0);
     expect(over.retryAfterSeconds).toBeLessThanOrEqual(86400);
     const tokenHash = await sha256Hex(TOK1);
-    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('100');
+    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('1000');
     // Edits and deletes still work at the cap and do not consume it.
     const edit = await handleEditMessage(
       TEST_ENV,
-      { roomId: 'room1', messageId: ids[99], text: 'تصحيح' },
+      { roomId: 'room1', messageId: ids[1], text: 'تصحيح' },
       `Bearer ${TOK1}`,
-      depsFor(world, NOW + 100 * 3000 + 3000)
+      depsFor(world, NOW + 2 * 3000 + 3000)
     );
     expect(edit.status).toBe(200);
     const del = await handleDeleteMessage(
       TEST_ENV,
-      { roomId: 'room1', messageId: ids[98] },
+      { roomId: 'room1', messageId: ids[0] },
       `Bearer ${TOK1}`,
-      depsFor(world, NOW + 100 * 3000 + 6000)
+      depsFor(world, NOW + 2 * 3000 + 6000)
     );
     expect(del.status).toBe(200);
-    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('100');
+    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('1000');
   });
 });
 

@@ -700,7 +700,7 @@ describe('§8 case 15 — write parity of a developer-issued token', () => {
     });
     const token = (created.payload as any).token as string;
     const hash = await sha256Hex(token);
-    world.store.set(`writes:${hash}:2026-05-28`, '100');
+    world.store.set(`writes:${hash}:2026-05-28`, '1000');
     const capped = await handleSendMessage(
       ENV,
       { roomId: 'room1', text: 'بعد الحد' },

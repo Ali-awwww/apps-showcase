@@ -39,12 +39,14 @@ import {
   developerSetAccountStatus,
   developerUpdateRoomSettings,
   fetchDeveloperDashboardData,
+  fetchDeveloperMessageLimit,
   fetchDeveloperReports,
   fetchDeveloperRoomMessages,
   formatReportReasonLabel,
   filterDeveloperAccounts,
   filterDeveloperRooms,
   formatDeveloperActionLabel,
+  updateDeveloperMessageLimit,
   DeveloperDeleteUserBlockedError,
   type DeveloperDashboardData,
   type DeveloperLogAction,
@@ -67,7 +69,13 @@ interface DeveloperPageProps {
   onBackHome: () => void;
 }
 
-type DeveloperTab = 'rooms' | 'accounts' | 'reports' | 'logs' | 'bot-tokens';
+type DeveloperTab =
+  | 'rooms'
+  | 'accounts'
+  | 'reports'
+  | 'logs'
+  | 'bot-tokens'
+  | 'message-limit';
 
 // SPEC-DELUSER-FIX2 R5 — build stamp, injected by Vite at build time
 // (vite.config.ts `define`). The typeof guard keeps bun test / plain
@@ -147,6 +155,11 @@ export function DeveloperPage({
   const [reportsData, setReportsData] =
     useState<DeveloperReportsData | null>(null);
   const [reportsError, setReportsError] = useState<string | null>(null);
+  // Global daily message limit + exempt accounts (developer-set).
+  const [limitInput, setLimitInput] = useState('1000');
+  const [exemptUids, setExemptUids] = useState<string[]>([]);
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [isSavingLimit, setIsSavingLimit] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{
@@ -248,7 +261,7 @@ export function DeveloperPage({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [next, nextReports] = await Promise.all([
+      const [next, nextReports, nextLimit] = await Promise.all([
         fetchDeveloperDashboardData(),
         // Reports load beside the dashboard for the tab badge; a
         // reports failure never blocks the rest of the dashboard.
@@ -258,11 +271,20 @@ export function DeveloperPage({
           );
           return null;
         }),
+        fetchDeveloperMessageLimit().catch((err) => {
+          setLimitError(extractReadableError(err, 'تعذر تحميل حد الإرسال.'));
+          return null;
+        }),
       ]);
       setData(next);
       if (nextReports) {
         setReportsData(nextReports);
         setReportsError(null);
+      }
+      if (nextLimit) {
+        setLimitInput(String(nextLimit.limit));
+        setExemptUids(nextLimit.exemptUids);
+        setLimitError(null);
       }
       return true;
     } catch (err) {
@@ -282,6 +304,29 @@ export function DeveloperPage({
     if (!isAuthorizedDeveloper) return;
     void loadDashboard();
   }, [isAuthorizedDeveloper, loadDashboard]);
+
+  const handleSaveMessageLimit = async () => {
+    const limit = Number(limitInput);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100000) {
+      setLimitError('الحد اليومي يجب أن يكون عدداً بين 1 و100000.');
+      return;
+    }
+    setIsSavingLimit(true);
+    setLimitError(null);
+    try {
+      const saved = await updateDeveloperMessageLimit({ limit, exemptUids });
+      setLimitInput(String(saved.limit));
+      setExemptUids(saved.exemptUids);
+      setActionNotice({
+        kind: 'success',
+        text: `حُفظ حد الإرسال اليومي: ${saved.limit} رسالة، والمستثنون ${saved.exemptUids.length} حساب.`,
+      });
+    } catch (err) {
+      setLimitError(extractReadableError(err, 'تعذر حفظ حد الإرسال.'));
+    } finally {
+      setIsSavingLimit(false);
+    }
+  };
 
   const filteredRooms = useMemo(
     () => (data ? filterDeveloperRooms(data.rooms, roomSearch) : []),
@@ -729,7 +774,7 @@ export function DeveloperPage({
       <div
         role="tablist"
         aria-label="أقسام غرفة تحكم المطور"
-        className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
       >
         <button
           type="button"
@@ -827,6 +872,21 @@ export function DeveloperPage({
         >
           <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>مفاتيح الوكلاء</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'message-limit'}
+          onClick={() => setActiveTab('message-limit')}
+          className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors ${
+            activeTab === 'message-limit'
+              ? 'bg-[#00b4ff] text-[#030712]'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>حد الإرسال</span>
         </button>
       </div>
 
@@ -1449,6 +1509,99 @@ export function DeveloperPage({
           {activeTab === 'bot-tokens' && data && (
             <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
               <DevBotTokensPanel accounts={data.accounts} />
+            </section>
+          )}
+
+          {/* MESSAGE LIMIT TAB */}
+          {activeTab === 'message-limit' && data && (
+            <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
+              <div className="space-y-1">
+                <h2 className="font-display text-xl font-bold text-white">
+                  حد الإرسال اليومي
+                </h2>
+                <p className="text-sm text-slate-400">
+                  حد واحد لكل مرسل في اليوم. الحسابات المستثناة بلا حد يومي.
+                  فاصل الثانيتين وحد 20 رسالة في الدقيقة يبقيان على الجميع.
+                </p>
+              </div>
+              {limitError && (
+                <p role="alert" className="text-sm text-rose-300">
+                  {limitError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="dev-daily-limit"
+                    className="text-xs font-semibold text-slate-300"
+                  >
+                    رسالة في اليوم
+                  </label>
+                  <input
+                    id="dev-daily-limit"
+                    type="number"
+                    min={1}
+                    max={100000}
+                    value={limitInput}
+                    onChange={(e) => setLimitInput(e.target.value)}
+                    className="w-40 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveMessageLimit()}
+                  disabled={isSavingLimit}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#00b4ff] text-[#030712] font-display font-bold text-sm inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" aria-hidden="true" />
+                  {isSavingLimit ? 'جاري الحفظ...' : 'حفظ'}
+                </button>
+              </div>
+              <div className="space-y-2">
+                <h3 className="font-display text-base font-bold text-white">
+                  الحسابات المستثناة ({exemptUids.length})
+                </h3>
+                <ul className="space-y-2">
+                  {data.accounts.map((acc) => {
+                    const checked = exemptUids.includes(acc.uid);
+                    return (
+                      <li key={acc.uid}>
+                        <label className="flex items-center gap-3 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20]/90 border border-sky-400/25 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setExemptUids((prev) =>
+                                e.target.checked
+                                  ? [...new Set([...prev, acc.uid])]
+                                  : prev.filter((u) => u !== acc.uid)
+                              )
+                            }
+                            className="w-5 h-5 shrink-0"
+                          />
+                          <span className="font-bold text-white text-sm">
+                            {acc.displayName || acc.username}
+                          </span>
+                          <span
+                            dir="ltr"
+                            className="text-xs font-mono-tabular text-sky-300"
+                          >
+                            @{acc.username}
+                          </span>
+                          {checked && (
+                            <span className="text-xs font-bold text-emerald-300">
+                              مستثنى
+                            </span>
+                          )}
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className="text-xs text-slate-500">
+                  علّم الحسابات ثم اضغط «حفظ» لتطبيق الحد والاستثناء معاً.
+                </p>
+              </div>
             </section>
           )}
         </>

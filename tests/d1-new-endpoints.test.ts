@@ -460,6 +460,29 @@ describe('d1 contract: room write endpoints', () => {
     expect((d1Info.payload as any).room.name).toBe('New Room');
   });
 
+  test('room code length is checked after normalization (space padding rejected)', async () => {
+    // Konan 2026-12-12: raw-length check let "A      B" (normalized
+    // "AB") pass the 8-char minimum, since joining strips whitespace.
+    const w = await makeWorlds();
+    const padded = { name: 'Padded', code: 'A      B', creatorName: 'Alice' };
+    expect((await createRoom(w.fsEnv, padded, 'Bearer id-uid1', w.fsDeps)).status).toBe(400);
+    expect((await createRoom(w.d1Env, padded, 'Bearer id-uid1', w.d1Deps)).status).toBe(400);
+    expect(
+      (await updateRoomSettings(w.fsEnv, ROOM, { code: 'A      B' }, 'Bearer id-uid1', w.fsDeps)).status
+    ).toBe(400);
+    expect(
+      (await updateRoomSettings(w.d1Env, ROOM, { code: 'A      B' }, 'Bearer id-uid1', w.d1Deps)).status
+    ).toBe(400);
+    // A genuinely 8-char code typed with spaces is accepted and
+    // stored normalized.
+    const spaced = { name: 'Spaced', code: 'ab cd 12 34', creatorName: 'Alice' };
+    const fs = await createRoom(w.fsEnv, spaced, 'Bearer id-uid1', w.fsDeps);
+    const d1 = await createRoom(w.d1Env, spaced, 'Bearer id-uid1', w.d1Deps);
+    expect(fs.status).toBe(201);
+    expect((fs.payload as any).code).toBe('ABCD1234');
+    expect((d1.payload as any).code).toBe('ABCD1234');
+  });
+
   test('join request + approve + decision are byte-identical', async () => {
     // SPEC-JOINCODE-1.0.0 §7.3: the join request here is CODE-LESS —
     // a body with a valid code now joins directly (kind:'joined',

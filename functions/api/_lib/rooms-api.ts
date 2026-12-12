@@ -787,7 +787,12 @@ export async function createRoom(
     const uid = claims?.uid ?? null;
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    const code = typeof body?.code === 'string' ? body.code.trim() : '';
+    // Validate/store the NORMALIZED code: joining strips all
+    // whitespace, so a raw-length check let a 2-char code padded
+    // with spaces pass the 8-char minimum (Konan, 2026-12-12).
+    const code = normalizeRoomCode(
+      typeof body?.code === 'string' ? body.code : ''
+    );
     const description =
       typeof body?.description === 'string' ? body.description.trim() : '';
     const creatorName =
@@ -1835,7 +1840,11 @@ export async function updateRoomSettings(
       patch.description = description;
     }
     if (body?.code !== undefined) {
-      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      // Normalized before the length check, same as createRoom:
+      // whitespace padding must not satisfy the 8-char minimum.
+      const code = normalizeRoomCode(
+        typeof body.code === 'string' ? body.code : ''
+      );
       if (code.length < 8 || code.length > 64) {
         return err(400, 'يجب أن يكون رمز الدخول بين 8 و64 حرفاً.');
       }

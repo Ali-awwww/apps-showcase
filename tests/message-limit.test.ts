@@ -1,0 +1,160 @@
+// Global daily message limit (Ali, 2026-12-12): one developer-set
+// limit for every sender (default 1000), exempt accounts managed in
+// the developer dashboard have no daily cap. 2 s interval and
+// 20/minute burst unchanged (covered by existing suites).
+import { describe, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { D1ChatStore } from '../functions/api/_lib/d1-store';
+import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
+import { getDevMessageLimit, updateDevMessageLimit } from '../functions/api/_lib/dev-api';
+import { parseDailyMessageLimitConfig } from '../functions/api/_lib/notify-guard';
+import { handleSendMessage } from '../functions/api/_lib/room-messages';
+import { makeFakeKv } from './helpers/chatapi-fake';
+
+const NOW = 1780000000000;
+const SCHEMA = readdirSync(new URL('../migrations', import.meta.url))
+  .filter((f) => f.endsWith('.sql'))
+  .sort()
+  .map((f) => readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf-8'))
+  .join('\n');
+
+const FLAGS = {
+  readApiEnabled: true,
+  writeApiEnabled: true,
+  webhooksEnabled: false,
+  pushEnabled: false,
+};
+
+async function seed(limitConfig: Record<string, unknown> = {}) {
+  const d1 = createSqliteD1(SCHEMA);
+  const run = async (sql: string, ...p: Array<string | number | null>) => {
+    await d1.prepare(sql).bind(...p).run();
+  };
+  await run(
+    "INSERT INTO platform_config (config_id, value_json, updated_at) VALUES ('chatapi', ?, 1000)",
+    JSON.stringify({ ...FLAGS, ...limitConfig })
+  );
+  await run(
+    "INSERT INTO platform_config (config_id, value_json, updated_at) VALUES ('developer', ?, 1000)",
+    JSON.stringify({ uid: 'uid3' })
+  );
+  for (const [uid, dev] of [['uid1', 0], ['uid2', 0], ['uid3', 1]] as const) {
+    await run(
+      'INSERT INTO users (uid, username, username_lower, display_name, is_developer, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1000, 1000)',
+      uid, uid, uid, uid, dev, 'active'
+    );
+  }
+  await run(
+    'INSERT INTO rooms (room_id, name, code, creator_token, creator_uid, members_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 1000, 1000)',
+    'room1', 'room1', '12345678', 'tok', 'uid1'
+  );
+  for (const [id, uid, creator] of [['m1', 'uid1', 1], ['m2', 'uid2', 0]] as const) {
+    await run(
+      'INSERT INTO room_members (member_id, room_id, name, status, room_code, is_creator, user_id, proof_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1000, 1000)',
+      id, 'room1', uid, 'approved', '12345678', creator, uid, 'p'
+    );
+  }
+  const store = new D1ChatStore(d1);
+  const claims = (uid: string) => ({
+    verifyIdToken: async () => uid,
+    verifyIdTokenClaims: async () => ({
+      uid,
+      authTimeSec: Math.floor(NOW / 1000),
+      signInProvider: 'google.com',
+      email: 'x@gmail.com',
+    }),
+  });
+  return { store, claims };
+}
+
+describe('daily limit config parsing', () => {
+  test('default 1000, invalid falls back, exempt deduped', () => {
+    expect(parseDailyMessageLimitConfig(null)).toEqual({ limit: 1000, exemptUids: [] });
+    expect(parseDailyMessageLimitConfig({ dailyMessageLimit: 0 }).limit).toBe(1000);
+    expect(parseDailyMessageLimitConfig({ dailyMessageLimit: 2.5 }).limit).toBe(1000);
+    expect(
+      parseDailyMessageLimitConfig({
+        dailyMessageLimit: 50,
+        dailyLimitExemptUids: ['a', 'a', '', 7, 'b'],
+      })
+    ).toEqual({ limit: 50, exemptUids: ['a', 'b'] });
+  });
+});
+
+describe('developer message-limit endpoint', () => {
+  test('GET default, PATCH saves + preserves kill-switch flags, non-dev 403, invalid 400', async () => {
+    const { store, claims } = await seed();
+    const deps = (uid: string) => ({ store, kv: makeFakeKv().kv, nowMs: NOW, ...claims(uid) }) as any;
+
+    const got = await getDevMessageLimit({}, 'Bearer <redacted>', deps('uid3'));
+    expect(got.status).toBe(200);
+    expect(got.payload.limit).toBe(1000);
+    expect(got.payload.exemptUids).toEqual([]);
+
+    const saved = await updateDevMessageLimit(
+      {}, { limit: 5, exemptUids: ['uid2'] }, 'Bearer <redacted>', deps('uid3')
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.payload.limit).toBe(5);
+    expect(saved.payload.exemptUids).toEqual(['uid2']);
+    expect((saved.payload.exempt as any[])[0].username).toBe('uid2');
+
+    const config = await store.getPlatformConfig();
+    expect(config?.data.writeApiEnabled).toBe(true);
+    expect(config?.data.dailyMessageLimit).toBe(5);
+
+    expect((await getDevMessageLimit({}, 'Bearer <redacted>', deps('uid1'))).status).toBe(403);
+    expect(
+      (await updateDevMessageLimit({}, { limit: 0 }, 'Bearer <redacted>', deps('uid3'))).status
+    ).toBe(400);
+    expect(
+      (await updateDevMessageLimit({}, { exemptUids: 'uid2' }, 'Bearer <redacted>', deps('uid3'))).status
+    ).toBe(400);
+  });
+});
+
+describe('send enforcement', () => {
+  test('global limit applies to web sender; message names the limit', async () => {
+    const { store, claims } = await seed({ dailyMessageLimit: 2 });
+    const { kv } = makeFakeKv();
+    for (let i = 0; i < 2; i++) {
+      const res = await handleSendMessage(
+        {}, { roomId: 'room1', text: `رسالة ${i}` }, 'Bearer <redacted>',
+        { store, kv, nowMs: NOW + i * 3000, ...claims('uid1') } as any
+      );
+      expect(res.status).toBe(201);
+    }
+    const over = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'زائدة' }, 'Bearer <redacted>',
+      { store, kv, nowMs: NOW + 6000, ...claims('uid1') } as any
+    );
+    expect(over.status).toBe(429);
+    expect(String(over.payload.error)).toContain('(2 رسالة)');
+  });
+
+  test('exempt account has no daily cap', async () => {
+    const { store, claims } = await seed({
+      dailyMessageLimit: 1,
+      dailyLimitExemptUids: ['uid1'],
+    });
+    const { kv } = makeFakeKv();
+    for (let i = 0; i < 3; i++) {
+      const res = await handleSendMessage(
+        {}, { roomId: 'room1', text: `رسالة ${i}` }, 'Bearer <redacted>',
+        { store, kv, nowMs: NOW + i * 3000, ...claims('uid1') } as any
+      );
+      expect(res.status).toBe(201);
+    }
+    // Non-exempt member still capped at 1.
+    const first = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'أولى' }, 'Bearer <redacted>',
+      { store, kv, nowMs: NOW + 9000, ...claims('uid2') } as any
+    );
+    expect(first.status).toBe(201);
+    const over = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'زائدة' }, 'Bearer <redacted>',
+      { store, kv, nowMs: NOW + 12000, ...claims('uid2') } as any
+    );
+    expect(over.status).toBe(429);
+  });
+});

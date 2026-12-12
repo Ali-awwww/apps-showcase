@@ -415,3 +415,53 @@ export async function isChatApiFlagEnabled(
   if (!doc) return false;
   return doc.data[flag] === true;
 }
+
+// Global daily message limit (Ali, 2026-12-12): ONE limit for every
+// sender, set by the developer in the dashboard, stored beside the
+// kill-switches in platformConfig/chatapi as dailyMessageLimit +
+// dailyLimitExemptUids. Default 1000 when unset/invalid. Exempt
+// accounts (by uid, so all their bot tokens too) have no daily cap.
+// The 2 s interval and 20/minute burst limits still apply to all.
+export const DEFAULT_DAILY_MESSAGE_LIMIT = 1000;
+export const MAX_DAILY_MESSAGE_LIMIT = 100000;
+
+export interface DailyMessageLimitConfig {
+  limit: number;
+  exemptUids: string[];
+}
+
+export function parseDailyMessageLimitConfig(
+  data: Record<string, unknown> | null | undefined
+): DailyMessageLimitConfig {
+  const raw = data?.dailyMessageLimit;
+  const limit =
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= 1 &&
+    raw <= MAX_DAILY_MESSAGE_LIMIT
+      ? raw
+      : DEFAULT_DAILY_MESSAGE_LIMIT;
+  const exemptUids = Array.isArray(data?.dailyLimitExemptUids)
+    ? [
+        ...new Set(
+          (data.dailyLimitExemptUids as unknown[]).filter(
+            (x): x is string => typeof x === 'string' && x.length > 0
+          )
+        ),
+      ]
+    : [];
+  return { limit, exemptUids };
+}
+
+export async function getDailyMessageLimitConfig(
+  storeOrRest: ChatStore | FirestoreRestDeps
+): Promise<DailyMessageLimitConfig> {
+  try {
+    const doc = await asStore(storeOrRest).getPlatformConfig();
+    return parseDailyMessageLimitConfig(doc?.data);
+  } catch {
+    // Config unreadable: default limit, nobody exempt — never brick
+    // sends over a config read.
+    return { limit: DEFAULT_DAILY_MESSAGE_LIMIT, exemptUids: [] };
+  }
+}

@@ -21,6 +21,7 @@ import {
 } from './webhook-fanout.ts';
 import {
   checkCoarseRateLimit,
+  getDailyMessageLimitConfig,
   isChatApiFlagEnabled,
   resolveChatStore,
   sha256Hex,
@@ -359,6 +360,11 @@ const WRITE_API_401 = 'يلزم رمز صالح للكتابة.';
 const WRITE_API_503_FLAG = 'واجهة الكتابة متوقفة حالياً.';
 // SPEC-LAUNCH-ITEM2 §4 شريحة 3 — حدّ الاندفاع: رسائل/دقيقة/مستخدم/غرفة.
 export const MESSAGE_BURST_PER_MINUTE = 20;
+// Daily send cap: ONE global limit for every sender (default
+// 1000/day), set by the developer in the dashboard with an exempt
+// account list — see getDailyMessageLimitConfig in notify-guard.ts.
+// Counting stays per bot token / per web user. The 2 s interval
+// and the 20/minute burst above apply to everyone, exempt included.
 
 // Server-generated 20-character id from the Firestore auto-ID alphabet
 // (A-Za-z0-9), crypto.getRandomValues — the same shape the client SDK
@@ -772,6 +778,11 @@ async function beginWriteOp(
   }
   const roomName = typeof room.data.name === 'string' ? room.data.name : roomId;
   if (kv && opts.dailyCap) {
+    // Global daily limit + developer-managed exempt accounts.
+    // Exempt: no cap and no counter (dailyCapKey stays undefined,
+    // so the post-create increment is skipped too).
+    const limitConfig = await getDailyMessageLimitConfig(store);
+    if (!limitConfig.exemptUids.includes(caller.uid)) {
     const capKey =
       caller.kind === 'bot-token'
         ? caller.tokenHash ?? (await sha256Hex(`bot:${caller.tokenId ?? caller.uid}`))
@@ -786,21 +797,23 @@ async function beginWriteOp(
       // the post-create increment (best-effort) re-syncs it later.
       dailyCount = 0;
     }
-    if (dailyCount >= 100) {
+    const dailyLimit = limitConfig.limit;
+    if (dailyCount >= dailyLimit) {
       return {
         ok: false,
         result: writeError(
           429,
-          'وصلت إلى الحد اليومي للإرسال (100 رسالة). حاول غداً.',
+          `وصلت إلى الحد اليومي للإرسال (${dailyLimit} رسالة). حاول غداً.`,
           secondsUntilDamascusMidnight(nowMs)
         ),
       };
+    }
     }
   }
   // SPEC-LAUNCH-ITEM2 §4 شريحة 3 — حدّ الاندفاع: 20 رسالة في الدقيقة
   // لكل مستخدم في كل غرفة (KV). يعمل في مسار الإرسال فقط (dailyCap)،
   // وبعد الحد اليومي — فعند بلوغ الحدين معاً يفوز الحد اليومي
-  // برسالة أدق. الفاصل (٢ ث) والحد اليومي (١٠٠) يبقيان كما هما؛
+  // برسالة أدق. الفاصل (٢ ث) والحد اليومي يبقيان كما هما؛
   // الاندفاع يكبح الإزعاج المستمر (٢٠/دقيقة < ٣٠/دقيقة التي
   // يسمح بها الفاصل وحده).
   // SPEC-ROOMMSGS-1.0.0 §3.1 — FAIL-OPEN: a KV failure in the burst

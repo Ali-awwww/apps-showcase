@@ -444,6 +444,40 @@ export async function fetchDeveloperReports(
   };
 }
 
+// Global daily message limit + exempt accounts (developer only).
+export interface DeveloperMessageLimitData {
+  limit: number;
+  exemptUids: string[];
+}
+
+function parseMessageLimit(payload: Record<string, unknown>): DeveloperMessageLimitData {
+  return {
+    limit: typeof payload.limit === 'number' ? payload.limit : 1000,
+    exemptUids: Array.isArray(payload.exemptUids)
+      ? payload.exemptUids.filter((x): x is string => typeof x === 'string')
+      : [],
+  };
+}
+
+export async function fetchDeveloperMessageLimit(
+  deps?: ApiFetchDeps
+): Promise<DeveloperMessageLimitData> {
+  return parseMessageLimit(await apiFetch('/api/dev/message-limit', { ...deps }));
+}
+
+export async function updateDeveloperMessageLimit(
+  input: { limit: number; exemptUids: string[] },
+  deps?: ApiFetchDeps
+): Promise<DeveloperMessageLimitData> {
+  return parseMessageLimit(
+    await apiFetch('/api/dev/message-limit', {
+      method: 'PATCH',
+      body: { limit: input.limit, exemptUids: input.exemptUids },
+      ...deps,
+    })
+  );
+}
+
 export async function fetchDeveloperRoomMessages(
   roomId: string,
   deps?: ApiFetchDeps

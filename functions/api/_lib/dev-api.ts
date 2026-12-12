@@ -12,6 +12,8 @@ import {
   type JwtSigner,
 } from './service-account.ts';
 import {
+  MAX_DAILY_MESSAGE_LIMIT,
+  parseDailyMessageLimitConfig,
   resolveChatStore,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -290,6 +292,88 @@ export async function getDevDashboard(
   }
 }
 
+
+// --- GET/PATCH /api/dev/message-limit ---------------------------------------------------------------
+// Global daily message limit + exempt accounts (Ali, 2026-12-12),
+// developer only. Stored in platformConfig/chatapi beside the
+// kill-switches; PATCH merges so the flags are never wiped.
+async function messageLimitPayload(store: any): Promise<Record<string, unknown>> {
+  const doc = await store.getPlatformConfig();
+  const config = parseDailyMessageLimitConfig(doc?.data);
+  const exempt = [];
+  for (const uid of config.exemptUids) {
+    const user = await store.getUser(uid).catch(() => null);
+    exempt.push({
+      uid,
+      username: typeof user?.data?.username === 'string' ? user.data.username : '',
+      displayName:
+        typeof user?.data?.displayName === 'string' ? user.data.displayName : '',
+    });
+  }
+  return { ok: true, limit: config.limit, exemptUids: config.exemptUids, exempt };
+}
+
+export async function getDevMessageLimit(
+  env: any,
+  authHeader: string | null | undefined,
+  deps: DevApiDeps = {}
+): Promise<DevApiResult> {
+  try {
+    const dev = await requireDeveloper(env, authHeader, deps);
+    if (!dev.ok) return dev.result;
+    return { status: 200, payload: await messageLimitPayload(dev.store) };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر تحميل حد الإرسال حالياً.');
+    throw e;
+  }
+}
+
+export async function updateDevMessageLimit(
+  env: any,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: DevApiDeps = {}
+): Promise<DevApiResult> {
+  try {
+    const dev = await requireDeveloper(env, authHeader, deps);
+    if (!dev.ok) return dev.result;
+    const { store } = dev;
+    if (body?.limit === undefined && body?.exemptUids === undefined) {
+      return err(400, 'لا يوجد ما يمكن تحديثه.');
+    }
+    const doc = await store.getPlatformConfig();
+    const next: Record<string, unknown> = { ...(doc?.data ?? {}) };
+    if (body?.limit !== undefined) {
+      const limit = body.limit;
+      if (
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_DAILY_MESSAGE_LIMIT
+      ) {
+        return err(400, `الحد اليومي يجب أن يكون عدداً بين 1 و${MAX_DAILY_MESSAGE_LIMIT}.`);
+      }
+      next.dailyMessageLimit = limit;
+    }
+    if (body?.exemptUids !== undefined) {
+      if (
+        !Array.isArray(body.exemptUids) ||
+        body.exemptUids.length > 200 ||
+        body.exemptUids.some(
+          (x) => typeof x !== 'string' || x.length === 0 || x.length > 128
+        )
+      ) {
+        return err(400, 'قائمة الحسابات المستثناة غير صالحة.');
+      }
+      next.dailyLimitExemptUids = [...new Set(body.exemptUids as string[])];
+    }
+    await store.putPlatformConfig('chatapi', next, deps.nowMs ?? Date.now());
+    return { status: 200, payload: await messageLimitPayload(store) };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر حفظ حد الإرسال حالياً.');
+    throw e;
+  }
+}
 
 // --- GET /api/dev/reports ---------------------------------------------------------------------------
 // Every room report across all rooms, developer only, newest first.
