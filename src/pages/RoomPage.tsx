@@ -3662,7 +3662,7 @@ export function RoomPage({
           )}
           {isCreatorActive && (
             <div className="space-y-1.5">
-              <div className="flex items-center gap-2.5">
+              <div className={`flex items-center gap-3 min-h-[52px] rounded-2xl border px-3 py-1.5 transition-colors ${chatMode === 'vip' ? 'border-amber-400/40 bg-amber-950/25' : 'border-sky-400/20 bg-[#050d20]/60'}`}>
                 <button
                   type="button"
                   role="switch"
@@ -3670,23 +3670,25 @@ export function RoomPage({
                   aria-label="وضع VIP"
                   disabled={chatModeBusy}
                   onClick={() => void handleVipToggle()}
-                  className={`relative min-h-[44px] min-w-[52px] shrink-0 rounded-full border transition-colors disabled:opacity-50 ${chatMode === 'vip' ? 'bg-amber-500 border-amber-400' : 'bg-[#050d20] border-sky-400/40'}`}
+                  className={`relative h-8 w-[54px] shrink-0 rounded-full border shadow-inner transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70 disabled:opacity-50 ${chatMode === 'vip' ? 'bg-gradient-to-l from-amber-400 to-amber-600 border-amber-300/70 shadow-[0_0_14px_rgba(245,158,11,0.45)]' : 'bg-slate-800/80 border-slate-500/50'}`}
                 >
                   <span
                     aria-hidden="true"
-                    className={`absolute top-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-white transition-all ${chatMode === 'vip' ? 'start-6' : 'start-1'}`}
+                    className={`absolute top-1/2 -translate-y-1/2 h-6 w-6 rounded-full shadow-md transition-all duration-300 ${chatMode === 'vip' ? 'start-[25px] bg-white' : 'start-[3px] bg-slate-300'}`}
                   />
                 </button>
-                <span className="text-sm font-bold text-slate-100">وضع VIP</span>
-                <span className="text-xs text-slate-400">
-                  {chatMode === 'vip' ? 'الكل يقرأ، والكلام لمن تختاره' : 'عادي: الكل يتكلم'}
+                <span className="flex min-w-0 flex-col leading-tight">
+                  <span className={`text-sm font-bold ${chatMode === 'vip' ? 'text-amber-200' : 'text-slate-100'}`}>وضع VIP</span>
+                  <span className="truncate text-[11px] text-slate-400">
+                    {chatMode === 'vip' ? 'الكل يقرأ، والكلام لمن تختاره' : 'عادي: الكل يتكلم'}
+                  </span>
                 </span>
                 {chatMode === 'vip' && (
                   <button
                     type="button"
                     disabled={chatModeBusy}
                     onClick={() => setVipPickerOpen((v) => !v)}
-                    className="ms-auto min-h-[44px] px-3 rounded-xl border border-amber-400/40 text-amber-200 text-sm font-semibold disabled:opacity-50"
+                    className="ms-auto h-10 shrink-0 px-3.5 rounded-xl border border-amber-400/40 bg-amber-500/10 text-amber-200 text-sm font-semibold inline-flex items-center disabled:opacity-50"
                   >
                     المتكلمون ({vipSpeakers.length})
                   </button>
@@ -3721,7 +3723,7 @@ export function RoomPage({
           >
             {pendingMedia ? 'التعليق (اختياري)' : 'الرسالة'}
           </label>
-          <div className="flex gap-2.5 items-end">
+          <div className="flex gap-2.5 items-stretch">
             <input
               ref={mediaInputRef}
               id="chat-media-input"
@@ -3756,7 +3758,7 @@ export function RoomPage({
                 }
                 required={!pendingMedia}
                 disabled={vipReadOnly}
-                className="w-full min-h-[46px] pe-24 ps-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
+                className="block h-full w-full min-h-[52px] pe-24 ps-3.5 py-3 rounded-2xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm leading-5 focus:border-[#00b4ff] focus:outline-none resize-y"
               />
               {/* SPEC-CHATSCREEN R2.3: attach is an icon INSIDE the input
                   box (inline-end), not a separate text button. Same
@@ -3793,7 +3795,7 @@ export function RoomPage({
             <button
               type="submit"
               disabled={isSending || vipReadOnly}
-              className="cyber-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
+              className="cyber-btn-primary self-stretch min-h-[52px] px-5 rounded-2xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <Send className="w-4 h-4" aria-hidden="true" />
               <span>{isSending ? 'جاري الإرسال...' : 'إرسال'}</span>

@@ -18,7 +18,7 @@ describe('VIP toggle in composer', () => {
     // guarded by creator check immediately before the toggle block
     const guard = ROOM.lastIndexOf('{isCreatorActive && (', toggle);
     expect(guard).toBeGreaterThan(-1);
-    expect(toggle - guard).toBeLessThan(200);
+    expect(toggle - guard).toBeLessThan(500);
   });
 
   test('one tap toggles; VIP with no speakers opens inline picker', () => {
