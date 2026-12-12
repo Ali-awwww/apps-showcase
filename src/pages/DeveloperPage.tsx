@@ -886,7 +886,7 @@ export function DeveloperPage({
           }`}
         >
           <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>حد الإرسال</span>
+          <span>ميزانية الغرفة</span>
         </button>
       </div>
 
@@ -1517,10 +1517,10 @@ export function DeveloperPage({
             <section className="cyber-card rounded-2xl p-5 sm:p-7 space-y-5">
               <div className="space-y-1">
                 <h2 className="font-display text-xl font-bold text-white">
-                  حد الإرسال اليومي
+                  ميزانية الغرفة اليومية
                 </h2>
                 <p className="text-sm text-slate-400">
-                  حد واحد لكل مرسل في اليوم. الحسابات المستثناة بلا حد يومي.
+                  مجموع رسائل كل غرفة في اليوم، يوزّعه منشئها على أعضائه. الحسابات المستثناة تتجاوز الميزانية.
                   فاصل الثانيتين وحد 20 رسالة في الدقيقة يبقيان على الجميع.
                 </p>
               </div>
@@ -1535,7 +1535,7 @@ export function DeveloperPage({
                     htmlFor="dev-daily-limit"
                     className="text-xs font-semibold text-slate-300"
                   >
-                    رسالة في اليوم
+                    رسالة للغرفة في اليوم
                   </label>
                   <input
                     id="dev-daily-limit"

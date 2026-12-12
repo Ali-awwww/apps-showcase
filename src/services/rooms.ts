@@ -2467,6 +2467,8 @@ export interface RoomVersion {
   // Room tasks (0015): designated task source uid (null = off) and
   // the caller's pending-task count for the «مهامي» badge.
   taskSourceUid: string | null;
+  memberMessageLimits: Record<string, number>;
+  memberLimitExemptUids: string[];
   myPendingTaskCount: number;
 }
 
@@ -2607,6 +2609,21 @@ export async function updateRoomTaskSource(
   };
 }
 
+export async function updateRoomBudgetDistribution(
+  roomId: string,
+  memberMessageLimits: Record<string, number>,
+  memberLimitExemptUids: string[],
+  deps?: ApiFetchDeps
+): Promise<void> {
+  const validRoomId = assertValidRoomId(roomId);
+  requireAuth(deps);
+  await apiFetch(`/api/rooms/${validRoomId}/settings`, {
+    method: 'PATCH',
+    body: { memberMessageLimits, memberLimitExemptUids },
+    ...deps,
+  });
+}
+
 export async function getRoomVersion(
   roomId: string,
   deps?: ApiFetchDeps
@@ -2642,6 +2659,8 @@ export async function getRoomVersion(
       typeof payload.taskSourceUid === 'string' && payload.taskSourceUid
         ? payload.taskSourceUid
         : null,
+    memberMessageLimits: payload.memberMessageLimits && typeof payload.memberMessageLimits === 'object' && !Array.isArray(payload.memberMessageLimits) ? payload.memberMessageLimits as Record<string, number> : {},
+    memberLimitExemptUids: Array.isArray(payload.memberLimitExemptUids) ? (payload.memberLimitExemptUids as unknown[]).filter((x): x is string => typeof x === 'string') : [],
     myPendingTaskCount:
       typeof payload.myPendingTaskCount === 'number'
         ? payload.myPendingTaskCount

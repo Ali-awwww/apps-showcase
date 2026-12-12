@@ -1015,7 +1015,7 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
   test('16b. daily cap does not mask a missing room: capped token + unknown room -> 404', async () => {
     const world = await seedWorld();
     const tokenHash = await sha256Hex(TOK1);
-    world.store.set(`writes:${tokenHash}:2026-05-28`, '1000');
+    world.store.set(`writes:room:room1:2026-05-28`, '2000');
     const res = await send(
       world,
       { roomId: 'roomNope', text: 'x' },
@@ -1026,14 +1026,14 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
     expect((res.payload as any).error).toBe('الغرفة غير موجودة.');
   });
 
-  test('17. daily cap: 1000th bot-token send succeeds, 1001st -> 429; edits/deletes do not consume it', async () => {
+  test('17. daily cap: 2000th room send succeeds, 2001st -> 429; edits/deletes do not consume it', async () => {
     const world = await seedWorld();
     const ids: string[] = [];
     // Bot-token daily cap is 1000 (raised from 100, Ali 2026-12-12).
     // Seed the counter at 998 so the boundary is exercised without
     // 1000 sends; 3 s pacing keeps the 20/minute burst limit out.
     const seedHash = await sha256Hex(TOK1);
-    world.store.set(`writes:${seedHash}:2026-05-28`, '998');
+    world.store.set(`writes:room:room1:2026-05-28`, '1998');
     for (let i = 0; i < 2; i++) {
       const res = await send(
         world,
@@ -1052,12 +1052,12 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
     );
     expect(over.status).toBe(429);
     expect((over.payload as any).error).toBe(
-      'وصلت إلى الحد اليومي للإرسال (1000 رسالة). حاول غداً.'
+      'بلغت الغرفة ميزانيتها اليومية (2000 رسالة). حاول غداً.'
     );
     expect(over.retryAfterSeconds).toBeGreaterThan(0);
     expect(over.retryAfterSeconds).toBeLessThanOrEqual(86400);
     const tokenHash = await sha256Hex(TOK1);
-    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('1000');
+    expect(world.store.get(`writes:room:room1:2026-05-28`)).toBe('2000');
     // Edits and deletes still work at the cap and do not consume it.
     const edit = await handleEditMessage(
       TEST_ENV,
@@ -1073,7 +1073,7 @@ describe('WRITEAPI cases 16–17 — rate limits', () => {
       depsFor(world, NOW + 2 * 3000 + 6000)
     );
     expect(del.status).toBe(200);
-    expect(world.store.get(`writes:${tokenHash}:2026-05-28`)).toBe('1000');
+    expect(world.store.get(`writes:room:room1:2026-05-28`)).toBe('2000');
   });
 });
 

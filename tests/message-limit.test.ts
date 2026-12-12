@@ -1,5 +1,5 @@
 // Global daily message limit (Ali, 2026-12-12): one developer-set
-// limit for every sender (default 1000), exempt accounts managed in
+// limit for every sender (default 2000), exempt accounts managed in
 // the developer dashboard have no daily cap. 2 s interval and
 // 20/minute burst unchanged (covered by existing suites).
 import { describe, expect, test } from 'bun:test';
@@ -9,6 +9,7 @@ import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
 import { getDevMessageLimit, updateDevMessageLimit } from '../functions/api/_lib/dev-api';
 import { parseDailyMessageLimitConfig } from '../functions/api/_lib/notify-guard';
 import { handleSendMessage } from '../functions/api/_lib/room-messages';
+import { updateRoomSettings } from '../functions/api/_lib/rooms-api';
 import { makeFakeKv } from './helpers/chatapi-fake';
 
 const NOW = 1780000000000;
@@ -68,13 +69,13 @@ async function seed(limitConfig: Record<string, unknown> = {}) {
 }
 
 describe('daily limit config parsing', () => {
-  test('default 1000, invalid falls back, exempt deduped', () => {
-    expect(parseDailyMessageLimitConfig(null)).toEqual({ limit: 1000, exemptUids: [] });
-    expect(parseDailyMessageLimitConfig({ dailyMessageLimit: 0 }).limit).toBe(1000);
-    expect(parseDailyMessageLimitConfig({ dailyMessageLimit: 2.5 }).limit).toBe(1000);
+  test('default 2000, invalid falls back, exempt deduped', () => {
+    expect(parseDailyMessageLimitConfig(null)).toEqual({ limit: 2000, exemptUids: [] });
+    expect(parseDailyMessageLimitConfig({ roomDailyBudget: 0 }).limit).toBe(2000);
+    expect(parseDailyMessageLimitConfig({ roomDailyBudget: 2.5 }).limit).toBe(2000);
     expect(
       parseDailyMessageLimitConfig({
-        dailyMessageLimit: 50,
+        roomDailyBudget: 50,
         dailyLimitExemptUids: ['a', 'a', '', 7, 'b'],
       })
     ).toEqual({ limit: 50, exemptUids: ['a', 'b'] });
@@ -88,7 +89,7 @@ describe('developer message-limit endpoint', () => {
 
     const got = await getDevMessageLimit({}, 'Bearer <redacted>', deps('uid3'));
     expect(got.status).toBe(200);
-    expect(got.payload.limit).toBe(1000);
+    expect(got.payload.limit).toBe(2000);
     expect(got.payload.exemptUids).toEqual([]);
 
     const saved = await updateDevMessageLimit(
@@ -101,7 +102,7 @@ describe('developer message-limit endpoint', () => {
 
     const config = await store.getPlatformConfig();
     expect(config?.data.writeApiEnabled).toBe(true);
-    expect(config?.data.dailyMessageLimit).toBe(5);
+    expect(config?.data.roomDailyBudget).toBe(5);
 
     expect((await getDevMessageLimit({}, 'Bearer <redacted>', deps('uid1'))).status).toBe(403);
     expect(
@@ -114,8 +115,8 @@ describe('developer message-limit endpoint', () => {
 });
 
 describe('send enforcement', () => {
-  test('global limit applies to web sender; message names the limit', async () => {
-    const { store, claims } = await seed({ dailyMessageLimit: 2 });
+  test('room budget caps total room messages across senders', async () => {
+    const { store, claims } = await seed({ roomDailyBudget: 2 });
     const { kv } = makeFakeKv();
     for (let i = 0; i < 2; i++) {
       const res = await handleSendMessage(
@@ -134,7 +135,7 @@ describe('send enforcement', () => {
 
   test('exempt account has no daily cap', async () => {
     const { store, claims } = await seed({
-      dailyMessageLimit: 1,
+      roomDailyBudget: 1,
       dailyLimitExemptUids: ['uid1'],
     });
     const { kv } = makeFakeKv();
@@ -145,7 +146,7 @@ describe('send enforcement', () => {
       );
       expect(res.status).toBe(201);
     }
-    // Non-exempt member still capped at 1.
+    // Non-exempt member capped by room budget 1.
     const first = await handleSendMessage(
       {}, { roomId: 'room1', text: 'أولى' }, 'Bearer <redacted>',
       { store, kv, nowMs: NOW + 9000, ...claims('uid2') } as any
@@ -156,5 +157,23 @@ describe('send enforcement', () => {
       { store, kv, nowMs: NOW + 12000, ...claims('uid2') } as any
     );
     expect(over.status).toBe(429);
+  });
+
+  test('creator distributes member limit + exempt; non-creator cannot', async () => {
+    const { store, claims } = await seed({ roomDailyBudget: 100 });
+    const deps = (uid: string) => ({ store, kv: makeFakeKv().kv, nowMs: NOW, ...claims(uid) }) as any;
+    expect((await updateRoomSettings({}, 'room1', { memberMessageLimits: { uid2: 1 } }, 'Bearer x', deps('uid2'))).status).toBe(403);
+    const saved = await updateRoomSettings({}, 'room1', { memberMessageLimits: { uid2: 1 }, memberLimitExemptUids: [] }, 'Bearer x', deps('uid1'));
+    expect(saved.status).toBe(200);
+    const { kv } = makeFakeKv();
+    const send = (uid: string, i: number) => handleSendMessage({}, { roomId: 'room1', text: `m${i}` }, 'Bearer x', { store, kv, nowMs: NOW + i * 3000, ...claims(uid) } as any);
+    expect((await send('uid2', 0)).status).toBe(201);
+    const over = await send('uid2', 1);
+    expect(over.status).toBe(429);
+    expect(String(over.payload.error)).toContain('حدك اليومي في هذه الغرفة (1 رسالة)');
+    // Creator exempts uid2 from member limit (room budget still applies).
+    await updateRoomSettings({}, 'room1', { memberLimitExemptUids: ['uid2'] }, 'Bearer x', deps('uid1'));
+    expect((await send('uid2', 2)).status).toBe(201);
+    expect((await send('uid2', 3)).status).toBe(201);
   });
 });

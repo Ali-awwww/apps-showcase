@@ -210,11 +210,11 @@ describe('ROOMMSGS §4 — beginWriteOp fails open on KV errors', () => {
     );
   });
 
-  test('7b. working KV: daily count >= 1000 -> still 429', async () => {
+  test('7b. working KV: room count >= 2000 -> still 429', async () => {
     const db = await seedWorld();
     const fake = makeFakeKv();
-    const dailyKey = `writes:${await sha256Hex(TOK1)}:${DAY}`;
-    await fake.kv.put(dailyKey, '1000');
+    const dailyKey = `writes:room:room1:${DAY}`;
+    await fake.kv.put(dailyKey, '2000');
     const res = await handleSendMessage(
       ENV,
       { roomId: 'room1', text: 'واحدة زائدة' },
@@ -223,7 +223,7 @@ describe('ROOMMSGS §4 — beginWriteOp fails open on KV errors', () => {
     );
     expect(res.status).toBe(429);
     expect((res.payload as any).error).toBe(
-      'وصلت إلى الحد اليومي للإرسال (1000 رسالة). حاول غداً.'
+      'بلغت الغرفة ميزانيتها اليومية (2000 رسالة). حاول غداً.'
     );
   });
 

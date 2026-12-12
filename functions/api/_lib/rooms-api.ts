@@ -499,7 +499,7 @@ export async function getRoomVersion(
     }
     return {
       status: 200,
-      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: isVipActive(room.data, nowMs) ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [], vipUntil: isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null ? new Date(vipUntilMs(room.data) as number).toISOString() : null, taskSourceUid, myPendingTaskCount },
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: isVipActive(room.data, nowMs) ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [], vipUntil: isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null ? new Date(vipUntilMs(room.data) as number).toISOString() : null, taskSourceUid, memberMessageLimits: room.data.memberMessageLimits ?? {}, memberLimitExemptUids: room.data.memberLimitExemptUids ?? [], myPendingTaskCount },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
@@ -1926,6 +1926,27 @@ export async function updateRoomSettings(
         return err(400, 'مصدر المهام غير صالح.');
       }
     }
+    // Room budget distribution: creator only.
+    let budgetChanged = false;
+    if (body?.memberMessageLimits !== undefined || body?.memberLimitExemptUids !== undefined) {
+      if (room.data.creatorUid !== uid) return err(403, 'توزيع ميزانية الغرفة لمنشئها فقط.');
+      const members = await store.listRoomMembers(roomId);
+      const approved = new Set(members.filter((m) => m.data.status === 'approved' && typeof m.data.userId === 'string').map((m) => m.data.userId as string));
+      approved.add(room.data.creatorUid as string);
+      if (body.memberMessageLimits !== undefined) {
+        const v = body.memberMessageLimits;
+        if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length > 200) return err(400, 'حدود الأعضاء غير صالحة.');
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+          if (!approved.has(k) || typeof val !== 'number' || !Number.isInteger(val) || val < 0 || val > 100000) return err(400, 'حدود الأعضاء غير صالحة.');
+        }
+        patch.memberMessageLimits = v; budgetChanged = true;
+      }
+      if (body.memberLimitExemptUids !== undefined) {
+        const v = body.memberLimitExemptUids;
+        if (!Array.isArray(v) || v.length > 200 || v.some((x) => typeof x !== 'string' || !approved.has(x))) return err(400, 'قائمة المستثنين غير صالحة.');
+        patch.memberLimitExemptUids = [...new Set(v as string[])]; budgetChanged = true;
+      }
+    }
     if (body?.ranks !== undefined) {
       if (!Array.isArray(body.ranks)) {
         return err(400, 'قائمة الرتب غير صالحة.');
@@ -1962,7 +1983,7 @@ export async function updateRoomSettings(
         });
       } catch { /* audit best-effort */ }
     }
-    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal'), vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: typeof patch.vipUntil === 'number' ? new Date(patch.vipUntil).toISOString() : null } : {}), ...(taskSourceChanged ? { taskSourceUid: patch.taskSourceUid ?? null } : {}) } };
+    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal'), vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: typeof patch.vipUntil === 'number' ? new Date(patch.vipUntil).toISOString() : null } : {}), ...(taskSourceChanged ? { taskSourceUid: patch.taskSourceUid ?? null } : {}), ...(budgetChanged ? { memberMessageLimits: patch.memberMessageLimits ?? room.data.memberMessageLimits ?? {}, memberLimitExemptUids: patch.memberLimitExemptUids ?? room.data.memberLimitExemptUids ?? [] } : {}) } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث إعدادات الغرفة حالياً.');
     throw e;

@@ -422,7 +422,7 @@ export async function isChatApiFlagEnabled(
 // dailyLimitExemptUids. Default 1000 when unset/invalid. Exempt
 // accounts (by uid, so all their bot tokens too) have no daily cap.
 // The 2 s interval and 20/minute burst limits still apply to all.
-export const DEFAULT_DAILY_MESSAGE_LIMIT = 1000;
+export const DEFAULT_DAILY_MESSAGE_LIMIT = 2000;
 export const MAX_DAILY_MESSAGE_LIMIT = 100000;
 
 export interface DailyMessageLimitConfig {
@@ -433,7 +433,7 @@ export interface DailyMessageLimitConfig {
 export function parseDailyMessageLimitConfig(
   data: Record<string, unknown> | null | undefined
 ): DailyMessageLimitConfig {
-  const raw = data?.dailyMessageLimit;
+  const raw = data?.roomDailyBudget;
   const limit =
     typeof raw === 'number' &&
     Number.isInteger(raw) &&

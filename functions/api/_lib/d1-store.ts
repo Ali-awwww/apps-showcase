@@ -128,6 +128,14 @@ function roomDoc(r: Record<string, unknown>): FirestoreDoc {
   // Room tasks (0015): designated task source uid, null = feature off
   // (also null on a pre-migration DB where the column is absent).
   data.taskSourceUid = typeof r.task_source_uid === 'string' && r.task_source_uid ? r.task_source_uid : null;
+  data.memberMessageLimits = {};
+  if (typeof r.member_message_limits === 'string' && r.member_message_limits) {
+    try { const p = JSON.parse(r.member_message_limits); if (p && typeof p === 'object' && !Array.isArray(p)) data.memberMessageLimits = p; } catch {}
+  }
+  data.memberLimitExemptUids = [];
+  if (typeof r.member_limit_exempt_uids === 'string' && r.member_limit_exempt_uids) {
+    try { const p = JSON.parse(r.member_limit_exempt_uids); if (Array.isArray(p)) data.memberLimitExemptUids = p.filter((x) => typeof x === 'string'); } catch {}
+  }
   // VIP auto-expiry (0014): epoch ms, absent pre-migration -> null.
   data.vipUntil = typeof r.vip_until === 'number' ? r.vip_until : null;
   data.vipSpeakers = [];
@@ -785,6 +793,8 @@ export class D1ChatStore implements ChatStore {
       vipSpeakers: ['vip_speakers', patch.vipSpeakers === undefined ? null : JSON.stringify(patch.vipSpeakers)],
       vipUntil: ['vip_until', int(patch.vipUntil)],
       taskSourceUid: ['task_source_uid', str(patch.taskSourceUid)],
+      memberMessageLimits: ['member_message_limits', patch.memberMessageLimits === undefined ? null : JSON.stringify(patch.memberMessageLimits)],
+      memberLimitExemptUids: ['member_limit_exempt_uids', patch.memberLimitExemptUids === undefined ? null : JSON.stringify(patch.memberLimitExemptUids)],
     };
     const set: Array<[string, D1Value]> = [];
     for (const key of Object.keys(patch)) {
@@ -2347,6 +2357,8 @@ export class D1ChatStore implements ChatStore {
         vipSpeakers: ['vip_speakers', roomPatch.vipSpeakers === undefined ? null : JSON.stringify(roomPatch.vipSpeakers)],
         vipUntil: ['vip_until', int(roomPatch.vipUntil)],
         taskSourceUid: ['task_source_uid', str(roomPatch.taskSourceUid)],
+        memberMessageLimits: ['member_message_limits', roomPatch.memberMessageLimits === undefined ? null : JSON.stringify(roomPatch.memberMessageLimits)],
+        memberLimitExemptUids: ['member_limit_exempt_uids', roomPatch.memberLimitExemptUids === undefined ? null : JSON.stringify(roomPatch.memberLimitExemptUids)],
         updatedAt: ['updated_at', toMs(roomPatch.updatedAt)],
       };
       for (const key of Object.keys(roomPatch)) {
@@ -2478,6 +2490,9 @@ export class D1ChatStore implements ChatStore {
       decisions: 0,
       memberHistory: 0,
       reports: 0,
+      inboxRecords: 0,
+      inboxEvents: 0,
+      inboxCursors: 0,
     };
     const user = await this.getUser(uid);
     counts.users = user ? 1 : 0;
@@ -2508,6 +2523,7 @@ export class D1ChatStore implements ChatStore {
       ['roomMessages', 'room_messages', 'sender_uid'],
       ['decisions', 'decisions', 'uid'],
       ['reports', 'room_reports', 'reporter_uid'],
+      ['inboxRecords', 'inbox_records', 'agent_uid'],
     ];
     for (const [key, table, col] of counted) {
       const row = await this.db
@@ -2541,6 +2557,21 @@ export class D1ChatStore implements ChatStore {
       .bind(uid)
       .first<{ n: number }>();
     counts.webhookSecrets = ws?.n ?? 0;
+    // inbox_events / inbox_cursors are keyed by inbox_id, not uid —
+    // count through the user's inbox_records (same subquery discipline
+    // as webhook_secrets), before the batch deletes the records.
+    for (const [key, table] of [
+      ['inboxEvents', 'inbox_events'],
+      ['inboxCursors', 'inbox_cursors'],
+    ] as const) {
+      const row = await this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM ${table} WHERE inbox_id IN (SELECT inbox_id FROM inbox_records WHERE agent_uid = ?)`
+        )
+        .bind(uid)
+        .first<{ n: number }>();
+      counts[key] = row?.n ?? 0;
+    }
     await this.db.batch([
       this.db.prepare('DELETE FROM users WHERE uid = ?').bind(uid),
       ...(claimHash
@@ -2566,6 +2597,20 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM room_messages WHERE sender_uid = ?').bind(uid),
       this.db.prepare('DELETE FROM decisions WHERE uid = ?').bind(uid),
       this.db.prepare('DELETE FROM room_reports WHERE reporter_uid = ?').bind(uid),
+      // Inbox (Konan): events + cursors first (their subquery reads
+      // inbox_records), then the records themselves — the read key
+      // must not outlive the account.
+      this.db
+        .prepare(
+          'DELETE FROM inbox_events WHERE inbox_id IN (SELECT inbox_id FROM inbox_records WHERE agent_uid = ?)'
+        )
+        .bind(uid),
+      this.db
+        .prepare(
+          'DELETE FROM inbox_cursors WHERE inbox_id IN (SELECT inbox_id FROM inbox_records WHERE agent_uid = ?)'
+        )
+        .bind(uid),
+      this.db.prepare('DELETE FROM inbox_records WHERE agent_uid = ?').bind(uid),
       // SPEC-NOTIF-1.1.0 §8 — a deleted account's devices stop
       // receiving push at once (subscriptions + settings + mutes).
       this.db.prepare('DELETE FROM push_subscriptions WHERE uid = ?').bind(uid),

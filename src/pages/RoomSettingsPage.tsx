@@ -24,6 +24,7 @@ import {
   getRoomPublicInfo,
   getRoomVersion,
   updateRoomTaskSource,
+  updateRoomBudgetDistribution,
   mergeCreatorSessions,
   MESSAGE_CONSTRAINTS,
   normalizeRoomCode,
@@ -98,6 +99,10 @@ export function RoomSettingsPage({
   const [taskSourceBusy, setTaskSourceBusy] = useState(false);
   const [taskSourceError, setTaskSourceError] = useState<string | null>(null);
   const [taskSourceSaved, setTaskSourceSaved] = useState(false);
+  const [memberLimits, setMemberLimits] = useState<Record<string, string>>({});
+  const [memberExempt, setMemberExempt] = useState<string[]>([]);
+  const [budgetBusy, setBudgetBusy] = useState(false);
+  const [budgetMsg, setBudgetMsg] = useState<string | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [repairNotice, setRepairNotice] = useState<{
     kind: 'success' | 'error';
@@ -125,6 +130,8 @@ export function RoomSettingsPage({
       .then(([info, members, version]) => {
         setRoomMembers(members);
         setTaskSourceUid(version?.taskSourceUid ?? null);
+        setMemberLimits(Object.fromEntries(Object.entries(version?.memberMessageLimits ?? {}).map(([k, v]) => [k, String(v)])));
+        setMemberExempt(version?.memberLimitExemptUids ?? []);
         if (!active) return;
         if (!info) {
           setLoadError('الغرفة غير موجودة.');
@@ -254,6 +261,24 @@ export function RoomSettingsPage({
     } finally {
       setTaskSourceBusy(false);
     }
+  };
+
+  const handleBudgetSave = async () => {
+    if (budgetBusy) return;
+    setBudgetBusy(true); setBudgetMsg(null);
+    try {
+      const limits: Record<string, number> = {};
+      for (const [uid, raw] of Object.entries(memberLimits)) {
+        if (raw.trim() === '') continue;
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0) throw new Error('الحد يجب أن يكون عدداً صحيحاً غير سالب، أو فارغاً بلا حد خاص.');
+        limits[uid] = n;
+      }
+      await updateRoomBudgetDistribution(roomId, limits, memberExempt);
+      setBudgetMsg('تم حفظ توزيع الميزانية.');
+    } catch (err) {
+      setBudgetMsg(err instanceof Error && err.message ? err.message : 'تعذر الحفظ حالياً.');
+    } finally { setBudgetBusy(false); }
   };
 
   const handleGenerateCode = () => {
@@ -622,6 +647,40 @@ export function RoomSettingsPage({
           {taskSourceError && (
             <p role="alert" className="text-sm text-rose-200">{taskSourceError}</p>
           )}
+        </section>
+      )}
+
+      {!isLoading && !loadError && (
+        <section aria-label="ميزانية رسائل الغرفة" className="cyber-card rounded-2xl p-6 sm:p-8 mt-6 space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="font-display text-xl font-bold text-white">ميزانية رسائل الغرفة</h2>
+            <p className="text-sm text-slate-300">للغرفة ميزانية رسائل يومية يحددها المطوّر. وزّعها هنا: حد خاص لكل عضو (فارغ = بلا حد خاص)، أو استثناء من حده الخاص. مجموع رسائل الغرفة لا يتجاوز الميزانية.</p>
+          </div>
+          <div className="space-y-2">
+            {roomMembers.filter((m) => m.status === 'approved' && m.userId).map((m) => {
+              const uid = m.userId as string;
+              const exempt = memberExempt.includes(uid);
+              return (
+                <div key={m.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-400/20 px-4 py-3">
+                  <span className="flex-1 min-w-[120px] text-sm text-white">{m.name}{m.isCreator ? ' (منشئ الغرفة)' : ''}</span>
+                  <input type="number" min={0} inputMode="numeric" placeholder="بلا حد خاص" disabled={exempt || budgetBusy}
+                    value={memberLimits[uid] ?? ''}
+                    onChange={(e) => setMemberLimits((prev) => ({ ...prev, [uid]: e.target.value }))}
+                    className="w-32 min-h-[44px] px-3 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm disabled:opacity-50" />
+                  <label className="flex items-center gap-2 text-sm text-slate-200">
+                    <input type="checkbox" checked={exempt} disabled={budgetBusy}
+                      onChange={(e) => setMemberExempt((prev) => e.target.checked ? [...prev, uid] : prev.filter((x) => x !== uid))} />
+                    مستثنى
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+          <button type="button" disabled={budgetBusy} onClick={() => void handleBudgetSave()}
+            className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-bold text-sm disabled:opacity-60">
+            {budgetBusy ? 'جاري الحفظ...' : 'حفظ التوزيع'}
+          </button>
+          {budgetMsg && <p role="status" className="text-sm text-slate-200">{budgetMsg}</p>}
         </section>
       )}
 

@@ -683,8 +683,7 @@ interface WriteOpContext {
   // Daily-cap bookkeeping (send only, kv present): the key and the
   // count read before the create, so the increment lands after a
   // successful create only.
-  dailyCapKey?: string;
-  dailyCount?: number;
+  dailyCounters?: Array<{ key: string; count: number }>;
 }
 
 type BeginWriteResult =
@@ -752,8 +751,7 @@ async function beginWriteOp(
   // FIX1 M2: only the 2 s interval check runs here (it mirrors the
   // read path). The daily-cap check runs AFTER the room getDoc below,
   // so a capped token asking for a nonexistent room gets 404, not 429.
-  let dailyCapKey: string | undefined;
-  let dailyCount: number | undefined;
+  let dailyCounters: Array<{ key: string; count: number }> = [];
   if (kv) {
     const intervalKey = `lastsend:${await sha256Hex(
       caller.kind === 'bot-token'
@@ -778,36 +776,40 @@ async function beginWriteOp(
   }
   const roomName = typeof room.data.name === 'string' ? room.data.name : roomId;
   if (kv && opts.dailyCap) {
-    // Global daily limit + developer-managed exempt accounts.
-    // Exempt: no cap and no counter (dailyCapKey stays undefined,
-    // so the post-create increment is skipped too).
+    // Room budget (Ali): developer sets room daily budget (default
+    // 2000); creator distributes per-member limits + exempt members.
+    // Developer-exempt accounts bypass both. Room-exempt members
+    // bypass their member limit but still count toward room budget.
     const limitConfig = await getDailyMessageLimitConfig(store);
     if (!limitConfig.exemptUids.includes(caller.uid)) {
-    const capKey =
-      caller.kind === 'bot-token'
-        ? caller.tokenHash ?? (await sha256Hex(`bot:${caller.tokenId ?? caller.uid}`))
-        : await sha256Hex(`uid:${caller.uid}`);
-    dailyCapKey = `writes:${capKey}:${damascusDayString(nowMs)}`;
-    try {
-      const raw = await kv.get(dailyCapKey);
-      dailyCount = raw ? Number(raw) || 0 : 0;
-    } catch {
-      // SPEC-ROOMMSGS-1.0.0 §3.1 — fail open: a KV failure here must
-      // not 429 the send. The count is unknown; the send proceeds and
-      // the post-create increment (best-effort) re-syncs it later.
-      dailyCount = 0;
-    }
-    const dailyLimit = limitConfig.limit;
-    if (dailyCount >= dailyLimit) {
-      return {
-        ok: false,
-        result: writeError(
-          429,
-          `وصلت إلى الحد اليومي للإرسال (${dailyLimit} رسالة). حاول غداً.`,
-          secondsUntilDamascusMidnight(nowMs)
-        ),
+      const day = damascusDayString(nowMs);
+      const roomKey = `writes:room:${roomId}:${day}`;
+      const readCount = async (key: string) => {
+        try { const raw = await kv.get(key); return raw ? Number(raw) || 0 : 0; }
+        catch { return 0; }
       };
-    }
+      const roomCount = await readCount(roomKey);
+      if (roomCount >= limitConfig.limit) {
+        return { ok: false, result: writeError(429,
+          `بلغت الغرفة ميزانيتها اليومية (${limitConfig.limit} رسالة). حاول غداً.`,
+          secondsUntilDamascusMidnight(nowMs)) };
+      }
+      dailyCounters.push({ key: roomKey, count: roomCount });
+      const exemptMembers = Array.isArray(room.data.memberLimitExemptUids) ? room.data.memberLimitExemptUids : [];
+      const limits = room.data.memberMessageLimits && typeof room.data.memberMessageLimits === 'object'
+        ? room.data.memberMessageLimits as Record<string, unknown> : {};
+      const memberLimit = limits[caller.uid];
+      if (!exemptMembers.includes(caller.uid) &&
+          typeof memberLimit === 'number' && Number.isInteger(memberLimit) && memberLimit >= 0) {
+        const memberKey = `writes:room:${roomId}:uid:${caller.uid}:${day}`;
+        const memberCount = await readCount(memberKey);
+        if (memberCount >= memberLimit) {
+          return { ok: false, result: writeError(429,
+            `وصلت إلى حدك اليومي في هذه الغرفة (${memberLimit} رسالة). حاول غداً.`,
+            secondsUntilDamascusMidnight(nowMs)) };
+        }
+        dailyCounters.push({ key: memberKey, count: memberCount });
+      }
     }
   }
   // SPEC-LAUNCH-ITEM2 §4 شريحة 3 — حدّ الاندفاع: 20 رسالة في الدقيقة
@@ -902,7 +904,7 @@ async function beginWriteOp(
   }
   return {
     ok: true,
-    ctx: { store, kv, caller, roomId, room, roomName, profile, nowMs, dailyCapKey, dailyCount },
+    ctx: { store, kv, caller, roomId, room, roomName, profile, nowMs, dailyCounters },
   };
 }
 
@@ -1101,14 +1103,9 @@ export async function handleSendMessage(
     // Daily counter: incremented only after a successful create, so a
     // failed send never consumes the cap. Concurrent sends may
     // under-count by one (read-modify-write race, accepted §9.1).
-    if (kv && begun.ctx.dailyCapKey !== undefined) {
-      try {
-        await kv.put(
-          begun.ctx.dailyCapKey,
-          String((begun.ctx.dailyCount ?? 0) + 1)
-        );
-      } catch {
-        // Best effort — the message is stored; the cap is advisory.
+    if (kv && begun.ctx.dailyCounters) {
+      for (const c of begun.ctx.dailyCounters) {
+        try { await kv.put(c.key, String(c.count + 1)); } catch {}
       }
     }
     await touchLastUsedAt(store, caller, nowMs);

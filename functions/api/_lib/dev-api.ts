@@ -353,7 +353,7 @@ export async function updateDevMessageLimit(
       ) {
         return err(400, `الحد اليومي يجب أن يكون عدداً بين 1 و${MAX_DAILY_MESSAGE_LIMIT}.`);
       }
-      next.dailyMessageLimit = limit;
+      next.roomDailyBudget = limit; delete next.dailyMessageLimit;
     }
     if (body?.exemptUids !== undefined) {
       if (
@@ -881,6 +881,9 @@ export async function deleteDevUser(
             decisions: 0,
             memberHistory: 0,
             reports: 0,
+            inboxRecords: 0,
+            inboxEvents: 0,
+            inboxCursors: 0,
           },
           authDeleted: true,
           d1Deleted: false,
