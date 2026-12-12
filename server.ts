@@ -41,6 +41,7 @@ import {
   onRequestPost as webhooksOnRequestPost,
 } from './functions/api/webhooks.ts';
 import { onRequestPost as notifyOnRequestPost } from './functions/api/notify.ts';
+import { onRequestPost as roomMediaOnRequestPost } from './functions/api/room-media.ts';
 import {
   onRequestDelete as devBotTokensOnRequestDelete,
   onRequestGet as devBotTokensOnRequestGet,
@@ -892,6 +893,14 @@ async function startServer() {
   });
   app.delete('/api/webhooks', async (req, res) => {
     await sendFunctionResponse(res, await webhooksOnRequestDelete(pagesContext(req, 'DELETE', req.params as Record<string, string>)));
+  });
+  app.post('/api/room-media', express.raw({ type: 'multipart/form-data', limit: '11mb' }), async (req, res) => {
+    const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    const headers: Record<string, string> = { 'Content-Type': req.get('content-type') ?? '' };
+    const auth = req.get('authorization');
+    if (auth) headers['authorization'] = auth;
+    const request = new Request(url, { method: 'POST', headers, body: req.body });
+    await sendFunctionResponse(res, await roomMediaOnRequestPost({ request, env: chatPagesEnv(), params: {} }));
   });
   app.post('/api/notify', async (req, res) => {
     await sendFunctionResponse(res, await notifyOnRequestPost(pagesContext(req, 'POST', req.params as Record<string, string>)));

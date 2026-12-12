@@ -13,8 +13,8 @@ export type RoomMediaType = 'image' | 'video' | 'audio';
 export const MAX_MEDIA_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_MEDIA_VIDEO_BYTES = 10 * 1024 * 1024;
 export const MAX_RAW_IMAGE_BYTES = 50 * 1024 * 1024;
-export const MAX_IMAGE_WIDTH = 1280;
-export const DEFAULT_IMAGE_QUALITY = 0.82;
+export const MAX_IMAGE_WIDTH = 1920;
+export const DEFAULT_IMAGE_QUALITY = 0.85;
 export const MAX_MEDIA_URL_LENGTH = 1000;
 
 export const VIDEO_TOO_LARGE_ERROR =
@@ -431,7 +431,65 @@ export interface SupabaseObjectUploader {
     file: Blob;
     contentType: string;
     onProgress?: (percent: number) => void;
+    roomId?: string;
+    fileName?: string;
   }): Promise<string>;
+}
+
+export const UPLOAD_TIMEOUT_MS = 120_000;
+export const UPLOAD_TIMEOUT_ERROR =
+  'انتهت مهلة رفع الملف. تحقق من الاتصال وحاول مرة أخرى.';
+export const UPLOAD_FAILED_ERROR =
+  'تعذر رفع الملف حالياً. تحقق من الاتصال وحاول مرة أخرى.';
+
+// Same-domain upload proxy: browser -> /api/room-media -> Supabase.
+// Direct browser->Supabase uploads stick/fail behind some VPNs while
+// the site domain works, so room media never goes direct any more.
+async function defaultProxyUploadObject(params: {
+  bucket: string;
+  path: string;
+  file: Blob;
+  contentType: string;
+  onProgress?: (percent: number) => void;
+  roomId?: string;
+  fileName?: string;
+}): Promise<string> {
+  if (!params.roomId) return defaultSupabaseUploadObject(params);
+  const { getIdToken } = await import('../services/apiClient');
+  const token = await getIdToken();
+  const form = new FormData();
+  const fileName = params.fileName ?? params.path.split('/').pop() ?? 'media';
+  form.append('roomId', params.roomId);
+  form.append('fileName', fileName);
+  form.append('file', params.file, fileName);
+  return new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/room-media', true);
+    xhr.timeout = UPLOAD_TIMEOUT_MS;
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0 && params.onProgress) {
+        // Cap at 99 until the server confirms: 100% must mean done,
+        // not merely sent (the stuck-at-100% VPN failure).
+        params.onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let payload: any = null;
+      try { payload = JSON.parse(xhr.responseText); } catch { /* below */ }
+      if (xhr.status >= 200 && xhr.status < 300 && payload?.url) {
+        params.onProgress?.(100);
+        resolve(payload.url);
+      } else {
+        reject(new Error(
+          typeof payload?.error === 'string' && payload.error ? payload.error : UPLOAD_FAILED_ERROR
+        ));
+      }
+    };
+    xhr.ontimeout = () => reject(new Error(UPLOAD_TIMEOUT_ERROR));
+    xhr.onerror = () => reject(new Error(UPLOAD_FAILED_ERROR));
+    xhr.send(form);
+  });
 }
 
 async function defaultSupabaseUploadObject(params: {
@@ -522,7 +580,7 @@ export async function uploadVoiceRoomMedia(
   }
   const mimeType = input.mimeType ?? input.blob.type;
   const ext = voiceFileExtension(mimeType);
-  const uploader = deps?.uploadObject ?? defaultSupabaseUploadObject;
+  const uploader = deps?.uploadObject ?? defaultProxyUploadObject;
   const genUuid = deps?.uuidGenerator ?? generateMediaUuid;
   const objectPath = buildRoomMediaObjectPath(
     input.memberContext.roomId,
@@ -536,6 +594,8 @@ export async function uploadVoiceRoomMedia(
     file: input.blob,
     contentType: voiceContentType(mimeType),
     onProgress: input.onProgress,
+    roomId: input.memberContext.roomId,
+    fileName: `voice.${ext}`,
   });
   const safeMediaUrl = sanitizeHttpsMediaUrl(mediaUrl);
   if (!safeMediaUrl) {
@@ -563,7 +623,7 @@ export async function uploadRoomMedia(
     throw new Error(validation.error ?? 'الملف المرفق غير صالح.');
   }
 
-  const uploader = deps?.uploadObject ?? defaultSupabaseUploadObject;
+  const uploader = deps?.uploadObject ?? defaultProxyUploadObject;
   const genUuid = deps?.uuidGenerator ?? generateMediaUuid;
 
   if (validation.mediaType === 'image') {
@@ -588,6 +648,8 @@ export async function uploadRoomMedia(
       file: compressed.blob,
       contentType: compressed.contentType,
       onProgress: input.onProgress,
+      roomId: input.memberContext.roomId,
+      fileName: compressed.fileName,
     });
     const safeMediaUrl = sanitizeHttpsMediaUrl(mediaUrl);
     if (!safeMediaUrl) {
@@ -616,6 +678,8 @@ export async function uploadRoomMedia(
         path: thumbPath,
         file: thumbBlob,
         contentType: 'image/jpeg',
+        roomId: input.memberContext.roomId,
+        fileName: 'thumb.jpg',
       });
       mediaThumbUrl = sanitizeHttpsMediaUrl(uploadedThumb);
     } catch {
@@ -643,6 +707,8 @@ export async function uploadRoomMedia(
     onProgress: (pct) => {
       input.onProgress?.(Math.max(5, pct));
     },
+    roomId: input.memberContext.roomId,
+    fileName: sanitizeMediaFileName(input.file.name, 'mp4'),
   });
   const safeVideoUrl = sanitizeHttpsMediaUrl(mediaUrl);
   if (!safeVideoUrl) {

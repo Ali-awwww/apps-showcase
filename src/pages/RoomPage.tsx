@@ -3831,9 +3831,18 @@ export function RoomPage({
         {sendError && (
           <div
             role="alert"
-            className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm"
+            className="rounded-xl p-3 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm flex items-center justify-between gap-3"
           >
-            {sendError}
+            <span>{sendError}</span>
+            {pendingMedia && !isSending && (
+              <button
+                type="button"
+                onClick={() => void submitMessage()}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg border border-rose-300/50 bg-rose-900/50 hover:bg-rose-900/80 text-rose-50 text-xs font-bold shrink-0"
+              >
+                إعادة المحاولة
+              </button>
+            )}
           </div>
         )}
         </div>
