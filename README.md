@@ -75,3 +75,7 @@ bun run start
 - الإصدارات: https://github.com/Ali-awwww/apps-showcase/releases
 - المشكلات والاقتراحات: https://github.com/Ali-awwww/apps-showcase/issues
 - الملف الشخصي للمطور: https://github.com/Ali-awwww
+
+---
+
+© 2026 Ali Abu Mu'adh — All rights reserved.
