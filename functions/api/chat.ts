@@ -7,15 +7,22 @@ import {
   type LatestSnapshot,
 } from './_lib/latest.ts';
 import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config.ts';
-import { resolveKv } from './_lib/kv-d1.ts';
+import {
+  releaseKvCounter,
+  reserveKvCounter,
+  resolveKv,
+} from './_lib/kv-d1.ts';
 
-// Daily per-visitor question quota, enforced with the VISITS_KV
-// namespace. IPv6 visitors are counted
-// per /64 prefix (see normalizeClientIp).
-// Fail-CLOSED: if KV or the client IP is unavailable, the assistant
-// answers "busy" instead of answering without counting.
-// The quota is counted only AFTER a successful model reply, so a failed
-// question never consumes the visitor's allowance (a visitor behind a
+// Daily per-visitor question quota, enforced in the D1 kv_store
+// (VISITS_KV only when no D1 binding exists). IPv6 visitors are
+// counted per /64 prefix (see normalizeClientIp).
+// Fail-CLOSED: if the store or the client IP is unavailable, the
+// assistant answers "busy" instead of answering without counting.
+// One unit is RESERVED atomically BEFORE the Gemini call (a single
+// conditional upsert on D1), so parallel requests cannot all pass a
+// read-only check and overshoot the limit; the reservation is
+// refunded when every model attempt fails, so a failed question
+// still never consumes the visitor's allowance (a visitor behind a
 // shared NAT still shares the 20/day IP quota — noted as a limitation).
 const DAILY_QUESTIONS_PER_VISITOR = 20;
 const RATE_LIMIT_TTL_SECONDS = 24 * 60 * 60;
@@ -89,23 +96,54 @@ async function checkDailyQuestionQuota(
   }
 }
 
-// Count one answered question. Best-effort: a KV write failure here must
-// not break an already-successful reply.
-async function incrementDailyQuestionQuota(
+// Reserve one question BEFORE any Gemini call. `used` in the result
+// is the count BEFORE this reservation (so the success reply's
+// remaining = limit - used - 1 is unchanged); at the limit it is the
+// limit itself and nothing was written. Fail-closed like the check.
+export async function reserveDailyQuestionQuota(
+  kv: any,
+  request: Request | undefined
+): Promise<QuotaCheck> {
+  try {
+    const ip = getClientIp(request);
+    if (!ip) {
+      return { allowed: false, unavailable: true, key: null, used: 0 };
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const key = `rate:${normalizeClientIp(ip)}:${today}`;
+    const reserved = await reserveKvCounter(
+      kv,
+      key,
+      DAILY_QUESTIONS_PER_VISITOR,
+      RATE_LIMIT_TTL_SECONDS
+    );
+    if (reserved === null) {
+      return {
+        allowed: false,
+        unavailable: false,
+        key,
+        used: DAILY_QUESTIONS_PER_VISITOR,
+      };
+    }
+    return { allowed: true, unavailable: false, key, used: reserved - 1 };
+  } catch (err) {
+    console.warn('[Gemini Chat] Quota reservation failed, failing closed:', err);
+    return { allowed: false, unavailable: true, key: null, used: 0 };
+  }
+}
+
+// Give a reservation back after a failed question. Best-effort: a
+// refund failure must not mask the original error response (the
+// unit frees itself when the daily key expires).
+export async function refundDailyQuestionQuota(
   kv: any,
   key: string | null
 ): Promise<void> {
-  if (!kv || !key || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
-    return;
-  }
+  if (!kv || !key) return;
   try {
-    const stored = await kv.get(key);
-    const used = stored ? parseInt(stored, 10) || 0 : 0;
-    await kv.put(key, String(used + 1), {
-      expirationTtl: RATE_LIMIT_TTL_SECONDS,
-    });
+    await releaseKvCounter(kv, key);
   } catch (err) {
-    console.warn('[Gemini Chat] Quota increment failed:', err);
+    console.warn('[Gemini Chat] Quota refund failed:', err);
   }
 }
 
@@ -829,17 +867,16 @@ export async function onRequestPost(context: any): Promise<Response> {
     })
     .filter((item): item is AppContextSnapshot => item !== null);
 
-  // Daily per-visitor quota (20 questions/day/IP, counted in KV).
-  // Fail-CLOSED: if the quota cannot be checked (KV unreachable), the
-  // assistant answers "busy" instead of answering without counting.
-  // The quota is counted only AFTER a successful reply (see below), so a
-  // failed question never consumes the visitor's allowance. Over the
-  // limit, answer with a polite message as a normal reply — not an error —
-  // so the chat UI keeps working.
-  const quota = await checkDailyQuestionQuota(
-    resolveKv(context?.env),
-    context?.request
-  );
+  // Daily per-visitor quota (20 questions/day/IP). One unit is
+  // reserved atomically BEFORE the Gemini call below and refunded
+  // if every model attempt fails, so parallel requests cannot
+  // overshoot the limit and a failed question still never consumes
+  // the allowance. Fail-CLOSED: if the reservation cannot be made
+  // (store unreachable), the assistant answers "busy" instead of
+  // answering without counting. Over the limit, answer with a
+  // polite message as a normal reply — not an error — so the chat
+  // UI keeps working.
+  const quota = await reserveDailyQuestionQuota(kv, context?.request);
   if (quota.unavailable) {
     return jsonResponse(
       {
@@ -870,17 +907,19 @@ export async function onRequestPost(context: any): Promise<Response> {
     );
   }
 
-  // Server-side latest facts (fetched, sorted, Damascus times — the model
-  // only copies them, never computes). Fail-open: on total GitHub failure
-  // the snapshot is "empty" and the client-sent context is used instead.
-  const latestSnapshot = await getLatestReleases(context?.env);
-
-  const systemInstruction = buildSystemInstruction(
-    sanitizedContext,
-    latestSnapshot
-  );
-
   try {
+    // Server-side latest facts (fetched, sorted, Damascus times — the
+    // model only copies them, never computes). Fail-open: on total
+    // GitHub failure the snapshot is "empty" and the client-sent
+    // context is used instead. Inside the try so any throw here
+    // still refunds the reserved quota unit (catch below).
+    const latestSnapshot = await getLatestReleases(context?.env);
+
+    const systemInstruction = buildSystemInstruction(
+      sanitizedContext,
+      latestSnapshot
+    );
+
     const activeModels: string[] = [...MODEL_FALLBACK_CHAIN];
     const unavailableModels = new Set<string>();
     let lastError: unknown = null;
@@ -915,9 +954,8 @@ export async function onRequestPost(context: any): Promise<Response> {
           console.info(
             `[Gemini Chat] Success with model "${model}" (round ${round}).`
           );
-          // Count the quota only now, after a successful reply — and
-          // store the reply in the server-side session for next time.
-          await incrementDailyQuestionQuota(kv, quota.key);
+          // The quota unit was reserved before the call and is now
+          // spent. Store the reply in the server-side session.
           if (sessionId) {
             await saveChatSession(kv, sessionId, [
               ...history,
@@ -991,6 +1029,8 @@ export async function onRequestPost(context: any): Promise<Response> {
       }
     }
 
+    // Every model attempt failed: refund the reserved unit.
+    await refundDailyQuestionQuota(kv, quota.key);
     if (sawRateLimit || sawHighDemand || sawTimeout) {
       return jsonResponse(
         {
@@ -1010,6 +1050,8 @@ export async function onRequestPost(context: any): Promise<Response> {
       502
     );
   } catch (err) {
+    // Non-retryable failure: refund the reserved unit.
+    await refundDailyQuestionQuota(kv, quota.key);
     const { status, message } = extractErrorDetails(err);
     console.error(
       `[Gemini Chat] Unhandled error (status=${status ?? 'n/a'}): ${message}`

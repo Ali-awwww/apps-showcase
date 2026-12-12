@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { D1ChatStore } from '../functions/api/_lib/d1-store';
 import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
 
-const SCHEMA = ['0001_init', '0002_messages_version', '0003_creator_uid_index', '0004_push_subscriptions']
+const SCHEMA = ['0001_init', '0002_messages_version', '0003_creator_uid_index', '0004_push_subscriptions', '0006_room_reports']
   .map((m) => readFileSync(new URL(`../migrations/${m}.sql`, import.meta.url), 'utf-8'))
   .join('\n');
 

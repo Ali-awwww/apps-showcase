@@ -901,6 +901,7 @@ export class FirestoreChatStore implements ChatStore {
       creatorProofs: 0,
       presence: 0,
       userRooms: 0,
+      reports: 0,
     };
     const subs: Array<[keyof DeleteRoomCounts, string]> = [
       ['messages', 'messages'],
@@ -910,6 +911,7 @@ export class FirestoreChatStore implements ChatStore {
       ['memberHistory', 'memberHistory'],
       ['creatorProofs', 'creatorProofs'],
       ['presence', 'presence'],
+      ['reports', 'reports'],
     ];
     for (const [key, coll] of subs) {
       const docs = await firestoreRestListAll(this.rest, `rooms/${roomId}/${coll}`);
@@ -963,6 +965,7 @@ export class FirestoreChatStore implements ChatStore {
       roomMessages: 0,
       decisions: 0,
       memberHistory: 0,
+      reports: 0,
     };
     const user = await this.getUser(uid);
     if (user) {
@@ -1050,6 +1053,13 @@ export class FirestoreChatStore implements ChatStore {
         if (d.data.uid === uid) {
           await firestoreRestDelete(this.rest, `rooms/${roomId}/decisions/${d.id}`);
           counts.decisions++;
+        }
+      }
+      const reports = await firestoreRestListAll(this.rest, `rooms/${roomId}/reports`);
+      for (const r of reports) {
+        if (r.data.reporterUid === uid) {
+          await firestoreRestDelete(this.rest, `rooms/${roomId}/reports/${r.id}`);
+          counts.reports++;
         }
       }
       const history = await firestoreRestListAll(this.rest, `rooms/${roomId}/memberHistory`);

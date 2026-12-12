@@ -302,6 +302,7 @@ describe('Developer Room Deletion & Settings Audit Ordering (Prompt 20)', () => 
       memberHistory: new Map(),
       creatorProofs: new Map(),
       presence: new Map(),
+      reports: new Map(),
     };
     for (let i = 0; i < 1250; i++) {
       subcollections.messages.set(`msg-${i}`, true);
@@ -395,6 +396,7 @@ describe('Developer Room Deletion & Settings Audit Ordering (Prompt 20)', () => 
       memberHistory: new Map(),
       creatorProofs: new Map(),
       presence: new Map([['mem-1', true]]),
+      reports: new Map(),
     };
     for (let i = 0; i < 900; i++) {
       subcollections.messages.set(`msg-${i}`, true);

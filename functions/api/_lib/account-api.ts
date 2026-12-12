@@ -19,7 +19,6 @@ import {
   clearRoomLatestIfDeleted,
   bumpMessagesVersionBestEffort,
 } from './room-messages.ts';
-import { requireUid } from './rooms-api.ts';
 import {
   deleteFirebaseAuthUser,
   getServiceAccountAccessTokenDetailed,
@@ -27,6 +26,7 @@ import {
 } from './service-account.ts';
 import {
   resolveChatStore,
+  verifyFirebaseIdTokenClaims,
   type GuardDeps,
 } from './notify-guard.ts';
 import { resolveKv } from './kv-d1.ts';
@@ -53,6 +53,9 @@ function err(
   };
 }
 
+// How fresh the sign-in behind a self-delete must be (auth_time).
+export const SELF_DELETE_MAX_AUTH_AGE_SECONDS = 10 * 60;
+
 const ZERO_COUNTS = {
   users: 0,
   usernames: 0,
@@ -68,6 +71,7 @@ const ZERO_COUNTS = {
   roomMessages: 0,
   decisions: 0,
   memberHistory: 0,
+  reports: 0,
 };
 
 export async function deleteOwnAccount(
@@ -84,9 +88,35 @@ export async function deleteOwnAccount(
     // 1. The caller IS the target: the uid comes from the verified ID
     // token, never from the path or body — a caller can only ever
     // delete their own account.
-    const uid = await requireUid(authHeader, deps);
-    if (!uid) {
+    const header = (authHeader ?? '').trim();
+    const idToken = header.toLowerCase().startsWith('bearer ')
+      ? header.slice(7).trim()
+      : '';
+    const claims =
+      idToken && !idToken.startsWith('chat_')
+        ? await verifyFirebaseIdTokenClaims(idToken, deps)
+        : null;
+    if (!claims) {
       return err(401, 'يلزم تسجيل الدخول أولاً.', 'unauthenticated');
+    }
+    const uid = claims.uid;
+    // Fresh-sign-in gate: deleting an account is irreversible, so a
+    // long-lived session (or a stolen refreshed token) must not be
+    // enough. The verified token's auth_time is the last actual
+    // sign-in — refreshing the token does not move it — and it must
+    // be at most 10 minutes old. Missing/implausible auth_time fails
+    // closed the same way.
+    const nowSec = Math.floor(nowMs / 1000);
+    if (
+      claims.authTimeSec === null ||
+      nowSec - claims.authTimeSec > SELF_DELETE_MAX_AUTH_AGE_SECONDS ||
+      claims.authTimeSec - nowSec > 60
+    ) {
+      return err(
+        401,
+        'لأمان حسابك، سجّل الخروج ثم سجّل الدخول من جديد، ثم أعد محاولة حذف الحساب.',
+        'reauth-required'
+      );
     }
     const target = await store.getUser(uid);
     const username =

@@ -30,6 +30,13 @@ export interface GuardDeps {
   projectId?: string;
   // Test seam: map a raw ID token to a uid without JWKS.
   verifyIdToken?: (idToken: string) => Promise<string | null>;
+  // Test seam: map a raw ID token to its verified claims (uid +
+  // auth_time) without JWKS. Sensitive actions that require a fresh
+  // sign-in read auth_time from here; the plain verifyIdToken seam
+  // cannot prove freshness, so it yields authTimeSec: null there.
+  verifyIdTokenClaims?: (
+    idToken: string
+  ) => Promise<IdTokenClaims | null>;
   // Test seam: pre-resolved access token (skips the service-account exchange).
   accessToken?: string;
   kv?: any;
@@ -48,12 +55,21 @@ function base64UrlDecode(input: string): Uint8Array {
   return bytes;
 }
 
+// Verified Firebase ID-token claims the server acts on. authTimeSec
+// is the token's `auth_time` claim (epoch seconds of the last actual
+// sign-in — a token refresh does NOT move it), or null when the
+// token carries no numeric auth_time.
+export interface IdTokenClaims {
+  uid: string;
+  authTimeSec: number | null;
+}
+
 async function verifyJwtRs256(
   token: string,
   jwks: any,
   audience: string,
   nowMs: number
-): Promise<string | null> {
+): Promise<IdTokenClaims | null> {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, signatureB64] = parts;
@@ -98,14 +114,27 @@ async function verifyJwtRs256(
   if (payload.iss !== `https://securetoken.google.com/${audience}`) {
     return null;
   }
-  return typeof payload.sub === 'string' && payload.sub ? payload.sub : null;
+  if (typeof payload.sub !== 'string' || !payload.sub) return null;
+  return {
+    uid: payload.sub,
+    authTimeSec:
+      typeof payload.auth_time === 'number' &&
+      Number.isFinite(payload.auth_time)
+        ? payload.auth_time
+        : null,
+  };
 }
 
-export async function verifyFirebaseIdToken(
+export async function verifyFirebaseIdTokenClaims(
   idToken: string,
   deps: GuardDeps = {}
-): Promise<string | null> {
-  if (deps.verifyIdToken) return deps.verifyIdToken(idToken);
+): Promise<IdTokenClaims | null> {
+  if (deps.verifyIdTokenClaims) return deps.verifyIdTokenClaims(idToken);
+  if (deps.verifyIdToken) {
+    const uid = await deps.verifyIdToken(idToken);
+    // The uid-only seam proves identity, never sign-in freshness.
+    return uid ? { uid, authTimeSec: null } : null;
+  }
   const projectId =
     deps.projectId ?? parseServiceAccount({ FCM_SERVICE_ACCOUNT_JSON: '' })?.projectId;
   // The Firebase project id is public in the client config; fall back to
@@ -122,6 +151,14 @@ export async function verifyFirebaseIdToken(
   } catch {
     return null;
   }
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  deps: GuardDeps = {}
+): Promise<string | null> {
+  const claims = await verifyFirebaseIdTokenClaims(idToken, deps);
+  return claims?.uid ?? null;
 }
 
 export async function sha256Hex(text: string): Promise<string> {

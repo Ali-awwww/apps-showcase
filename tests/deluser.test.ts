@@ -26,7 +26,8 @@ const SCHEMA = readFileSync(
   'utf-8'
 ) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8')
   + readFileSync(new URL('../migrations/0003_creator_uid_index.sql', import.meta.url), 'utf-8')
-  + readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8');
+  + readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0006_room_reports.sql', import.meta.url), 'utf-8');
 
 const NOW = 1780000000000;
 const DEV_UID = 'uid9';
@@ -568,6 +569,7 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       roomMessages: 1,
       decisions: 1,
       memberHistory: 1,
+      reports: 0,
     });
     // One Identity Toolkit call per world, with the right body + token.
     for (const auth of [w.fsAuth, w.d1Auth]) {
@@ -758,6 +760,7 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       roomMessages: 0,
       decisions: 0,
       memberHistory: 0,
+      reports: 0,
     });
     const store = new D1ChatStore(w.d1);
     expect(await store.getUser('uid3')).toBeNull();
@@ -805,6 +808,7 @@ describe('SPEC-DELUSER §7.1: deleteDevUser contract', () => {
       roomMessages: 0,
       decisions: 0,
       memberHistory: 0,
+      reports: 0,
     });
     const logs2 = await store.listDeveloperLogs(100);
     expect(

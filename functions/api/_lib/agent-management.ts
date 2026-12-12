@@ -33,6 +33,7 @@ import {
 import { updateFirebaseAuthUserPassword } from './service-account.ts';
 import { isPublicHttpsWebhookUrl } from './webhook-deliver.ts';
 import { resolveKv } from './kv-d1.ts';
+import { checkWebhookCreationLimits } from './webhook-limits.ts';
 
 // Stronger than the signup minimum (6, src/services/auth.ts
 // PASSWORD_CONSTRAINTS) — a creator-set agent password guards an
@@ -462,28 +463,59 @@ export async function createAgentWebhook(
       typeof body?.name === 'string' && body.name.trim()
         ? body.name.trim().slice(0, 60)
         : 'ويبهوك';
+    // Same per-account cap + creation rate limit as POST
+    // /api/webhooks, counted on the agent account that will own the
+    // webhook; refunded if creation then fails.
+    const gate = await checkWebhookCreationLimits(
+      store,
+      deps.kv ?? resolveKv(env),
+      target.targetUid,
+      nowMs
+    );
+    if (!gate.ok) {
+      return {
+        status: gate.status,
+        payload: {
+          ok: false,
+          error: gate.error,
+          code: gate.code,
+          ...(gate.retryAfterSeconds
+            ? { retryAfterSeconds: gate.retryAfterSeconds }
+            : {}),
+        },
+      };
+    }
     const webhookId = `wh_${randomBase64Url(12)}`;
     const secret = generateWebhookSecret();
-    const ok = await store.createWebhookPair(
-      target.targetUid,
-      webhookId,
-      {
-        url,
-        rooms: scope.rooms,
-        name,
-        enabled: true,
-        status: 'active',
-        consecutiveFailures: 0,
-        createdAt: new Date(nowMs),
-      },
-      {
-        ownerUid: target.targetUid,
-        secret,
-        secretHash: await sha256Hex(secret),
-        createdAt: new Date(nowMs),
-      }
-    );
-    if (!ok) return err(503, 'تعذر إنشاء الويبهوك حالياً.');
+    let ok: boolean;
+    try {
+      ok = await store.createWebhookPair(
+        target.targetUid,
+        webhookId,
+        {
+          url,
+          rooms: scope.rooms,
+          name,
+          enabled: true,
+          status: 'active',
+          consecutiveFailures: 0,
+          createdAt: new Date(nowMs),
+        },
+        {
+          ownerUid: target.targetUid,
+          secret,
+          secretHash: await sha256Hex(secret),
+          createdAt: new Date(nowMs),
+        }
+      );
+    } catch (e) {
+      await gate.release();
+      throw e;
+    }
+    if (!ok) {
+      await gate.release();
+      return err(503, 'تعذر إنشاء الويبهوك حالياً.');
+    }
     const auditRecorded = await writeAgentAudit(
       store, target, roomId, memberId, 'agent-webhook-created',
       { webhookId, rooms: scope.rooms }, nowMs

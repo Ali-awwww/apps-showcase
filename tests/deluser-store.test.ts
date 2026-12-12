@@ -16,7 +16,8 @@ const SCHEMA =
   readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf-8') +
   readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8') +
   readFileSync(new URL('../migrations/0003_creator_uid_index.sql', import.meta.url), 'utf-8') +
-  readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8');
+  readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8') +
+  readFileSync(new URL('../migrations/0006_room_reports.sql', import.meta.url), 'utf-8');
 
 const EMPTY_COUNTS = {
   users: 0,
@@ -33,6 +34,7 @@ const EMPTY_COUNTS = {
   roomMessages: 0,
   decisions: 0,
   memberHistory: 0,
+  reports: 0,
 };
 
 async function seedD1Minimal(d1: ReturnType<typeof createSqliteD1>) {
@@ -99,6 +101,17 @@ async function seedD1Minimal(d1: ReturnType<typeof createSqliteD1>) {
   // Another member's history event in the same room must survive.
   await run(
     "INSERT INTO member_history (history_id, room_id, member_id, member_name, event_type, room_code, proof_id, ts) VALUES ('h-m1', 'room1', 'm1', 'Alice', 'joined', '12345678', 'p0', 1000)"
+  );
+  // Report-cascade: bob reported in room1 + room2 (details carry his
+  // words); alice's report in room1 must survive bob's delete.
+  await run(
+    "INSERT INTO room_reports (report_id, room_id, message_id, reporter_uid, reporter_name, reason, details, created_at) VALUES ('rep-bob-1', 'room1', 'msg-alice', 'uid2', 'Bob', 'spam', 'bob words', 1000)"
+  );
+  await run(
+    "INSERT INTO room_reports (report_id, room_id, message_id, reporter_uid, reporter_name, reason, details, created_at) VALUES ('rep-bob-2', 'room2', 'msg-x', 'uid2', 'Bob', 'abuse', NULL, 1000)"
+  );
+  await run(
+    "INSERT INTO room_reports (report_id, room_id, message_id, reporter_uid, reporter_name, reason, details, created_at) VALUES ('rep-alice', 'room1', 'msg-bob', 'uid1', 'Alice', 'other', 'alice words', 1000)"
   );
   const hash2 = await sha256Hex('chat_contracttoken0000000000000002');
   await run(
@@ -251,6 +264,19 @@ async function seedFsMinimal(db: FakeDb) {
     proofId: 'p0',
     ts: new Date(1000),
   });
+  // Report-cascade: same three reports as the D1 seed.
+  put('rooms/room1/reports/rep-bob-1', {
+    messageId: 'msg-alice', reporterUid: 'uid2', reporterName: 'Bob',
+    reason: 'spam', details: 'bob words', createdAt: new Date(1000),
+  });
+  put('rooms/room2/reports/rep-bob-2', {
+    messageId: 'msg-x', reporterUid: 'uid2', reporterName: 'Bob',
+    reason: 'abuse', createdAt: new Date(1000),
+  });
+  put('rooms/room1/reports/rep-alice', {
+    messageId: 'msg-bob', reporterUid: 'uid1', reporterName: 'Alice',
+    reason: 'other', details: 'alice words', createdAt: new Date(1000),
+  });
   const hash2 = await sha256Hex('chat_contracttoken0000000000000002');
   put(`botTokens/${hash2}`, {
     uid: 'uid2',
@@ -305,6 +331,7 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
       roomMessages: 1,
       decisions: 1,
       memberHistory: 1,
+      reports: 2,
     });
     expect(await store.getUser('uid2')).toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('bob'))).toBeNull();
@@ -314,6 +341,11 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
     expect(await store.getUser('uid1')).not.toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('alice'))).not.toBeNull();
     expect(await store.getRoom('room1')).not.toBeNull();
+    // Bob's reports (both rooms) are gone; alice's report survives.
+    const reps = await d1
+      .prepare('SELECT report_id FROM room_reports ORDER BY report_id')
+      .all<{ report_id: string }>();
+    expect(reps.results.map((r) => r.report_id)).toEqual(['rep-alice']);
     // Second call is a no-op of zeros (idempotent cascade).
     expect(await store.deleteUserCascade('uid2')).toEqual(EMPTY_COUNTS);
   });
@@ -347,6 +379,7 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
       roomMessages: 1,
       decisions: 1,
       memberHistory: 1,
+      reports: 2,
     });
     expect(await store.getUser('uid2')).toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('bob'))).toBeNull();
@@ -354,6 +387,9 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
     expect(await store.getWebhookSecret('wh2')).toBeNull();
     expect(await store.getUser('uid1')).not.toBeNull();
     expect(await store.getUsernameClaim(await sha256Hex('alice'))).not.toBeNull();
+    expect(db.docs.has('rooms/room1/reports/rep-bob-1')).toBe(false);
+    expect(db.docs.has('rooms/room2/reports/rep-bob-2')).toBe(false);
+    expect(db.docs.has('rooms/room1/reports/rep-alice')).toBe(true);
     expect(await store.deleteUserCascade('uid2')).toEqual(EMPTY_COUNTS);
   });
 
@@ -395,6 +431,46 @@ describe('SPEC-DELUSER §7.2: store cascade', () => {
     expect(await fsStore.getDecision('room1', 'req-alice')).not.toBeNull();
     expect(db.docs.has('rooms/room1/memberHistory/h-m2')).toBe(false);
     expect(db.docs.has('rooms/room1/memberHistory/h-m1')).toBe(true);
+  });
+
+
+  test('deleteRoomCascade: reports in the room go, other rooms untouched (both stores)', async () => {
+    const expected = {
+      messages: 3,
+      members: 1,
+      joinRequests: 0,
+      decisions: 1,
+      memberHistory: 2,
+      creatorProofs: 0,
+      presence: 1,
+      userRooms: 1,
+      reports: 2,
+    };
+    // D1 side.
+    const d1 = createSqliteD1(SCHEMA);
+    await seedD1Minimal(d1);
+    const d1Store = new D1ChatStore(d1);
+    expect(await d1Store.deleteRoomCascade('room1')).toEqual(expected);
+    expect(await d1Store.getRoom('room1')).toBeNull();
+    const reps = await d1
+      .prepare('SELECT report_id FROM room_reports ORDER BY report_id')
+      .all<{ report_id: string }>();
+    expect(reps.results.map((r) => r.report_id)).toEqual(['rep-bob-2']);
+
+    // Firestore side.
+    const db = newFakeDb();
+    await seedFsMinimal(db);
+    const kv = makeFakeKv();
+    const deps: any = { ...guardDepsFor(db, kv.kv, 1780000000000) };
+    const { resolveChatStore } = await import('../functions/api/_lib/notify-guard');
+    const fsStore = (await resolveChatStore(
+      { CHAT_ALLOW_FIRESTORE_FALLBACK: '1', FCM_SERVICE_ACCOUNT_JSON: '' },
+      deps
+    ))!;
+    expect(await fsStore.deleteRoomCascade('room1')).toEqual(expected);
+    expect(db.docs.has('rooms/room1/reports/rep-bob-1')).toBe(false);
+    expect(db.docs.has('rooms/room1/reports/rep-alice')).toBe(false);
+    expect(db.docs.has('rooms/room2/reports/rep-bob-2')).toBe(true);
   });
 
   test('listRoomsByCreatorUid: only the creator’s rooms, newest first', async () => {

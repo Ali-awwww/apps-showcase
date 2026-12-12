@@ -29,12 +29,20 @@ const SCHEMA = readFileSync(
   'utf-8'
 ) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8')
   + readFileSync(new URL('../migrations/0003_creator_uid_index.sql', import.meta.url), 'utf-8')
-  + readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8');
+  + readFileSync(new URL('../migrations/0004_push_subscriptions.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0006_room_reports.sql', import.meta.url), 'utf-8');
 
 const NOW = 1780000000000;
 const DEV_UID = 'uid9';
 const TARGET_UID = 'uid2';
 const CREATOR_UID = 'uid1';
+
+// Fresh sign-in (auth_time = NOW) so the re-auth gate passes; the
+// stale/missing cases live in tests/defects4.test.ts.
+async function verifyIdTokenClaims(t: string) {
+  const uid = await verifyIdToken(t);
+  return uid ? { uid, authTimeSec: Math.floor(NOW / 1000) } : null;
+}
 
 function verifyIdToken(t: string): Promise<string | null> {
   const map: Record<string, string> = {
@@ -421,6 +429,7 @@ async function makeWorlds(opts?: {
   const fsDeps: any = {
     ...guardDepsFor(db, fsKv.kv, NOW),
     verifyIdToken,
+    verifyIdTokenClaims,
     fetchImpl: fsAuth.fetchImpl,
     signJwt: async () => 'fake-signature',
   };
@@ -434,6 +443,7 @@ async function makeWorlds(opts?: {
     kv: d1Kv.kv,
     nowMs: NOW,
     verifyIdToken,
+    verifyIdTokenClaims,
     fetchImpl: d1Auth.fetchImpl,
     signJwt: async () => 'fake-signature',
   };
@@ -491,6 +501,7 @@ describe('SPEC-LAUNCH-ITEM3 §6: deleteOwnAccount contract', () => {
       roomMessages: 1,
       decisions: 1,
       memberHistory: 1,
+      reports: 0,
     });
     for (const auth of [w.fsAuth, w.d1Auth]) {
       const calls = itkCalls(auth.calls);

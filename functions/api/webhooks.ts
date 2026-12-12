@@ -23,6 +23,7 @@ import {
 } from './_lib/notify-guard.ts';
 import { isPublicHttpsWebhookUrl } from './_lib/webhook-deliver.ts';
 import { resolveKv } from './_lib/kv-d1.ts';
+import { checkWebhookCreationLimits } from './_lib/webhook-limits.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -135,32 +136,60 @@ export async function handleCreateWebhook(
         };
       }
     }
+    // Per-account cap (10 live webhooks) + creation rate limit
+    // (10/hour), reserved before creation and refunded if it fails.
+    const gate = await checkWebhookCreationLimits(
+      store,
+      deps.kv ?? resolveKv(env),
+      uid,
+      nowMs
+    );
+    if (!gate.ok) {
+      return {
+        status: gate.status,
+        payload: {
+          ok: false,
+          error: gate.error,
+          code: gate.code,
+          ...(gate.retryAfterSeconds
+            ? { retryAfterSeconds: gate.retryAfterSeconds }
+            : {}),
+        },
+      };
+    }
     const webhookId =
       deps.generateId?.() ?? `wh_${randomBase64Url(12)}`;
     const secret = deps.generateSecret?.() ?? generateWebhookSecret();
     // REVIEW-FIX4 N2 — a failed create must not answer 201 with a
     // secret that was never stored. SPEC-D1 D10 — both rows in one
     // batch() on D1.
-    const ok = await store.createWebhookPair(
-      uid,
-      webhookId,
-      {
-        url,
-        rooms,
-        name,
-        enabled: true,
-        status: 'active',
-        consecutiveFailures: 0,
-        createdAt: new Date(nowMs),
-      },
-      {
-        ownerUid: uid,
-        secret,
-        secretHash: await sha256Hex(secret),
-        createdAt: new Date(nowMs),
-      }
-    );
+    let ok: boolean;
+    try {
+      ok = await store.createWebhookPair(
+        uid,
+        webhookId,
+        {
+          url,
+          rooms,
+          name,
+          enabled: true,
+          status: 'active',
+          consecutiveFailures: 0,
+          createdAt: new Date(nowMs),
+        },
+        {
+          ownerUid: uid,
+          secret,
+          secretHash: await sha256Hex(secret),
+          createdAt: new Date(nowMs),
+        }
+      );
+    } catch (e) {
+      await gate.release();
+      throw e;
+    }
     if (!ok) {
+      await gate.release();
       return { status: 503, payload: { ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' } };
     }
     // The full secret is shown ONCE — it never leaves the server again.

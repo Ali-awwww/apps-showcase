@@ -21,6 +21,20 @@ export interface KvLike {
   list(opts?: {
     prefix?: string;
   }): Promise<{ keys: Array<{ name: string }> }>;
+  // Atomic counter reservation (D1-backed store only): increments the
+  // integer at `key` in ONE conditional upsert and returns the new
+  // count, or null when the count is already at `limit` (nothing was
+  // written). An expired row restarts at 1. Plain KV has no such
+  // primitive, so the fallback namespace leaves this undefined and
+  // callers use reserveKvCounter's get+put path instead.
+  reserveCounter?(
+    key: string,
+    limit: number,
+    ttlSeconds: number
+  ): Promise<number | null>;
+  // Give one reservation back (decrement, floor 0; expired/missing
+  // rows are left alone).
+  releaseCounter?(key: string): Promise<void>;
 }
 
 export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
@@ -80,7 +94,85 @@ export function d1KvStore(db: D1DatabaseLike, fallback?: KvLike): KvLike {
       }
       return { keys: [...names].sort().map((name) => ({ name })) };
     },
+    async reserveCounter(key, limit, ttlSeconds) {
+      const now = Date.now();
+      const expiresAt = now + Math.max(1, ttlSeconds) * 1000;
+      // One statement, so parallel requests cannot both pass the
+      // limit check: the WHERE on the conflict update refuses the
+      // increment at/over the limit (RETURNING then yields no row),
+      // and an expired row restarts at 1 instead of resurrecting its
+      // old count. CAST of a non-numeric legacy value is 0 in SQLite.
+      const row = await db
+        .prepare(
+          'INSERT INTO kv_store (key, value, expires_at) VALUES (?, ?, ?) ' +
+            'ON CONFLICT(key) DO UPDATE SET ' +
+            'value = CASE WHEN kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= ? ' +
+            "THEN '1' ELSE CAST(CAST(kv_store.value AS INTEGER) + 1 AS TEXT) END, " +
+            'expires_at = excluded.expires_at ' +
+            'WHERE (kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= ?) ' +
+            'OR CAST(kv_store.value AS INTEGER) < ? ' +
+            'RETURNING value'
+        )
+        .bind(key, '1', expiresAt, now, now, limit)
+        .first<{ value: string }>();
+      if (!row) return null;
+      const count = parseInt(row.value, 10);
+      return Number.isFinite(count) ? count : null;
+    },
+    async releaseCounter(key) {
+      await db
+        .prepare(
+          'UPDATE kv_store SET value = CAST(MAX(CAST(value AS INTEGER) - 1, 0) AS TEXT) ' +
+            'WHERE key = ? AND (expires_at IS NULL OR expires_at > ?)'
+        )
+        .bind(key, Date.now())
+        .run();
+    },
   };
+}
+
+// Reserve one unit of a counter, atomically when the store supports
+// it (D1). The get+put fallback (plain VISITS_KV, dev without
+// CHAT_DB, test fakes) still reserves BEFORE the guarded work and can
+// be refunded with releaseKvCounter, but two parallel requests can
+// both read the same count there — KV offers no conditional write,
+// so that path is a soft guard only. Throws when the store is
+// missing/unusable; the caller decides fail-open vs fail-closed.
+export async function reserveKvCounter(
+  kv: any,
+  key: string,
+  limit: number,
+  ttlSeconds: number
+): Promise<number | null> {
+  if (kv && typeof kv.reserveCounter === 'function') {
+    return kv.reserveCounter(key, limit, ttlSeconds);
+  }
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    throw new Error('kv counter store unavailable');
+  }
+  const stored = await kv.get(key);
+  const used = stored ? parseInt(stored, 10) || 0 : 0;
+  if (used >= limit) return null;
+  await kv.put(key, String(used + 1), { expirationTtl: ttlSeconds });
+  return used + 1;
+}
+
+// Refund one reservation made by reserveKvCounter. Best-effort by
+// contract: callers wrap it so a refund failure never masks the
+// original outcome.
+export async function releaseKvCounter(kv: any, key: string): Promise<void> {
+  if (kv && typeof kv.releaseCounter === 'function') {
+    await kv.releaseCounter(key);
+    return;
+  }
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return;
+  }
+  const stored = await kv.get(key);
+  const used = stored ? parseInt(stored, 10) || 0 : 0;
+  if (used > 0) {
+    await kv.put(key, String(used - 1));
+  }
 }
 
 // The one resolver every call site uses instead of env.VISITS_KV:

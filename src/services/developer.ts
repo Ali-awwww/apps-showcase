@@ -432,7 +432,8 @@ export type DeveloperRoomSubcollection =
   | 'decisions'
   | 'memberHistory'
   | 'creatorProofs'
-  | 'presence';
+  | 'presence'
+  | 'reports';
 
 export type DeveloperBatchOp =
   | {
@@ -515,6 +516,7 @@ const DEVELOPER_DELETE_SUBCOLLECTIONS: readonly DeveloperRoomSubcollection[] = [
   'memberHistory',
   'creatorProofs',
   'presence',
+  'reports',
 ];
 
 const DEVELOPER_DELETE_PAGE_SIZE = 400;

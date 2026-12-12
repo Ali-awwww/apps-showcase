@@ -2299,6 +2299,7 @@ export class D1ChatStore implements ChatStore {
       creatorProofs: 0,
       presence: 0,
       userRooms: 0,
+      reports: 0,
     };
     const tables: Array<[keyof DeleteRoomCounts, string]> = [
       ['messages', 'room_messages'],
@@ -2309,6 +2310,7 @@ export class D1ChatStore implements ChatStore {
       ['creatorProofs', 'creator_proofs'],
       ['presence', 'presence'],
       ['userRooms', 'user_rooms'],
+      ['reports', 'room_reports'],
     ];
     for (const [key, table] of tables) {
       const row = await this.db
@@ -2327,6 +2329,7 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM presence WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM icon_claims WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM user_rooms WHERE room_id = ?').bind(roomId),
+      this.db.prepare('DELETE FROM room_reports WHERE room_id = ?').bind(roomId),
       this.db.prepare('DELETE FROM rooms WHERE room_id = ?').bind(roomId),
     ]);
     return counts;
@@ -2359,6 +2362,7 @@ export class D1ChatStore implements ChatStore {
       roomMessages: 0,
       decisions: 0,
       memberHistory: 0,
+      reports: 0,
     };
     const user = await this.getUser(uid);
     counts.users = user ? 1 : 0;
@@ -2388,6 +2392,7 @@ export class D1ChatStore implements ChatStore {
       // and decisions too («كأن لم يستخدم»).
       ['roomMessages', 'room_messages', 'sender_uid'],
       ['decisions', 'decisions', 'uid'],
+      ['reports', 'room_reports', 'reporter_uid'],
     ];
     for (const [key, table, col] of counted) {
       const row = await this.db
@@ -2445,6 +2450,7 @@ export class D1ChatStore implements ChatStore {
       this.db.prepare('DELETE FROM webhooks WHERE uid = ?').bind(uid),
       this.db.prepare('DELETE FROM room_messages WHERE sender_uid = ?').bind(uid),
       this.db.prepare('DELETE FROM decisions WHERE uid = ?').bind(uid),
+      this.db.prepare('DELETE FROM room_reports WHERE reporter_uid = ?').bind(uid),
       // SPEC-NOTIF-1.1.0 §8 — a deleted account's devices stop
       // receiving push at once (subscriptions + settings + mutes).
       this.db.prepare('DELETE FROM push_subscriptions WHERE uid = ?').bind(uid),

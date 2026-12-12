@@ -435,6 +435,25 @@ export async function setDevUserStatus(
     }
     const target = await store.getUser(targetUid);
     if (!target) return err(404, 'الحساب غير موجود.');
+    // A developer account can never be suspended through this
+    // endpoint — not the caller's own (locking the only developer
+    // out of every dev endpoint, verifyDeveloperUid refuses a
+    // suspended developer) and not any other developer-flagged or
+    // developer-config account (same belt-and-braces pair as
+    // deleteDevUser). Reactivation stays allowed so a row suspended
+    // by any other path can always be restored here.
+    if (status === 'suspended') {
+      if (targetUid === uid) {
+        return err(403, 'لا يمكنك إيقاف حسابك الخاص.', 'forbidden');
+      }
+      const devConfig = await store.getDeveloperConfig();
+      if (
+        (devConfig && devConfig.data.uid === targetUid) ||
+        target.data.isDeveloper === true
+      ) {
+        return err(403, 'لا يمكن إيقاف حساب المطوّر.', 'forbidden');
+      }
+    }
     const ok = await store.patchUser(targetUid, {
       status,
       updatedAt: new Date(nowMs),
@@ -679,6 +698,7 @@ export async function deleteDevUser(
             roomMessages: 0,
             decisions: 0,
             memberHistory: 0,
+            reports: 0,
           },
           authDeleted: true,
           d1Deleted: false,

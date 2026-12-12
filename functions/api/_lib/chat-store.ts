@@ -108,6 +108,9 @@ export interface DeleteRoomCounts {
   creatorProofs: number;
   presence: number;
   userRooms: number;
+  // Message reports carry reporter_uid + free-text details: they die
+  // with the room, never orphaned (Konan privacy fix).
+  reports: number;
 }
 
 // SPEC-DELUSER-1.0.0 §4 — counts for the complete user delete: every
@@ -130,6 +133,9 @@ export interface DeleteUserCounts {
   roomMessages: number;
   decisions: number;
   memberHistory: number;
+  // Reports the user filed (reporter_uid + details) die with the
+  // account too — «كأن لم يستخدم» (Konan privacy fix).
+  reports: number;
 }
 
 // SPEC-DELUSER-ROOMS-1.0.0 §A1 — one batched pointer read for the

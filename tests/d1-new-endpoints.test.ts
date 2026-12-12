@@ -65,7 +65,8 @@ const SCHEMA = readFileSync(
   new URL('../migrations/0001_init.sql', import.meta.url),
   'utf-8'
 ) + readFileSync(new URL('../migrations/0002_messages_version.sql', import.meta.url), 'utf-8')
-  + readFileSync(new URL('../migrations/0005_typing_until.sql', import.meta.url), 'utf-8');
+  + readFileSync(new URL('../migrations/0005_typing_until.sql', import.meta.url), 'utf-8')
+  + readFileSync(new URL('../migrations/0006_room_reports.sql', import.meta.url), 'utf-8');
 
 const NOW = 1780000000000;
 const ROOM = 'room1';

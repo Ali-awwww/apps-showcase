@@ -475,6 +475,15 @@ async function startServer() {
       });
       return;
     }
+    // Reserve one unit BEFORE the Gemini call (dev mirror of the
+    // atomic D1 reservation in functions/api/chat.ts); refunded
+    // below if every model attempt fails.
+    await devKv.put(rateKey, String(quotaUsed + 1));
+    const refundQuota = async () => {
+      const current = await devKv.get(rateKey);
+      const n = current ? parseInt(current, 10) || 0 : 0;
+      if (n > 0) await devKv.put(rateKey, String(n - 1));
+    };
 
     const rawContext = Array.isArray(body?.appsContext) ? body.appsContext : [];
     const sanitizedContext: AppContextSnapshot[] = rawContext
@@ -626,7 +635,6 @@ async function startServer() {
             console.info(
               `[Gemini Chat] Success with model "${model}" (round ${round}).`
             );
-            await devKv.put(rateKey, String(quotaUsed + 1));
             if (sessionId) {
               await saveDevChatSession(sessionId, [
                 ...sanitizedMessages,
@@ -671,6 +679,7 @@ async function startServer() {
         }
       }
 
+      await refundQuota();
       if (sawHighDemand) {
         res.status(503).json({
           error:
@@ -685,6 +694,7 @@ async function startServer() {
           'المساعد غير متاح مؤقتاً لتعذّر الوصول إلى نماذج Gemini. يرجى إعادة المحاولة بعد قليل أو تصفح بطاقات التطبيقات.',
       });
     } catch (err) {
+      await refundQuota();
       const { status, message } = extractErrorDetails(err);
       console.error(
         `[Gemini Chat] Unhandled error (status=${status ?? 'n/a'}): ${message}`
