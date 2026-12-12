@@ -4,7 +4,7 @@
 // they replace, fail-closed 500s (D19). No new kill-switch except
 // where noted (reuse readApiEnabled / writeApiEnabled /
 // webhooksEnabled). Dates leave the API as ISO strings (D2).
-import { generateMessageId, resolveSenderMember } from './room-messages.ts';
+import { generateMessageId, isVipActive, resolveSenderMember, vipUntilMs, VIP_DURATION_MS } from './room-messages.ts';
 import { verifyDeveloperUid } from './dev-bot-tokens.ts';
 import { isStoreError, type ChatStore } from './chat-store.ts';
 import { isApprovedMemberOrCreator } from './membership.ts';
@@ -436,7 +436,7 @@ export async function getRoomVersion(
     }
     return {
       status: 200,
-      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: room.data.chatMode === 'vip' ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [] },
+      payload: { ok: true, roomId, membersVersion, messagesVersion, latestMessageId, latestMessageTs, typing, chatMode: isVipActive(room.data, nowMs) ? 'vip' : 'normal', vipSpeakers: Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [], vipUntil: isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null ? new Date(vipUntilMs(room.data) as number).toISOString() : null },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل نسخة الغرفة حالياً.');
@@ -1651,6 +1651,17 @@ export async function updateRoomSettings(
         patch.vipSpeakers = speakers;
         modeChanged = true;
       }
+      // VIP auto-expiry (0014): enabling VIP (from normal/expired)
+      // starts a fresh 60 minutes; changing speakers while VIP is
+      // already active keeps the running expiry; normal clears it.
+      const nextMode = (patch.chatMode as string | undefined) ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal');
+      if (nextMode === 'vip') {
+        patch.vipUntil = isVipActive(room.data, nowMs) && vipUntilMs(room.data) !== null
+          ? vipUntilMs(room.data)
+          : nowMs + VIP_DURATION_MS;
+      } else {
+        patch.vipUntil = null;
+      }
     }
     if (body?.ranks !== undefined) {
       if (!Array.isArray(body.ranks)) {
@@ -1683,12 +1694,12 @@ export async function updateRoomSettings(
         await store.createDeveloperLog(generateMessageId(), {
           developerUid: uid, action: 'chat_mode_changed', targetType: 'room',
           targetId: roomId,
-          details: JSON.stringify({ chatMode: patch.chatMode ?? room.data.chatMode ?? 'normal', vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [] }),
+          details: JSON.stringify({ chatMode: patch.chatMode ?? room.data.chatMode ?? 'normal', vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: patch.vipUntil ?? null }),
           ts: new Date(nowMs),
         });
       } catch { /* audit best-effort */ }
     }
-    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? room.data.chatMode ?? 'normal', vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [] } : {}) } };
+    return { status: 200, payload: { ok: true, updated: true, ...(modeChanged ? { chatMode: patch.chatMode ?? (isVipActive(room.data, nowMs) ? 'vip' : 'normal'), vipSpeakers: patch.vipSpeakers ?? room.data.vipSpeakers ?? [], vipUntil: typeof patch.vipUntil === 'number' ? new Date(patch.vipUntil).toISOString() : null } : {}) } };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث إعدادات الغرفة حالياً.');
     throw e;

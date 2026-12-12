@@ -2403,6 +2403,8 @@ export interface RoomVersion {
   // Chat modes (0012): rides the version tick.
   chatMode: 'normal' | 'vip';
   vipSpeakers: string[];
+  // VIP auto-expiry (0014): ISO end time while VIP is active, else null.
+  vipUntil: string | null;
 }
 
 export async function updateRoomChatMode(
@@ -2410,14 +2412,15 @@ export async function updateRoomChatMode(
   chatMode: 'normal' | 'vip',
   vipSpeakers: string[],
   deps?: ApiFetchDeps
-): Promise<void> {
+): Promise<{ vipUntil: string | null }> {
   const validRoomId = assertValidRoomId(roomId);
   requireAuth(deps);
-  await apiFetch(`/api/rooms/${validRoomId}/settings`, {
+  const payload = await apiFetch(`/api/rooms/${validRoomId}/settings`, {
     method: 'PATCH',
     body: { chatMode, vipSpeakers },
     ...deps,
   });
+  return { vipUntil: typeof payload.vipUntil === 'string' ? payload.vipUntil : null };
 }
 
 export async function getRoomVersion(
@@ -2449,6 +2452,7 @@ export async function getRoomVersion(
     vipSpeakers: Array.isArray(payload.vipSpeakers)
       ? (payload.vipSpeakers as unknown[]).filter((x): x is string => typeof x === 'string')
       : [],
+    vipUntil: typeof payload.vipUntil === 'string' ? payload.vipUntil : null,
     typing: Array.isArray(payload.typing)
       ? (payload.typing as Record<string, unknown>[])
           .filter((t) => typeof t.memberId === 'string')

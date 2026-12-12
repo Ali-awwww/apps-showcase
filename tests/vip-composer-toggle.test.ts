@@ -32,6 +32,6 @@ describe('VIP toggle in composer', () => {
   test('room-info settings section kept; non-creator badge kept', () => {
     expect(ROOM.includes('aria-label="وضع المحادثة"')).toBe(true);
     expect(ROOM.includes('>وضع VIP</span>')).toBe(true);
-    expect(ROOM.includes('الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط')).toBe(true);
+    expect(ROOM.includes('الغرفة في وضع VIP: الكلام مسموح فقط لـ:')).toBe(true);
   });
 });

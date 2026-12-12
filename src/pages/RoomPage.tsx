@@ -467,6 +467,9 @@ export function RoomPage({
   // Chat modes (0012)
   const [chatMode, setChatMode] = useState<'normal' | 'vip'>('normal');
   const [vipSpeakers, setVipSpeakers] = useState<string[]>([]);
+  // VIP auto-expiry (0014): ISO end time; version tick + local clock
+  // flip the room back to normal when it passes.
+  const [vipUntil, setVipUntil] = useState<string | null>(null);
   const [chatModeBusy, setChatModeBusy] = useState(false);
   const [chatModeError, setChatModeError] = useState<string | null>(null);
   const [vipPickerOpen, setVipPickerOpen] = useState(false);
@@ -968,6 +971,7 @@ export function RoomPage({
           setTypingList(version.typing ?? []);
           setChatMode(version.chatMode ?? 'normal');
           setVipSpeakers(version.vipSpeakers ?? []);
+          setVipUntil(version.vipUntil ?? null);
           if (lastMembersVersion === null) {
             lastMembersVersion = version.membersVersion;
             return;
@@ -2822,6 +2826,19 @@ export function RoomPage({
   // button. The gate bar (gate states + early returns): back + the
   // room name when known, and the locked badge while the gate is
   // closed — the same state indicator the old header card showed.
+  // VIP indicator for everyone: who may speak (creator + chosen)
+  // and how long until VIP auto-returns to normal.
+  const vipSpeakerNames = members
+    .filter((m) => m.status === 'approved' && (m.isCreator || (m.userId && vipSpeakers.includes(m.userId))))
+    .map((m) => m.name);
+  const vipRemainingMin = chatMode === 'vip' && vipUntil
+    ? Math.max(0, Math.ceil((Date.parse(vipUntil) - presenceNowMs) / 60000))
+    : null;
+  useEffect(() => {
+    if (chatMode === 'vip' && vipUntil && Date.parse(vipUntil) <= presenceNowMs) {
+      setChatMode('normal'); setVipUntil(null); setVipPickerOpen(false);
+    }
+  }, [chatMode, vipUntil, presenceNowMs]);
   const topBarBackButtonClassName =
     'min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-sky-400/25 bg-[#071127] text-sky-200 hover:text-white hover:border-[#00b4ff] transition-colors shrink-0';
   const chatTopBar = (
@@ -2849,6 +2866,12 @@ export function RoomPage({
             <span className="ms-2 inline-flex items-center rounded-md bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 text-[11px] font-bold text-amber-200">وضع VIP</span>
           )}
         </span>
+        {chatMode === 'vip' && (
+          <span className="block truncate text-[11px] font-semibold text-amber-200/90">
+            المتكلمون: {vipSpeakerNames.length > 0 ? vipSpeakerNames.join('، ') : 'المنشئ فقط'}
+            {vipRemainingMin !== null && vipRemainingMin > 0 ? ` · ينتهي بعد ${vipRemainingMin} دقيقة` : ''}
+          </span>
+        )}
       </button>
       <button
         type="button"
@@ -2985,8 +3008,9 @@ export function RoomPage({
   const handleChatModeChange = async (mode: 'normal' | 'vip', speakers: string[]) => {
     setChatModeBusy(true); setChatModeError(null);
     try {
-      await updateRoomChatMode(roomId, mode, speakers);
+      const res = await updateRoomChatMode(roomId, mode, speakers);
       setChatMode(mode); setVipSpeakers(speakers);
+      setVipUntil(mode === 'vip' ? (res.vipUntil ?? vipUntil) : null);
       return true;
     } catch (e) {
       setChatModeError(e instanceof Error ? e.message : 'تعذر تغيير وضع المحادثة.');
@@ -3657,7 +3681,7 @@ export function RoomPage({
         <div className="space-y-1.5">
           {vipReadOnly && (
             <p role="status" className="rounded-xl p-3 bg-amber-950/40 border border-amber-400/40 text-amber-100 text-sm">
-              الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط، وأنت تقرأ فقط.
+              الغرفة في وضع VIP: الكلام مسموح فقط لـ: {vipSpeakerNames.length > 0 ? vipSpeakerNames.join('، ') : 'المنشئ'}. أنت تقرأ فقط{vipRemainingMin !== null && vipRemainingMin > 0 ? `، وينتهي الوضع بعد ${vipRemainingMin} دقيقة فيعود الكلام للجميع` : ''}.
             </p>
           )}
           {isCreatorActive && (
@@ -3680,7 +3704,7 @@ export function RoomPage({
                 <span className="flex min-w-0 flex-col leading-tight">
                   <span className={`text-sm font-bold ${chatMode === 'vip' ? 'text-amber-200' : 'text-slate-100'}`}>وضع VIP</span>
                   <span className="truncate text-[11px] text-slate-400">
-                    {chatMode === 'vip' ? 'الكل يقرأ، والكلام لمن تختاره' : 'عادي: الكل يتكلم'}
+                    {chatMode === 'vip' ? `الكل يقرأ، والكلام لمن تختاره${vipRemainingMin !== null && vipRemainingMin > 0 ? ` · ينتهي بعد ${vipRemainingMin} دقيقة` : ''}` : 'عادي: الكل يتكلم'}
                   </span>
                 </span>
                 {chatMode === 'vip' && (

@@ -32,6 +32,24 @@ import { checkMembershipWithLeg } from './membership.ts';
 import { validMediaDurationSec } from './message-display.ts';
 import { resolveKv } from './kv-d1.ts';
 
+// VIP auto-expiry (0014): VIP lasts 60 minutes from enabling, then
+// the room is effectively normal again (badge gone, all may speak)
+// until the creator re-enables it. vipUntil null = legacy VIP with
+// no expiry stored (pre-0014 rows get one from the migration).
+export const VIP_DURATION_MS = 60 * 60 * 1000;
+export function vipUntilMs(roomData: Record<string, unknown>): number | null {
+  const v = roomData.vipUntil;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'string') { const t = Date.parse(v); return Number.isNaN(t) ? null : t; }
+  return null;
+}
+export function isVipActive(roomData: Record<string, unknown>, nowMs: number): boolean {
+  if (roomData.chatMode !== 'vip') return false;
+  const until = vipUntilMs(roomData);
+  return until === null || until > nowMs;
+}
+
 export interface RoomMessagesPageParams {
   roomId: string;
   after?: string;
@@ -793,10 +811,24 @@ async function beginWriteOp(
   // Chat modes (0012): VIP = all read, only creator-chosen speakers
   // send. Applies to send only (dailyCap path), web + bot token alike;
   // creator always may speak. Edit/delete unchanged.
-  if (opts.dailyCap && room.data.chatMode === 'vip' && room.data.creatorUid !== caller.uid) {
+  if (opts.dailyCap && isVipActive(room.data, nowMs) && room.data.creatorUid !== caller.uid) {
     const speakers = Array.isArray(room.data.vipSpeakers) ? room.data.vipSpeakers : [];
     if (!speakers.includes(caller.uid)) {
-      return { ok: false, result: writeError(403, 'الغرفة في وضع VIP: الكلام لمن اختاره المنشئ فقط، وأنت تقرأ فقط.') };
+      // Explicit denial (web + API alike): name who may speak and
+      // when VIP ends, so the caller knows exactly why and until when.
+      let who = 'من اختاره المنشئ';
+      try {
+        const members = await store.listRoomMembers(roomId);
+        const names = members
+          .filter((m) => m.data.status === 'approved' && typeof m.data.name === 'string' &&
+            (m.data.isCreator === true || (typeof m.data.userId === 'string' && speakers.includes(m.data.userId))))
+          .map((m) => m.data.name as string);
+        if (names.length > 0) who = names.join('، ');
+      } catch { /* names are best-effort; the denial stands */ }
+      const until = vipUntilMs(room.data);
+      const mins = until === null ? null : Math.max(1, Math.ceil((until - nowMs) / 60000));
+      const expiry = mins === null ? '' : ` وينتهي وضع VIP بعد ${mins} دقيقة فيعود الكلام للجميع.`;
+      return { ok: false, result: writeError(403, `رفض الإرسال: الغرفة في وضع VIP، والكلام مسموح فقط لـ: ${who}. أنت تقرأ فقط ولا يحق لك الرد الآن.${expiry}`) };
     }
   }
   return {
