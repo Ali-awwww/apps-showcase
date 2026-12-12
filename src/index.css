@@ -6,6 +6,41 @@
    The docs are prose, not UI: exclude them from content scanning. */
 @source not "../review";
 
+/* Responsive preview modes (2026-12-12): sm/md/lg answer to a forced
+   layout class on <html> when the preview switcher sets one, and to
+   the real viewport otherwise (auto). Phone forces every breakpoint
+   off, tablet turns sm+md on, desktop turns sm+md+lg on. */
+@custom-variant sm {
+  @media (min-width: 640px) {
+    html:not(.layout-phone) & {
+      @slot;
+    }
+  }
+  html.layout-tablet &, html.layout-desktop & {
+    @slot;
+  }
+}
+@custom-variant md {
+  @media (min-width: 768px) {
+    html:not(.layout-phone) & {
+      @slot;
+    }
+  }
+  html.layout-tablet &, html.layout-desktop & {
+    @slot;
+  }
+}
+@custom-variant lg {
+  @media (min-width: 1024px) {
+    html:not(.layout-phone):not(.layout-tablet) & {
+      @slot;
+    }
+  }
+  html.layout-desktop & {
+    @slot;
+  }
+}
+
 @layer base {
   :root {
     --bg-void: #030712;

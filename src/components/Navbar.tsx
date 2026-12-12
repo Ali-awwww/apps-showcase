@@ -7,6 +7,8 @@ import {
   User,
 } from 'lucide-react';
 import { GITHUB_PROFILE_URL } from '../data/apps';
+import { LayoutModeSwitcher } from './LayoutModeSwitcher';
+import type { LayoutMode } from '../lib/layoutMode';
 import {
   isAuthenticatedSession,
   isDeveloperSession,
@@ -18,9 +20,11 @@ interface NavbarProps {
   currentPath: string;
   authSession?: AuthSessionState;
   onNavigate: (hashPath: string) => void;
+  layoutMode?: LayoutMode;
+  onLayoutModeChange?: (mode: LayoutMode) => void;
 }
 
-export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
+export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'auto', onLayoutModeChange = () => {} }: NavbarProps) {
   const isHome = currentPath === '/' || currentPath === '';
   // Cycle 23: the '/whats-new' disjunct was dead — currentPath is a
   // parseHashRoute() return value, and it maps '/whats-new' to '/new'
@@ -136,7 +140,7 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
             <button
               type="button"
               onClick={() => onNavigate('/developer')}
-              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 isDeveloperRoute
                   ? 'border-amber-300 text-white bg-amber-950/70'
                   : 'text-amber-200 bg-amber-950/35 border-amber-400/40 hover:border-amber-300 hover:text-white'
@@ -152,7 +156,7 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
             <button
               type="button"
               onClick={() => onNavigate('/account')}
-              className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 isOrphan
                   ? 'border-amber-400/70 text-amber-100 bg-amber-950/50 hover:border-amber-300 hover:text-white'
                   : isAccount
@@ -184,11 +188,13 @@ export function Navbar({ currentPath, authSession, onNavigate }: NavbarProps) {
             </button>
           )}
 
+          <LayoutModeSwitcher mode={layoutMode} onChange={onLayoutModeChange} />
+
           <a
             href={GITHUB_PROFILE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-sky-200 bg-[#081530] border border-sky-400/35 rounded-lg hover:border-[#00b4ff] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             <span>GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />

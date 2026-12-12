@@ -3,6 +3,13 @@ import { CyberBackground } from './components/CyberBackground';
 import { Footer } from './components/Footer';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { Navbar } from './components/Navbar';
+import {
+  applyLayoutModeClass,
+  frameClassForMode,
+  readStoredLayoutMode,
+  storeLayoutMode,
+  type LayoutMode,
+} from './lib/layoutMode';
 import { APPS_CATALOG, getAppRouteSlug, resolveSlugRedirect, RETIRED_SLUGS, type RetiredSlugEntry } from './data/apps';
 import { AccountPage } from './pages/AccountPage';
 import { AppDetailPage } from './pages/AppDetailPage';
@@ -496,6 +503,15 @@ export default function App() {
   // the "ما الجديد" page; null on the static copy (no Functions endpoint).
   const [latestAgeText, setLatestAgeText] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Responsive preview mode: auto follows the real screen; a forced
+  // mode frames the app at that device width (see lib/layoutMode).
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
+    readStoredLayoutMode(window.localStorage)
+  );
+  useEffect(() => {
+    applyLayoutModeClass(layoutMode);
+    storeLayoutMode(window.localStorage, layoutMode);
+  }, [layoutMode]);
 
   const loadAllData = useCallback(async () => {
     if (abortControllerRef.current) {
@@ -1053,12 +1069,13 @@ export default function App() {
   // normal shell exactly as before.
   const isFullscreenChat = isFullscreenChatRoute(route);
   return (
+    <div className={layoutMode === 'desktop' ? 'overflow-x-auto' : ''}>
     <div
-      className={
+      className={`${
         isFullscreenChat
           ? 'h-dvh overflow-hidden flex flex-col relative text-slate-100'
           : 'min-h-screen flex flex-col relative text-slate-100 pb-14 sm:pb-0'
-      }
+      } ${frameClassForMode(layoutMode)}`}
     >
       <CyberBackground />
       {!isFullscreenChat && (
@@ -1066,6 +1083,8 @@ export default function App() {
           currentPath={route}
           authSession={authSession}
           onNavigate={navigate}
+          layoutMode={layoutMode}
+          onLayoutModeChange={setLayoutMode}
         />
       )}
       <div
@@ -1081,6 +1100,7 @@ export default function App() {
       {!isFullscreenChat && (
         <GeminiChatbot releases={releases} readmes={readmes} route={route} />
       )}
+    </div>
     </div>
   );
 }

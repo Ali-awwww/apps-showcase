@@ -447,7 +447,7 @@ export function RoomsPage({
           </button>
         </section>
       ) : (
-        <section aria-label="نتائج الغرف" className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section aria-label="نتائج الغرف" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredRooms.map((room) => (
             <button
               key={room.id}

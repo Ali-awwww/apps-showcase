@@ -708,7 +708,7 @@ export function DeveloperPage({
       <div
         role="tablist"
         aria-label="أقسام غرفة تحكم المطور"
-        className="grid grid-cols-4 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 rounded-2xl bg-[#050d20] border border-sky-400/20"
       >
         <button
           type="button"
