@@ -115,13 +115,13 @@ describe('ROOMMSGS §4 — checkCoarseRateLimit fails open on KV errors', () => 
     expect(res.retryAfterSeconds).toBeGreaterThanOrEqual(1);
   });
 
-  test('4. rewrite cadence is 30 min: 10-min-old value -> no put; 31-min-old -> put', async () => {
+  test('4. timestamp rewritten on every allowed request (no 30-min stale window)', async () => {
     const tenMin = makeFakeKv();
     await tenMin.kv.put('lastpoll:x', String(NOW - 10 * 60 * 1000));
     tenMin.puts.length = 0;
     const res10 = await checkCoarseRateLimit(tenMin.kv, 'lastpoll:x', NOW);
     expect(res10.allowed).toBe(true);
-    expect(tenMin.puts).toEqual([]);
+    expect(tenMin.puts).toEqual(['lastpoll:x']);
 
     const thirtyOneMin = makeFakeKv();
     await thirtyOneMin.kv.put('lastpoll:x', String(NOW - 31 * 60 * 1000));
@@ -129,6 +129,29 @@ describe('ROOMMSGS §4 — checkCoarseRateLimit fails open on KV errors', () => 
     const res31 = await checkCoarseRateLimit(thirtyOneMin.kv, 'lastpoll:x', NOW);
     expect(res31.allowed).toBe(true);
     expect(thirtyOneMin.puts).toEqual(['lastpoll:x']);
+  });
+
+  test('4b. 2s spacing holds continuously, not just after a rewrite', async () => {
+    const { kv } = makeFakeKv();
+    expect((await checkCoarseRateLimit(kv, 'k', NOW)).allowed).toBe(true);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 1000)).allowed).toBe(false);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 2500)).allowed).toBe(true);
+    // Regression: with the old 30-min cadence this was allowed, because
+    // `last` still held NOW. The +2500 write must make +3000 reject.
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 3000)).allowed).toBe(false);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 4500)).allowed).toBe(true);
+    // A future stored timestamp (clock skew) does not block.
+    await kv.put('k', String(NOW + 60_000));
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 5000)).allowed).toBe(true);
+  });
+
+  test('4c. burst 2 allows poll + recovery refetch, third read blocked', async () => {
+    const { kv } = makeFakeKv();
+    const opts = { burst: 2 };
+    expect((await checkCoarseRateLimit(kv, 'k', NOW, opts)).allowed).toBe(true);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 100, opts)).allowed).toBe(true);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 200, opts)).allowed).toBe(false);
+    expect((await checkCoarseRateLimit(kv, 'k', NOW + 2100, opts)).allowed).toBe(true);
   });
 });
 

@@ -312,17 +312,20 @@ describe('GET /api/room-messages — payload, pagination, fast path', () => {
     expect(db.runQueryCalls.filter((c) => c.endsWith('/messages'))).toEqual([]);
   });
 
-  test('429 when polling faster than 2 seconds (coarse limit, no per-request write)', async () => {
+  test('429 when polling beyond burst 2 within 2 seconds', async () => {
     const { db } = await buildDb();
     const { kv, puts } = makeKv();
     const d = depsFor(db, kv);
     const first = await fetchRoomMessagesPage(ENV, { roomId: 'room1' }, 'Bearer id-uid1', d);
     expect(first.status).toBe(200);
+    // Burst 2: the poll tick's recovery refetch is allowed back-to-back.
     const second = await fetchRoomMessagesPage(ENV, { roomId: 'room1' }, 'Bearer id-uid1', d);
-    expect(second.status).toBe(429);
-    expect(second.retryAfterSeconds).toBeGreaterThan(0);
-    // One timestamp write for the first poll only — the rejected poll wrote nothing.
-    expect(puts.filter((k) => k.startsWith('lastpoll:')).length).toBe(1);
+    expect(second.status).toBe(200);
+    const third = await fetchRoomMessagesPage(ENV, { roomId: 'room1' }, 'Bearer id-uid1', d);
+    expect(third.status).toBe(429);
+    expect(third.retryAfterSeconds).toBeGreaterThan(0);
+    // Window writes for the two allowed polls only — rejected poll wrote nothing.
+    expect(puts.filter((k) => k.startsWith('lastpoll:')).length).toBe(2);
   });
 
   test('bot token with stale lastUsedAt is touched once (hourly at most)', async () => {

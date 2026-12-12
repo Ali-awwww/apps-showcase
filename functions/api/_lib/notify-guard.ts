@@ -275,9 +275,13 @@ export async function verifyCaller(
   return { uid, kind: 'id-token' };
 }
 
-// SPEC §3.3 — coarse rate limit on purpose (KV writes are 1,000/day):
-// a request sooner than 2s after the last allowed one is rejected (429)
-// with no KV write; the timestamp is re-written at most once per 30 min.
+// SPEC §3.3 — a request sooner than 2s after the last allowed one is
+// rejected (429) with no store write. The timestamp is re-written on
+// EVERY allowed request: the old 30-min rewrite cadence (from when
+// VISITS_KV writes were 1,000/day) left `last` stale, so the 2s check
+// only bit for 2s after each 30-min write and requests were then
+// unlimited for ~30 min. The store is D1-backed now (kv-d1.ts), so a
+// write per allowed request is cheap and the spacing really holds.
 // SPEC-ROOMMSGS-1.0.0 §3.1 — FAIL-OPEN: the limiter is a soft abuse
 // guard, not a security boundary (callers are already authenticated +
 // membership-checked before it). Any KV exception (including the
@@ -287,24 +291,51 @@ export async function verifyCaller(
 export async function checkCoarseRateLimit(
   kv: any,
   key: string,
-  nowMs: number
+  nowMs: number,
+  opts?: { burst?: number }
 ): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
   try {
     if (!kv || typeof kv.get !== 'function') {
       return { allowed: false, retryAfterSeconds: 0 };
     }
+    // Fixed 2s window with a small burst allowance. Default burst 1 =
+    // strict 2s spacing (sends, join/code checks). The read path
+    // passes burst 2: one poll tick legitimately makes two reads
+    // back-to-back (cursor poll + full refetch after a 400 dead
+    // cursor or a messagesVersion change), and a strict limiter
+    // 429s that recovery refetch.
+    const burst = Math.max(1, Math.floor(opts?.burst ?? 1));
     const stored = await kv.get(key);
-    const last = stored ? Number(stored) : 0;
-    if (last && nowMs - last < 2000) {
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil((2000 - (nowMs - last)) / 1000)),
-      };
-    }
-    if (!last || nowMs - last >= 30 * 60 * 1000) {
-      if (typeof kv.put === 'function') {
-        await kv.put(key, String(nowMs));
+    let windowStart = 0;
+    let count = 0;
+    if (stored) {
+      if (stored.startsWith('{')) {
+        const parsed = JSON.parse(stored);
+        windowStart = Number(parsed?.t) || 0;
+        count = Number(parsed?.c) || 0;
+      } else {
+        // Legacy plain-timestamp value = one request in its window.
+        windowStart = Number(stored) || 0;
+        count = windowStart ? 1 : 0;
       }
+    }
+    const elapsed = nowMs - windowStart;
+    // A future timestamp (clock skew / bad value) must not block:
+    // only a window genuinely still open can reject.
+    if (windowStart && elapsed >= 0 && elapsed < 2000) {
+      if (count >= burst) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.max(1, Math.ceil((2000 - elapsed) / 1000)),
+        };
+      }
+      if (typeof kv.put === 'function') {
+        await kv.put(key, JSON.stringify({ t: windowStart, c: count + 1 }));
+      }
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (typeof kv.put === 'function') {
+      await kv.put(key, JSON.stringify({ t: nowMs, c: 1 }));
     }
     return { allowed: true, retryAfterSeconds: 0 };
   } catch {

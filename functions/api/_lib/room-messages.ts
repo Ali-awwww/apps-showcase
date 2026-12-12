@@ -163,7 +163,8 @@ export async function fetchRoomMessagesPage(
       return { status: 401, payload: { ok: false, error: 'يلزم رمز صالح للقراءة.' } };
     }
 
-    // SPEC §3.3 — coarse rate limit (no per-request KV write counter).
+    // SPEC §3.3 — rate limit, burst 2 per 2s window: one poll tick
+    // may read twice back-to-back (cursor poll + recovery refetch).
     const kv = deps.kv ?? resolveKv(env);
     if (kv) {
       const rateKey = `lastpoll:${await sha256Hex(
@@ -171,7 +172,7 @@ export async function fetchRoomMessagesPage(
           ? `bot:${caller.tokenId ?? caller.uid}`
           : `uid:${caller.uid}`
       )}`;
-      const rate = await checkCoarseRateLimit(kv, rateKey, nowMs);
+      const rate = await checkCoarseRateLimit(kv, rateKey, nowMs, { burst: 2 });
       if (!rate.allowed) {
         return {
           status: 429,
