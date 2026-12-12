@@ -59,6 +59,7 @@ import { onRequestGet as roomVersionOnRequestGet } from './functions/api/rooms/[
 import { onRequestPost as roomVerifyCodeOnRequestPost } from './functions/api/rooms/[id]/verify-code.ts';
 import { onRequestGet as roomMembersOnRequestGet } from './functions/api/rooms/[id]/members.ts';
 import { onRequestPatch as roomMemberOnRequestPatch } from './functions/api/rooms/[id]/members/[memberId].ts';
+import { onRequestPatch as roomMemberTypeOnRequestPatch } from './functions/api/rooms/[id]/member-type.ts';
 import {
   onRequestGet as joinRequestsOnRequestGet,
   onRequestPost as joinRequestsOnRequestPost,
@@ -928,6 +929,9 @@ async function startServer() {
   });
   app.patch('/api/rooms/:id/members/:memberId', async (req, res) => {
     await sendFunctionResponse(res, await roomMemberOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
+  });
+  app.patch('/api/rooms/:id/member-type', async (req, res) => {
+    await sendFunctionResponse(res, await roomMemberTypeOnRequestPatch(pagesContext(req, 'PATCH', req.params as Record<string, string>)));
   });
   app.get('/api/rooms/:id/join-requests', async (req, res) => {
     await sendFunctionResponse(res, await joinRequestsOnRequestGet(pagesContext(req, 'GET', req.params as Record<string, string>)));

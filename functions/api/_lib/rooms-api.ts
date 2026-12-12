@@ -13,6 +13,7 @@ import {
   isChatApiFlagEnabled,
   resolveChatStore,
   sha256Hex,
+  verifyCaller,
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './notify-guard.ts';
@@ -1704,54 +1705,167 @@ export async function updateOwnMemberProfile(
     }
     const uid = await requireUid(authHeader, deps);
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
-    const member = await store.getRoomMember(roomId, memberId);
-    if (!member) return err(404, 'العضو غير موجود.');
-    if (member.data.userId !== uid) {
-      return err(403, 'لا يمكنك تعديل ملف عضو آخر.');
-    }
-    const patch: Record<string, unknown> = {};
-    if (body?.memberType !== undefined) {
-      // Declaration / self-correction. The self-only check above is
-      // the bypass prevention: nobody — creator included — can set
-      // another member's type.
-      const declared = parseMemberType(body);
-      if (!declared.ok || !declared.memberType) {
-        return err(400, 'نوع العضو غير صالح.');
-      }
-      patch.memberType = declared.memberType;
-    }
-    if (body?.name !== undefined) {
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
-      if (!name || name.length > 60) {
-      return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
-      }
-      patch.name = name;
-    }
-    const avatar = normalizeAvatar(body?.avatar);
-    if (avatar) Object.assign(patch, avatar);
-    if (body?.avatarType !== undefined && typeof body.avatarType === 'string') {
-      patch.avatarType = body.avatarType;
-    }
-    if (body?.avatarIcon !== undefined && typeof body.avatarIcon === 'string') {
-      patch.avatarIcon = body.avatarIcon;
-    }
-    if (body?.avatarUrl !== undefined && typeof body.avatarUrl === 'string') {
-      patch.avatarUrl = body.avatarUrl;
-    }
-    if (Object.keys(patch).length === 0) {
-      return err(400, 'لا يوجد ما يمكن تحديثه.');
-    }
-    patch.updatedAt = new Date(nowMs);
-    const ok = await store.patchRoomMember(roomId, memberId, patch);
-    if (!ok) return err(503, 'تعذر تحديث الملف حالياً.');
-    await store.bumpMembersVersion(roomId);
-    const updated = await store.getRoomMember(roomId, memberId);
-    return {
-      status: 200,
-      payload: { ok: true, member: updated ? memberRecord(updated) : null },
-    };
+    return await updateOwnMemberProfileForUid(
+      store, roomId, memberId, body, uid, nowMs
+    );
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث الملف حالياً.');
+    throw e;
+  }
+}
+
+// Shared core of the self-profile write, once the caller's uid is
+// proven. Two entrances: updateOwnMemberProfile above (Firebase ID
+// token + explicit memberId, the web UI) and declareOwnMemberType
+// below (bot token or ID token, own row resolved from the uid).
+// The self-only check here is the bypass prevention for both:
+// nobody — creator included — can set another member's type.
+async function updateOwnMemberProfileForUid(
+  store: ChatStore,
+  roomId: string,
+  memberId: string,
+  body: Record<string, unknown> | null | undefined,
+  uid: string,
+  nowMs: number
+): Promise<RoomsApiResult> {
+  const member = await store.getRoomMember(roomId, memberId);
+  if (!member) return err(404, 'العضو غير موجود.');
+  if (member.data.userId !== uid) {
+    return err(403, 'لا يمكنك تعديل ملف عضو آخر.');
+  }
+  const patch: Record<string, unknown> = {};
+  if (body?.memberType !== undefined) {
+    // Declaration / self-correction. The self-only check above is
+    // the bypass prevention: nobody — creator included — can set
+    // another member's type.
+    const declared = parseMemberType(body);
+    if (!declared.ok || !declared.memberType) {
+      return err(400, 'نوع العضو غير صالح.');
+    }
+    patch.memberType = declared.memberType;
+  }
+  if (body?.name !== undefined) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > 60) {
+    return err(400, 'يجب أن يكون الاسم بين 1 و60 حرفاً.');
+    }
+    patch.name = name;
+  }
+  const avatar = normalizeAvatar(body?.avatar);
+  if (avatar) Object.assign(patch, avatar);
+  if (body?.avatarType !== undefined && typeof body.avatarType === 'string') {
+    patch.avatarType = body.avatarType;
+  }
+  if (body?.avatarIcon !== undefined && typeof body.avatarIcon === 'string') {
+    patch.avatarIcon = body.avatarIcon;
+  }
+  if (body?.avatarUrl !== undefined && typeof body.avatarUrl === 'string') {
+    patch.avatarUrl = body.avatarUrl;
+  }
+  if (Object.keys(patch).length === 0) {
+    return err(400, 'لا يوجد ما يمكن تحديثه.');
+  }
+  patch.updatedAt = new Date(nowMs);
+  const ok = await store.patchRoomMember(roomId, memberId, patch);
+  if (!ok) return err(503, 'تعذر تحديث الملف حالياً.');
+  await store.bumpMembersVersion(roomId);
+  const updated = await store.getRoomMember(roomId, memberId);
+  return {
+    status: 200,
+    payload: { ok: true, member: updated ? memberRecord(updated) : null },
+  };
+}
+
+// --- PATCH /api/rooms/{id}/member-type ------------------------------------------------------------------------------
+// Self-declaration via API (2026-12-12): agents never enter the site,
+// they hold a chat_ bot token, so member_type stayed NULL and the
+// creator's «إدارة وكلاء AI» panel was empty. This is the same
+// declaration as the web prompt, reachable with the bot token (room
+// must be in token scope) or a Firebase ID token (verifyCaller does
+// both). Self-only by construction: the target row is resolved from
+// the authenticated uid — there is no target/memberId parameter, and
+// only memberType is read from the body, so declaring for another
+// member (or editing a profile through a bot token) is impossible.
+// The write itself reuses updateOwnMemberProfileForUid.
+export async function declareOwnMemberType(
+  env: any,
+  roomIdRaw: string,
+  body: Record<string, unknown> | null | undefined,
+  authHeader: string | null | undefined,
+  deps: RoomsApiDeps = {}
+): Promise<RoomsApiResult> {
+  const nowMs = deps.nowMs ?? Date.now();
+  try {
+    const store = await resolveStore(env, deps);
+    if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
+    const roomId = (roomIdRaw ?? '').trim();
+    if (!ID_PATTERN.test(roomId)) return err(400, 'معرّف الغرفة غير صالح.');
+    const caller = await verifyCaller(authHeader, env, deps);
+    if (!caller) return err(401, 'يلزم تسجيل الدخول أولاً.');
+    if (
+      caller.kind === 'bot-token' &&
+      !(caller.tokenRooms ?? []).includes(roomId)
+    ) {
+      return err(403, 'هذه الغرفة خارج نطاق الرمز.');
+    }
+    const room = await store.getRoom(roomId);
+    if (!room) return err(404, 'الغرفة غير موجودة.');
+    const member = await store.findRoomMemberByUser(roomId, caller.uid);
+    if (!member) return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
+    const declared = parseMemberType(body);
+    if (!declared.ok || !declared.memberType) {
+      return err(400, 'نوع العضو غير صالح.');
+    }
+    const result = await updateOwnMemberProfileForUid(
+      store, roomId, member.id, { memberType: declared.memberType },
+      caller.uid, nowMs
+    );
+    if (result.status !== 200) return result;
+    // Best-effort audit (existing convention): ids + new type only,
+    // never the token text/hash. Never blocks the declaration.
+    let auditRecorded = false;
+    try {
+      const actor = await store.getUser(caller.uid);
+      const username =
+        actor && typeof actor.data.username === 'string'
+          ? actor.data.username
+          : '';
+      const logId =
+        typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `log_${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
+      await store.createDeveloperLog(logId, {
+        developerUid: caller.uid,
+        developerUsername: username,
+        action: 'member-type-declared',
+        targetType: 'user',
+        targetId: caller.uid,
+        targetLabel:
+          username ||
+          (typeof member.data.name === 'string' ? member.data.name : ''),
+        details: JSON.stringify({
+          roomId,
+          memberId: member.id,
+          memberType: declared.memberType,
+          via: caller.kind,
+        }),
+        ts: new Date(nowMs),
+      });
+      auditRecorded = true;
+    } catch {
+      auditRecorded = false;
+    }
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        memberType: declared.memberType,
+        memberId: member.id,
+        auditRecorded,
+      },
+    };
+  } catch (e) {
+    if (isStoreError(e)) return err(500, 'تعذر حفظ اختيارك حالياً.');
     throw e;
   }
 }
