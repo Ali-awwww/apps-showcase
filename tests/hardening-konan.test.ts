@@ -261,7 +261,7 @@ describe('2) chat-assistant hardening', () => {
       })
     );
     kv.data.set(
-      'readmes:v4',
+      'readmes:v5',
       JSON.stringify({
         fetchedAt: Date.now(),
         apps: [

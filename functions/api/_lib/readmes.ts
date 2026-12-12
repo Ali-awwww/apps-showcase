@@ -12,9 +12,18 @@ import { APPS, GITHUB_OWNER } from './latest.ts';
 import { resolveKv } from './kv-d1.ts';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
-// poisoned by the missing-User-Agent bug (all 'error').
-const READMES_CACHE_KEY = 'readmes:v4';
+// poisoned by the missing-User-Agent bug (all 'error'); v4 entries
+// could pin an all-'error' result for the full freshness window and
+// expired before they could serve as a stale fallback (Konan,
+// 2026-12-12).
+const READMES_CACHE_KEY = 'readmes:v5';
+// Freshness window: a clean entry younger than this is served as-is.
 const READMES_CACHE_TTL_SECONDS = 5 * 60;
+// Storage lifetime: the entry outlives the freshness window (same
+// pattern as /api/latest, fresh 10m / stored 7d) so a transient
+// GitHub failure can fall back to the last good READMEs instead of
+// serving 'error' for every app.
+const READMES_STORE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const FETCH_TIMEOUT_MS = 10000;
 
 export interface ServerReadmeItem {
@@ -136,7 +145,12 @@ export async function getServerReadmes(
   const token =
     typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
 
-  // 1) Fresh cache (5 minutes).
+  // 1) Previous snapshot, fresh or stale. A fresh CLEAN one (no
+  // 'error' items) is served as-is; a stale one is kept for per-app
+  // merge so a transient GitHub failure can never erase known
+  // READMEs. An entry containing errors is never served as fresh —
+  // the next request retries GitHub instead of pinning the failure.
+  let previous: ServerReadmeItem[] | null = null;
   if (kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(READMES_CACHE_KEY);
@@ -148,10 +162,15 @@ export async function getServerReadmes(
         if (
           cached &&
           Array.isArray(cached.apps) &&
-          typeof cached.fetchedAt === 'number' &&
-          Date.now() - cached.fetchedAt < READMES_CACHE_TTL_SECONDS * 1000
+          typeof cached.fetchedAt === 'number'
         ) {
-          return { source: 'cache', apps: cached.apps };
+          previous = cached.apps;
+          if (
+            Date.now() - cached.fetchedAt < READMES_CACHE_TTL_SECONDS * 1000 &&
+            cached.apps.every((app) => app.status !== 'error')
+          ) {
+            return { source: 'cache', apps: cached.apps };
+          }
         }
       }
     } catch {
@@ -164,7 +183,7 @@ export async function getServerReadmes(
   const settled = await Promise.allSettled(
     APPS.map((app) => fetchOneReadme(app.repo, token))
   );
-  const apps = settled.map((r, idx) =>
+  const liveApps = settled.map((r, idx) =>
     r.status === 'fulfilled'
       ? r.value
       : {
@@ -175,13 +194,35 @@ export async function getServerReadmes(
         }
   );
 
-  // 3) Store for the next 5 minutes (fail-open on cache errors).
-  if (kv && typeof kv.put === 'function') {
+  // Per-app stale merge: a live 'error' falls back to the previous
+  // snapshot's item for that repo when it was usable, so one repo's
+  // transient failure never blanks a README we already had.
+  const previousByRepo = new Map(
+    (previous ?? []).map((app) => [app.repo, app])
+  );
+  const apps = liveApps.map((app) => {
+    if (app.status !== 'error') return app;
+    const stale = previousByRepo.get(app.repo);
+    return stale && stale.status !== 'error' ? stale : app;
+  });
+
+  // 3) Store only a clean LIVE result (no 'error' items before the
+  // stale merge), kept for the storage lifetime so it can serve as
+  // the stale fallback above. When the live fetch had errors the
+  // previous entry stays untouched — storing the merged result
+  // would refresh fetchedAt and pin stale data as 'fresh' — and
+  // the next request retries GitHub instead of pinning the failure
+  // (or the stale snapshot) for the freshness window.
+  if (
+    kv &&
+    typeof kv.put === 'function' &&
+    liveApps.every((app) => app.status !== 'error')
+  ) {
     try {
       await kv.put(
         READMES_CACHE_KEY,
         JSON.stringify({ fetchedAt: fetchedAtMs, apps }),
-        { expirationTtl: READMES_CACHE_TTL_SECONDS }
+        { expirationTtl: READMES_STORE_TTL_SECONDS }
       );
     } catch {
       // Ignore cache write errors.

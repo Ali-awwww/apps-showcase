@@ -136,8 +136,8 @@ describe('482 — the server mirror narrows with the catalog', () => {
     // buildSnapshot does not filter by APPS — so the keys move.
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v3'")).toBe(true);
     expect(LATEST_LIB_SOURCE.includes("'latest:releases:v2'")).toBe(false);
-    expect(READMES_SOURCE.includes("'readmes:v4'")).toBe(true);
-    expect(READMES_SOURCE.includes("'readmes:v3'")).toBe(false);
+    expect(READMES_SOURCE.includes("'readmes:v5'")).toBe(true);
+    expect(READMES_SOURCE.includes("'readmes:v4'")).toBe(false);
   });
 });
 
