@@ -183,8 +183,8 @@ describe('room media proxy', () => {
     expect(res.status).toBe(201);
   });
 
-  test('image compression targets 1920px JPEG q0.85', () => {
-    expect(MAX_IMAGE_WIDTH).toBe(1920);
-    expect(DEFAULT_IMAGE_QUALITY).toBe(0.85);
+  test('image compression targets 1600px JPEG q0.8', () => {
+    expect(MAX_IMAGE_WIDTH).toBe(1600);
+    expect(DEFAULT_IMAGE_QUALITY).toBe(0.8);
   });
 });

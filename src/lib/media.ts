@@ -13,8 +13,11 @@ export type RoomMediaType = 'image' | 'video' | 'audio';
 export const MAX_MEDIA_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_MEDIA_VIDEO_BYTES = 10 * 1024 * 1024;
 export const MAX_RAW_IMAGE_BYTES = 50 * 1024 * 1024;
-export const MAX_IMAGE_WIDTH = 1920;
-export const DEFAULT_IMAGE_QUALITY = 0.85;
+export const MAX_IMAGE_WIDTH = 1600;
+export const DEFAULT_IMAGE_QUALITY = 0.8;
+// Slow 2G+VPN links: aim well under the 5MB server cap so one
+// upload finishes inside the timeout instead of dying mid-flight.
+export const TARGET_IMAGE_BYTES = 1536 * 1024;
 export const MAX_MEDIA_URL_LENGTH = 1000;
 
 export const VIDEO_TOO_LARGE_ERROR =
@@ -295,11 +298,27 @@ export async function compressImageFile(
   }
 
   const compressor = deps?.compressInBrowser ?? defaultCompressImageInBrowser;
-  let resultBlob: Blob;
-  try {
-    resultBlob = await compressor({ file, maxWidth, quality });
-  } catch {
-    resultBlob = file;
+  const targetBytes = Math.min(maxBytes, TARGET_IMAGE_BYTES);
+  // Already small enough: send as-is, no canvas round-trip that can
+  // fail on low-memory phones (broken preview / stuck uploads).
+  let resultBlob: Blob = file;
+  if (file.size > targetBytes || deps?.compressInBrowser) {
+    const attempts: Array<[number, number]> = [
+      [maxWidth, quality],
+      [1280, 0.72],
+      [1024, 0.62],
+      [800, 0.55],
+    ];
+    let best: Blob | null = null;
+    for (const [w, q] of attempts) {
+      try {
+        const blob = await compressor({ file, maxWidth: w, quality: q });
+        if (blob.size > 0 && (!best || blob.size < best.size)) best = blob;
+        if (blob.size <= targetBytes) break;
+      } catch { /* try smaller */ }
+    }
+    if (best && best.size < file.size) resultBlob = best;
+    else if (best && file.size > maxBytes) resultBlob = best;
   }
 
   if (resultBlob.size > maxBytes) {
@@ -436,7 +455,22 @@ export interface SupabaseObjectUploader {
   }): Promise<string>;
 }
 
-export const UPLOAD_TIMEOUT_MS = 120_000;
+export const UPLOAD_TIMEOUT_MS = 180_000;
+// ~8KB/s floor for 2G+VPN, capped at 10 minutes.
+export function uploadTimeoutMs(bytes: number): number {
+  return Math.min(600_000, Math.max(UPLOAD_TIMEOUT_MS, Math.ceil(bytes / 8192) * 1000 + 60_000));
+}
+export function uploadHttpError(status: number, serverError?: string): string {
+  if (serverError) return serverError;
+  if (status === 401) return 'انتهت جلسة تسجيل الدخول — سجّل الدخول من جديد ثم أعد المحاولة.';
+  if (status === 403) return NON_MEMBER_UPLOAD_ERROR;
+  if (status === 413) return 'الملف كبير جداً للرفع على هذا الاتصال — اختر ملفاً أصغر.';
+  if (status === 429) return 'رفعت ملفات كثيرة في وقت قصير — انتظر قليلاً ثم حاول مرة أخرى.';
+  if (status >= 500) return 'خادم التخزين لا يستجيب حالياً — حاول مرة أخرى بعد قليل.';
+  return UPLOAD_FAILED_ERROR;
+}
+export const UPLOAD_NETWORK_ERROR =
+  'انقطع الاتصال أثناء الرفع — تحقق من الشبكة أو أوقف VPN ثم أعد المحاولة.';
 export const UPLOAD_TIMEOUT_ERROR =
   'انتهت مهلة رفع الملف. تحقق من الاتصال وحاول مرة أخرى.';
 export const UPLOAD_FAILED_ERROR =
@@ -445,7 +479,7 @@ export const UPLOAD_FAILED_ERROR =
 // Same-domain upload proxy: browser -> /api/room-media -> Supabase.
 // Direct browser->Supabase uploads stick/fail behind some VPNs while
 // the site domain works, so room media never goes direct any more.
-async function defaultProxyUploadObject(params: {
+async function proxyUploadOnce(params: {
   bucket: string;
   path: string;
   file: Blob;
@@ -465,7 +499,7 @@ async function defaultProxyUploadObject(params: {
   return new Promise<string>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/room-media', true);
-    xhr.timeout = UPLOAD_TIMEOUT_MS;
+    xhr.timeout = uploadTimeoutMs(params.file.size);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && evt.total > 0 && params.onProgress) {
@@ -481,15 +515,36 @@ async function defaultProxyUploadObject(params: {
         params.onProgress?.(100);
         resolve(payload.url);
       } else {
-        reject(new Error(
-          typeof payload?.error === 'string' && payload.error ? payload.error : UPLOAD_FAILED_ERROR
-        ));
+        const err = new Error(uploadHttpError(xhr.status,
+          typeof payload?.error === 'string' && payload.error ? payload.error : undefined));
+        (err as any).status = xhr.status;
+        reject(err);
       }
     };
     xhr.ontimeout = () => reject(new Error(UPLOAD_TIMEOUT_ERROR));
-    xhr.onerror = () => reject(new Error(UPLOAD_FAILED_ERROR));
+    xhr.onerror = () => reject(new Error(UPLOAD_NETWORK_ERROR));
     xhr.send(form);
   });
+}
+
+
+// One automatic retry on transient failures (network drop, timeout,
+// storage 5xx) with a fresh token; never retry 4xx verdicts.
+async function defaultProxyUploadObject(params: {
+  bucket: string; path: string; file: Blob; contentType: string;
+  onProgress?: (percent: number) => void; roomId?: string; fileName?: string;
+}): Promise<string> {
+  try {
+    return await proxyUploadOnce(params);
+  } catch (err) {
+    const status = (err as any)?.status;
+    const msg = err instanceof Error ? err.message : '';
+    const transient = status === undefined || status >= 500;
+    if (!transient || !params.roomId) throw err;
+    params.onProgress?.(0);
+    await new Promise((r) => setTimeout(r, 1500));
+    return proxyUploadOnce(params);
+  }
 }
 
 async function defaultSupabaseUploadObject(params: {

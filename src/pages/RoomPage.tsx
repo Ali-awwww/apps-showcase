@@ -2298,6 +2298,19 @@ export function RoomPage({
       };
     });
     setSendError(null);
+    // Object URLs render as a broken icon on some Android pickers;
+    // a data-URL preview always renders. Swap it in when ready.
+    if (validation.mediaType === 'image' && file.size <= 8 * 1024 * 1024) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setPendingMedia((prev) =>
+            prev && prev.file === file ? { ...prev, previewUrl: reader.result as string } : prev
+          );
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const submitMessage = async () => {
@@ -3496,6 +3509,7 @@ export function RoomPage({
               <img
                 src={pendingMedia.previewUrl}
                 alt="معاينة الصورة المختارة"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
                 className="max-h-52 w-auto max-w-full rounded-lg border border-sky-400/20 object-contain"
               />
             ) : pendingMedia.mediaType === 'video' && pendingMedia.previewUrl ? (

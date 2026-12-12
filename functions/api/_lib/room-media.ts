@@ -47,7 +47,7 @@ const ALLOWED: Record<
 // a fixed-window hourly counter in the same D1-backed KV store the
 // other limiters use. 20/hour covers normal use (a video message is
 // 2 uploads: clip + thumbnail) while bounding storage abuse.
-export const ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR = 20;
+export const ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR = 40; // incl. client auto-retry
 const UPLOAD_WINDOW_MS = 60 * 60 * 1000;
 
 export interface RoomMediaDeps extends GuardDeps {
@@ -182,9 +182,10 @@ export async function handleRoomMediaUpload(
   // supplied) is deliberately never read.
   const contentType = rule.contentType;
   const fetchImpl = deps.fetchImpl ?? fetch;
-  let res: Response;
-  try {
-    res = await fetchImpl(
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 2 && !res; attempt++) {
+   try {
+    const r = await fetchImpl(
       `${cfg.url}/storage/v1/object/${ROOM_MEDIA_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`,
       {
         method: 'POST',
@@ -196,13 +197,16 @@ export async function handleRoomMediaUpload(
           'x-upsert': 'false',
         },
         body: await blob.arrayBuffer(),
+        signal: AbortSignal.timeout(30_000),
       }
     );
-  } catch {
-    return fail(502, 'تعذر رفع الملف حالياً. تحقق من الاتصال وحاول مرة أخرى.');
+    if (r.ok || r.status < 500 || attempt === 1) res = r;
+   } catch {
+    if (attempt === 1) return fail(502, 'خادم التخزين لا يستجيب حالياً — حاول مرة أخرى بعد قليل.');
+   }
   }
-  if (!res.ok) {
-    return fail(502, 'تعذر رفع الملف حالياً. يرجى المحاولة مرة أخرى.');
+  if (!res || !res.ok) {
+    return fail(502, 'خادم التخزين رفض الملف حالياً — حاول مرة أخرى بعد قليل.');
   }
   return {
     status: 201,

@@ -24,7 +24,7 @@ import {
 import { sendRoomMessage } from '../src/services/rooms';
 
 describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => {
-  test('image upload compresses to max width 1920, uses unguessable roomId/uuid path, reports progress, and succeeds', async () => {
+  test('image upload compresses to max width 1600, uses unguessable roomId/uuid path, reports progress, and succeeds', async () => {
     const rawImage = new File(
       [new Uint8Array(1024 * 600)],
       'Camera Photo (1).PNG',
@@ -77,7 +77,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
     );
 
     expect(observedMaxWidth).toBe(MAX_IMAGE_WIDTH);
-    expect(observedQuality).toBe(0.85);
+    expect(observedQuality).toBe(0.8);
     expect(uploadedCalls).toHaveLength(1);
     expect(uploadedCalls[0].bucket).toBe(ROOM_MEDIA_BUCKET);
     expect(uploadedCalls[0].path).toBe(
@@ -95,7 +95,7 @@ describe('Room Media (Images & Videos via Supabase Storage) (Prompt 22)', () => 
     // Still rejects image if compressed output exceeds 5MB
     await expect(
       compressImageFile(
-        rawImage,
+        new File([new Uint8Array(MAX_MEDIA_IMAGE_BYTES + 10)], 'huge.png', {type:'image/png'}),
         undefined,
         {
           compressInBrowser: async () =>
