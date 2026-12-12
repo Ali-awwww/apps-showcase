@@ -627,8 +627,8 @@ function writeError(
 // FIX1 M2: the daily cap moved after the room getDoc — a capped token
 // asking for a nonexistent room gets 404, not 429. The 2 s interval
 // check stays where it is (it mirrors the read path).
-// A KV failure inside the rate-limit step answers 429 with
-// Retry-After: 5 (§9.2) — never 0, never 503.
+// A KV failure inside the rate-limit step fails OPEN per
+// SPEC-ROOMMSGS-1.0.0 §3.1 (the send proceeds) — never 429, never 503.
 async function beginWriteOp(
   env: any,
   roomIdRaw: string,
@@ -708,15 +708,10 @@ async function beginWriteOp(
       const raw = await kv.get(dailyCapKey);
       dailyCount = raw ? Number(raw) || 0 : 0;
     } catch {
-      // KV failure in the rate-limit step -> 429, Retry-After: 5.
-      return {
-        ok: false,
-        result: writeError(
-          429,
-          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
-          5
-        ),
-      };
+      // SPEC-ROOMMSGS-1.0.0 §3.1 — fail open: a KV failure here must
+      // not 429 the send. The count is unknown; the send proceeds and
+      // the post-create increment (best-effort) re-syncs it later.
+      dailyCount = 0;
     }
     if (dailyCount >= 100) {
       return {
@@ -734,7 +729,10 @@ async function beginWriteOp(
   // وبعد الحد اليومي — فعند بلوغ الحدين معاً يفوز الحد اليومي
   // برسالة أدق. الفاصل (٢ ث) والحد اليومي (١٠٠) يبقيان كما هما؛
   // الاندفاع يكبح الإزعاج المستمر (٢٠/دقيقة < ٣٠/دقيقة التي
-  // يسمح بها الفاصل وحده). KV معطّل → 429 مغلق (مثل فحص الفاصل).
+  // يسمح بها الفاصل وحده).
+  // SPEC-ROOMMSGS-1.0.0 §3.1 — FAIL-OPEN: a KV failure in the burst
+  // get/put must not 429 the send; the send proceeds (the limiter is
+  // a soft guard, KV failing must never brick sends).
   if (kv && opts.dailyCap) {
     const minute = Math.floor(nowMs / 60000);
     const burstKey = `sendburst:${await sha256Hex(
@@ -747,14 +745,8 @@ async function beginWriteOp(
       const raw = await kv.get(burstKey);
       burstCount = raw ? Number(raw) || 0 : 0;
     } catch {
-      return {
-        ok: false,
-        result: writeError(
-          429,
-          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
-          5
-        ),
-      };
+      // Fail open — count unknown, send proceeds.
+      burstCount = 0;
     }
     if (burstCount >= MESSAGE_BURST_PER_MINUTE) {
       return {
@@ -771,14 +763,8 @@ async function beginWriteOp(
         expirationTtl: 120,
       });
     } catch {
-      return {
-        ok: false,
-        result: writeError(
-          429,
-          'إرسال سريع جداً — انتظر قليلاً ثم أعد المحاولة.',
-          5
-        ),
-      };
+      // SPEC-ROOMMSGS-1.0.0 §3.1 — fail open: a failed burst write
+      // must not 429 a send that already passed the limits.
     }
   }
   if (caller.kind === 'bot-token' && !(caller.tokenRooms ?? []).includes(roomId)) {

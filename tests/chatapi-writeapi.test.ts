@@ -1226,7 +1226,10 @@ describe('WRITEAPI cases 21–22 — notify regression / KV failure', () => {
     expect(foreign.status).toBe(403);
   });
 
-  test('22. KV failure during the rate-limit step -> 429 with Retry-After: 5', async () => {
+  // SPEC-ROOMMSGS-1.0.0 §3.1 — SUPERSEDES the old fail-closed pin:
+  // a KV failure during the rate-limit step must NOT 429 the send.
+  // The limiter fails open; the send proceeds and is stored.
+  test('22. KV failure during the rate-limit step -> send proceeds (201), message stored', async () => {
     const world = await seedWorld();
     const brokenKv = {
       get: async () => {
@@ -1242,8 +1245,8 @@ describe('WRITEAPI cases 21–22 — notify regression / KV failure', () => {
       `Bearer ${TOK1}`,
       { ...guardDepsFor(world.db, brokenKv, NOW), deliverFetch: makeDeliver([]), sleep: async () => {} }
     );
-    expect(res.status).toBe(429);
-    expect(res.retryAfterSeconds).toBe(5);
-    expect(world.db.creates).toEqual([]);
+    expect(res.status).toBe(201);
+    expect((res.payload as any).ok).toBe(true);
+    expect(world.db.creates.length).toBe(1);
   });
 });

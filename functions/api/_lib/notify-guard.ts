@@ -277,7 +277,13 @@ export async function verifyCaller(
 
 // SPEC §3.3 — coarse rate limit on purpose (KV writes are 1,000/day):
 // a request sooner than 2s after the last allowed one is rejected (429)
-// with no KV write; the timestamp is re-written at most once per 5 min.
+// with no KV write; the timestamp is re-written at most once per 30 min.
+// SPEC-ROOMMSGS-1.0.0 §3.1 — FAIL-OPEN: the limiter is a soft abuse
+// guard, not a security boundary (callers are already authenticated +
+// membership-checked before it). Any KV exception (including the
+// free-tier write-quota error, code 10048) returns allowed:true, so a
+// KV outage can never brick reads/sends for every user. The real
+// limits still bite when KV works.
 export async function checkCoarseRateLimit(
   kv: any,
   key: string,
@@ -295,14 +301,15 @@ export async function checkCoarseRateLimit(
         retryAfterSeconds: Math.max(1, Math.ceil((2000 - (nowMs - last)) / 1000)),
       };
     }
-    if (!last || nowMs - last >= 5 * 60 * 1000) {
+    if (!last || nowMs - last >= 30 * 60 * 1000) {
       if (typeof kv.put === 'function') {
         await kv.put(key, String(nowMs));
       }
     }
     return { allowed: true, retryAfterSeconds: 0 };
   } catch {
-    return { allowed: false, retryAfterSeconds: 0 };
+    // SPEC-ROOMMSGS-1.0.0 §3.1 — fail open on ANY KV error.
+    return { allowed: true, retryAfterSeconds: 0 };
   }
 }
 
