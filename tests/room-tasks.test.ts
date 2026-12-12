@@ -15,7 +15,7 @@ import {
   handleToggleRoomTask,
 } from '../functions/api/_lib/room-tasks';
 import { afterMessageWritten } from '../functions/api/_lib/after-message-written';
-import { handleInboxReceive } from '../functions/api/_lib/inbox';
+import { handleInboxRead, handleInboxReceive } from '../functions/api/_lib/inbox';
 import { makeFakeKv } from './helpers/chatapi-fake';
 
 const NOW = 1780000000000;
@@ -303,5 +303,11 @@ describe('task.created event', () => {
       { ...deps(), kv } as any
     );
     expect(dup.payload.stored).toBe(false);
+    const read = await handleInboxRead(
+      { CHAT_DB: d1 }, inboxId, null, { ...deps(), kv } as any,
+      'Bearer ' + ASSIGNEE_TOKEN
+    );
+    expect(read.status).toBe(200);
+    expect((read.payload.events as any[]).map((e) => e.event)).toContain('task.created');
   });
 });

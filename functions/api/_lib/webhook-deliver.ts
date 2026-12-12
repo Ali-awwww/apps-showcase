@@ -255,7 +255,7 @@ export function isPublicHttpsWebhookUrl(raw: string): boolean {
   }
   if (parsed.protocol !== 'https:') return false;
   if (parsed.username || parsed.password) return false;
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   if (host === 'localhost' || host.endsWith('.localhost')) return false;
   if (host === '::1' || host === '[::1]') return false;
   if (host.startsWith('[') && host.endsWith(']')) {

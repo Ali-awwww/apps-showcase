@@ -35,6 +35,9 @@ describe('isPublicHttpsWebhookUrl (SSRF guard)', () => {
     expect(isPublicHttpsWebhookUrl('http://example.com/hook')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://localhost/hook')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://localhost:3000/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://localhost./hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://sub.localhost./hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://127.0.0.1./hook')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://127.0.0.1/hook')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://10.0.0.5/hook')).toBe(false);
     expect(isPublicHttpsWebhookUrl('https://192.168.1.1/hook')).toBe(false);

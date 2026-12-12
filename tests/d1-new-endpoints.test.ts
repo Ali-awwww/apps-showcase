@@ -855,6 +855,15 @@ describe('d1 contract: auth endpoints', () => {
     expect((res.payload as any).error).toBe('تعذر حجز الأيقونة حالياً.');
   });
 
+  test('claimRoomIcon rejects non-preset icon ids', async () => {
+    const w = await makeWorlds();
+    const AUTH1 = 'Bearer ' + ['id', 'uid1'].join('-');
+    for (const iconId of ['../../users/uid1', 'not-an-icon', 'x'.repeat(100)]) {
+      const res = await claimRoomIcon(w.d1Env, ROOM, { iconId, memberId: 'm1' }, AUTH1, w.d1Deps);
+      expect(res.status).toBe(400);
+    }
+  });
+
   test('session get + rotate are byte-identical (session masked)', async () => {
     const w = await makeWorlds();
     expectIdentical(

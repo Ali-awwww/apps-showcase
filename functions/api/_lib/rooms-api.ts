@@ -2271,13 +2271,16 @@ export async function claimRoomIcon(
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
     const iconId = typeof body?.iconId === 'string' ? body.iconId.trim() : '';
     const memberId = typeof body?.memberId === 'string' ? body.memberId.trim() : '';
-    if (!iconId || !ID_PATTERN.test(memberId)) {
+    if (!PRESET_AVATAR_ICON_IDS.includes(iconId) || !ID_PATTERN.test(memberId)) {
       return err(400, 'معرّف الأيقونة أو العضو غير صالح.');
     }
     const member = await store.getRoomMember(roomId, memberId);
     if (!member) return err(404, 'العضو غير موجود.');
     if (member.data.userId !== uid) {
       return err(403, 'لا يمكنك حجز أيقونة لعضو آخر.');
+    }
+    if (member.data.status !== 'approved') {
+      return err(403, 'لست عضواً معتمداً في هذه الغرفة.');
     }
     const result = await store.claimIcon(roomId, iconId, memberId, uid, nowMs);
     if (result === 'taken') {

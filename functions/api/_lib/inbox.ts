@@ -447,7 +447,7 @@ export async function handleInboxRead(
         } catch {
           continue;
         }
-        const messageId = parsed?.message?.id;
+        const messageId = parsed?.event === 'task.created' ? parsed?.task?.id : parsed?.message?.id;
         if (typeof messageId !== 'string' || !messageId) continue;
         if (seenMessageIds.has(messageId)) continue;
         seenMessageIds.add(messageId);
@@ -476,7 +476,7 @@ export async function handleInboxRead(
           const ts =
             typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
           if (Number.isNaN(ts)) continue;
-          const messageId = parsed?.message?.id;
+          const messageId = parsed?.event === 'task.created' ? parsed?.task?.id : parsed?.message?.id;
           if (typeof messageId !== 'string' || !messageId) continue;
           if (seenMessageIds.has(messageId)) continue;
           const sortKey = eventSortKey(ts, messageId);
