@@ -72,7 +72,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
 
         <nav
           aria-label="التنقل الرئيسي"
-          className="flex items-center gap-3 sm:gap-7 text-xs sm:text-sm font-medium"
+          className="order-3 sm:order-none w-full sm:w-auto mt-1 sm:mt-0 grid grid-cols-4 sm:flex sm:items-center gap-1 sm:gap-7 text-xs sm:text-sm font-medium"
         >
           <a
             href="#/"
@@ -80,7 +80,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/');
             }}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isHome
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -94,7 +94,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/new');
             }}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isNew
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -110,7 +110,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/tutorials');
             }}
-            className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isTutorials
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'
@@ -124,7 +124,7 @@ export function Navbar({ currentPath, authSession, onNavigate, layoutMode = 'aut
               e.preventDefault();
               onNavigate('/rooms');
             }}
-            className={`inline-flex items-center gap-1.5 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center justify-center text-center min-h-[44px] sm:min-h-0 px-1 sm:px-0 gap-1.5 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               isRooms
                 ? 'border-[#00b4ff] text-sky-300'
                 : 'border-transparent text-slate-300 hover:text-white hover:border-sky-400/40'

@@ -214,7 +214,11 @@ describe('INBOX token auth — read via bot token', () => {
     expect((rightKey.payload as any).count).toBe(2);
   });
 
-  test('7. token path with no owner index -> 403 (index missing = not yours)', async () => {
+  // Migration 0010: ownership proof is the record's agentUid, not
+  // the KV owner index (a KV quota outage must not block token
+  // reads). No index + matching record owner still reads; another
+  // agent's token is 403 (covered above).
+  test('7. token path with no owner index -> 200 (record agentUid is the proof)', async () => {
     const world = await makeWorld();
     await world.kv.delete(inboxOwnerIndexKey(AGENT_UID));
     const res = await handleInboxRead(
@@ -224,7 +228,6 @@ describe('INBOX token auth — read via bot token', () => {
       world.deps,
       'Bearer chat_tok-uid1'
     );
-    expect(res.status).toBe(403);
-    expect((res.payload as any).error).toBe('هذا الصندوق ليس لك.');
+    expect(res.status).toBe(200);
   });
 });

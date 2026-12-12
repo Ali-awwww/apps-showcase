@@ -100,6 +100,82 @@ export interface InboxResult {
   payload: Record<string, unknown>;
 }
 
+// Inbox record in D1 first (migration 0010), KV only as backfill
+// source. On 2026-12-12 the KV free-tier read quota exhausted
+// (10048): the legacy merge's list+gets on every one-minute poll
+// burned it while legacy_drained was still 0, then the record and
+// owner-index gets threw and every read/receive 500'd. A D1 row may
+// carry read_key_hash '' (seeded from the known agent UID while KV
+// was unreadable): receive and token-read need only agentUid, and
+// the hash backfills from KV whenever KV answers again.
+async function loadInboxRecord(
+  env: any,
+  kv: any,
+  inboxId: string
+): Promise<InboxRecord | null> {
+  const d1 = getD1Binding(env);
+  let d1Record: InboxRecord | null = null;
+  if (d1) {
+    try {
+      const row = await d1
+        .prepare(
+          'SELECT agent_uid, read_key_hash, created_at FROM inbox_records WHERE inbox_id = ?'
+        )
+        .bind(inboxId)
+        .first<{ agent_uid: string; read_key_hash: string; created_at: string }>();
+      if (row && typeof row.agent_uid === 'string' && row.agent_uid) {
+        d1Record = {
+          agentUid: row.agent_uid,
+          readKeyHash: typeof row.read_key_hash === 'string' ? row.read_key_hash : '',
+          createdAt: typeof row.created_at === 'string' ? row.created_at : '',
+        };
+        if (d1Record.readKeyHash) return d1Record;
+      }
+    } catch {
+      // Table missing (pre-0010) or D1 hiccup: KV path below decides.
+    }
+  }
+  if (kv && typeof kv.get === 'function') {
+    let recordRaw: string | null = null;
+    try {
+      recordRaw = await kv.get(inboxRecordKey(inboxId));
+    } catch (e) {
+      // KV quota/backend failure must not block a usable D1 record.
+      if (d1Record) return d1Record;
+      throw e;
+    }
+    if (recordRaw) {
+      let record: InboxRecord | null = null;
+      try {
+        record = JSON.parse(recordRaw) as InboxRecord;
+      } catch {
+        record = null;
+      }
+      if (record && typeof record.agentUid === 'string' && record.agentUid) {
+        if (d1) {
+          try {
+            await d1
+              .prepare(
+                'INSERT INTO inbox_records (inbox_id, agent_uid, read_key_hash, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(inbox_id) DO UPDATE SET agent_uid = excluded.agent_uid, read_key_hash = excluded.read_key_hash, created_at = excluded.created_at'
+              )
+              .bind(
+                inboxId,
+                record.agentUid,
+                typeof record.readKeyHash === 'string' ? record.readKeyHash : '',
+                typeof record.createdAt === 'string' ? record.createdAt : ''
+              )
+              .run();
+          } catch {
+            // Backfill is best-effort; the KV record still serves.
+          }
+        }
+        return record;
+      }
+    }
+  }
+  return d1Record;
+}
+
 function isValidPayload(payload: any): boolean {
   if (!payload || typeof payload !== 'object') return false;
   if (payload.event !== 'message.created') return false;
@@ -149,21 +225,12 @@ export async function handleInboxReceive(
     return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
   }
   const kv = deps.kv;
-  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+  if (!getD1Binding(env) && (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function')) {
     return { status: 500, payload: { ok: false, error: 'تعذر استقبال الرسالة حالياً.' } };
   }
   try {
-    const recordRaw = await kv.get(inboxRecordKey(inboxId));
-    if (!recordRaw) {
-      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
-    }
-    let record: InboxRecord;
-    try {
-      record = JSON.parse(recordRaw) as InboxRecord;
-    } catch {
-      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
-    }
-    if (typeof record.agentUid !== 'string' || !record.agentUid) {
+    const record = await loadInboxRecord(env, kv, inboxId);
+    if (!record) {
       return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
     }
     const store = await resolveChatStore(env, deps);
@@ -274,21 +341,12 @@ export async function handleInboxRead(
     return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
   }
   const kv = deps.kv;
-  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+  if (!getD1Binding(env) && (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function')) {
     return { status: 500, payload: { ok: false, error: 'تعذر قراءة الصندوق حالياً.' } };
   }
   try {
-    const recordRaw = await kv.get(inboxRecordKey(inboxId));
-    if (!recordRaw) {
-      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
-    }
-    let record: InboxRecord;
-    try {
-      record = JSON.parse(recordRaw) as InboxRecord;
-    } catch {
-      return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
-    }
-    if (typeof record.readKeyHash !== 'string' || !record.readKeyHash) {
+    const record = await loadInboxRecord(env, kv, inboxId);
+    if (!record) {
       return { status: 404, payload: { ok: false, error: 'صندوق الوارد غير موجود.' } };
     }
     // SCOPE ADDITION (2026-12-10) — two auth paths, one shared read
@@ -299,6 +357,9 @@ export async function handleInboxRead(
     // Query params are never read (the route forwards no query params).
     const readKey = (readKeyHeader ?? '').trim();
     if (readKey) {
+      if (!record.readKeyHash) {
+        return { status: 500, payload: { ok: false, error: 'تعذر قراءة الصندوق حالياً.' } };
+      }
       const hash = await sha256Hex(readKey);
       if (!constantTimeEqual(hash, record.readKeyHash)) {
         return { status: 401, payload: { ok: false, error: 'مفتاح القراءة غير صالح.' } };
@@ -315,8 +376,10 @@ export async function handleInboxRead(
       if (!caller || caller.kind !== 'bot-token') {
         return { status: 401, payload: { ok: false, error: 'يلزم رمز صالح للقراءة.' } };
       }
-      const ownerInboxId = await kv.get(inboxOwnerIndexKey(caller.uid));
-      if (!ownerInboxId || ownerInboxId !== inboxId) {
+      // Ownership proof is the record itself (migration 0010): the
+      // KV owner index is no longer read, so a KV quota outage
+      // cannot block token reads of a D1-backed inbox.
+      if (record.agentUid !== caller.uid) {
         return { status: 403, payload: { ok: false, error: 'هذا الصندوق ليس لك.' } };
       }
     } else {
@@ -389,6 +452,11 @@ export async function handleInboxRead(
         const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
         const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
         for (const name of names) {
+          // Key suffix is the messageId: an event already delivered
+          // from D1 needs no KV get. Fetching every legacy event on
+          // every poll is what exhausted the KV read quota.
+          const keyMessageId = name.slice(inboxEventPrefix(inboxId).length);
+          if (seenMessageIds.has(keyMessageId)) continue;
           const raw = await kv.get(name);
           if (!raw) continue;
           let parsed: any;

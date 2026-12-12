@@ -809,7 +809,7 @@ async function startServer() {
   let devD1: any = null;
   try {
     const { createSqliteD1 } = await import('./functions/api/_lib/d1-sqlite-shim.ts');
-    // F-QA2-1: the dev D1 mirrors the migrated schema (0001–0009).
+    // F-QA2-1: the dev D1 mirrors the migrated schema (0001–0010).
     const devD1Schema = [
       '0001_init',
       '0002_messages_version',
@@ -820,6 +820,7 @@ async function startServer() {
       '0007_inbox_events',
       '0008_inbox_legacy_drained',
       '0009_member_type_media_duration',
+      '0010_inbox_records',
     ]
       .map((m) => fs.readFileSync(path.join(__dirname, 'migrations', `${m}.sql`), 'utf-8'))
       .join('\n');

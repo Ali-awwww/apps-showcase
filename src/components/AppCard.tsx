@@ -541,13 +541,13 @@ export function AppCard({
           can never orphan. See the model in the showOpenApp comment
           above for the new wrap states. */}
       <div className="pt-3 sm:pt-4 border-t border-sky-400/15 space-y-2">
-        <div className="flex flex-wrap items-stretch gap-2 sm:gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch gap-2 sm:gap-2.5">
         {hasDownloadableApk && release?.apkUrl ? (
           <a
             href={release.apkUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>تحميل APK</span>
@@ -557,7 +557,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{WEB_BUTTON_SHORT_LABEL}</span>
@@ -567,7 +567,7 @@ export function AppCard({
             type="button"
             disabled
             aria-disabled="true"
-            className="flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <span>{status === 'loading' ? 'جاري التحقق...' : 'قريباً'}</span>
           </button>
@@ -582,7 +582,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             {/* Short label (see WEB_BUTTON_SHORT_LABEL): the full labels
@@ -595,7 +595,7 @@ export function AppCard({
         {showOpenApp && openAppUrl && (
           <a
             href={openAppUrl}
-            className="flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>افتح التطبيق</span>
@@ -605,7 +605,7 @@ export function AppCard({
         <button
           type="button"
           onClick={() => onOpenDetails(app.repo)}
-          className="flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+          className="flex-none sm:flex-1 w-full sm:w-auto min-w-0 sm:min-w-[110px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
         >
           <span>التفاصيل</span>
           <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
