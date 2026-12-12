@@ -41,6 +41,7 @@ import {
 } from '../components/RoomIdentityForm';
 import { MemberTypeChoice } from '../components/MemberTypeChoice';
 import { RoomMembersPanel } from '../components/RoomMembersPanel';
+import { RoomTasksPanel } from '../components/RoomTasksPanel';
 import { RoomMessageMedia } from '../components/RoomMessageMedia';
 import { SuspendedAccountNotice } from '../components/SuspendedAccountNotice';
 import {
@@ -3229,128 +3230,16 @@ export function RoomPage({
       )}
 
       {tasksOpen && (
-        <div
-          role="dialog"
-          aria-label="مهامي"
-          className="fixed inset-0 z-50 bg-[#030712]/95 flex flex-col"
-        >
-          <div className="flex items-center gap-3 px-4 py-3 border-b border-sky-400/20">
-            <button
-              type="button"
-              onClick={() => setTasksOpen(false)}
-              aria-label="عودة إلى المحادثة"
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-sky-400/30 bg-[#050d20] text-slate-200 hover:text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
-            >
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              <span>عودة</span>
-            </button>
-            <ClipboardList className="w-5 h-5 text-sky-300 shrink-0" aria-hidden="true" />
-            <h2 className="font-display font-bold text-white truncate">مهامي</h2>
-            {myPendingTaskCount > 0 && (
-              <span className="text-xs font-semibold text-amber-200">
-                {myPendingTaskCount} قيد التنفيذ
-              </span>
-            )}
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
-            <div className="max-w-3xl mx-auto w-full space-y-6">
-              <p className="text-sm text-slate-300">
-                المهام تأتي من رسائل مصدر المهام التي يذكرك فيها (@اسمك).
-                علّم كل مهمة منجزة عند إتمامها.
-              </p>
-              {tasksLoading ? (
-                <p className="text-center text-sm text-slate-300 py-8">جاري تحميل المهام...</p>
-              ) : tasksError ? (
-                <div role="alert" className="rounded-xl p-4 bg-rose-950/50 border border-rose-400/40 text-rose-100 text-sm space-y-3">
-                  <p>{tasksError}</p>
-                  <button
-                    type="button"
-                    onClick={() => void openTasksPanel()}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-300/40 text-rose-100 text-sm font-semibold"
-                  >
-                    إعادة المحاولة
-                  </button>
-                </div>
-              ) : tasksData ? (
-                <>
-                  <section aria-label="مهامي" className="space-y-3">
-                    <h3 className="font-display font-bold text-white">مهامي</h3>
-                    {tasksData.myTasks.length === 0 ? (
-                      <p className="text-sm text-slate-400">
-                        {tasksData.taskSourceUid
-                          ? 'لا مهام لك بعد. عندما يذكرك مصدر المهام في رسالة ستظهر مهمتك هنا.'
-                          : isCreatorActive
-                            ? 'لم تُعيّن مصدر مهام بعد. عيّنه من إعدادات الغرفة، وستتحول رسائله التي تذكر الأعضاء إلى مهام لهم.'
-                            : 'لم يعيّن منشئ الغرفة مصدر مهام بعد.'}
-                      </p>
-                    ) : (
-                      <ul className="space-y-2">
-                        {[...tasksData.myTasks.filter((t) => t.status === 'pending'), ...tasksData.myTasks.filter((t) => t.status === 'done')].map((task) => (
-                          <li key={task.id} className="rounded-xl border border-sky-400/20 bg-[#071127]/80 px-3 py-3 space-y-2">
-                            <p className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${task.status === 'done' ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
-                              {task.text}
-                            </p>
-                            <p className="text-xs text-slate-400">
-                              من {task.sourceName}
-                              {task.createdAt ? ` · ${formatMessageTime(task.createdAt)}` : ''}
-                              {task.status === 'done' && task.doneAt ? ` · أُنجزت ${formatMessageTime(task.doneAt)}` : ''}
-                            </p>
-                            <div className="flex items-center gap-2">
-                              <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${task.status === 'done' ? 'bg-emerald-400/15 border-emerald-400/40 text-emerald-200' : 'bg-amber-400/15 border-amber-400/40 text-amber-200'}`}>
-                                {task.status === 'done' ? 'منجزة' : 'قيد التنفيذ'}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={taskBusyId === task.id}
-                                onClick={() => void handleToggleTask(task)}
-                                className="min-h-[44px] px-4 py-2 rounded-xl border border-sky-400/40 bg-[#081530] text-sky-100 hover:text-white text-sm font-semibold disabled:opacity-50"
-                              >
-                                {task.status === 'done' ? 'إعادة إلى قيد التنفيذ' : 'تم إنجازها'}
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                  {tasksData.allTasks !== null && (
-                    <section aria-label="كل المهام" className="space-y-3">
-                      <h3 className="font-display font-bold text-white">
-                        كل المهام
-                        <span className="ms-2 text-xs font-semibold text-slate-400">
-                          {tasksData.allTasks.filter((t) => t.status === 'done').length} منجزة من {tasksData.allTasks.length}
-                        </span>
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        هذه القائمة لك لأنك {tasksData.isCreator && tasksData.isTaskSource ? 'منشئ الغرفة ومصدر المهام' : tasksData.isCreator ? 'منشئ الغرفة' : 'مصدر المهام'}.
-                        صاحب كل مهمة فقط يغيّر حالتها.
-                      </p>
-                      {tasksData.allTasks.length === 0 ? (
-                        <p className="text-sm text-slate-400">لا مهام بعد.</p>
-                      ) : (
-                        <ul className="space-y-2">
-                          {tasksData.allTasks.map((task) => (
-                            <li key={task.id} className="rounded-xl border border-sky-400/20 bg-[#071127]/80 px-3 py-3 space-y-1.5">
-                              <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap break-words">{task.text}</p>
-                              <p className="text-xs text-slate-400">
-                                على {task.assigneeName}
-                                {task.createdAt ? ` · ${formatMessageTime(task.createdAt)}` : ''}
-                                {task.status === 'done' && task.doneAt ? ` · أُنجزت ${formatMessageTime(task.doneAt)}` : ''}
-                              </p>
-                              <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${task.status === 'done' ? 'bg-emerald-400/15 border-emerald-400/40 text-emerald-200' : 'bg-amber-400/15 border-amber-400/40 text-amber-200'}`}>
-                                {task.status === 'done' ? 'منجزة' : 'قيد التنفيذ'}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </section>
-                  )}
-                </>
-              ) : null}
-            </div>
-          </div>
-        </div>
+        <RoomTasksPanel
+          data={tasksData}
+          loading={tasksLoading}
+          error={tasksError}
+          busyId={taskBusyId}
+          isCreator={isCreatorActive}
+          onClose={() => setTasksOpen(false)}
+          onRetry={() => void openTasksPanel()}
+          onToggle={(task) => void handleToggleTask(task)}
+        />
       )}
 
       {memberPanel && (
