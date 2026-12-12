@@ -109,8 +109,9 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // sm+ (p-6) and a 470px card below sm (p-5).
     expect(metaReservedLines(477, 1024)).toBe(2);
     expect(metaReservedLines(478, 1024)).toBe(1);
-    expect(metaReservedLines(469, 320)).toBe(2);
-    expect(metaReservedLines(470, 320)).toBe(1);
+    // Phone (<640): tag+size only, exactly 2 lines reserved.
+    expect(metaReservedLines(158, 360)).toBe(2);
+    expect(metaReservedLines(470, 320)).toBe(2);
     // 3-line tier boundary: the tier is EXCLUSIVE, like the
     // container query it models (`not (width >= 266px)` — verified in
     // the built CSS). Content-box 265.67px (a 313.67px card, viewport
@@ -120,7 +121,7 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     expect(metaReservedLines(313, 1053)).toBe(3);
     expect(metaReservedLines(314, 1054)).toBe(2);
     expect(metaReservedLines(315, 1054)).toBe(2);
-    expect(metaReservedLines(288, 320)).toBe(3);
+    expect(metaReservedLines(288, 320)).toBe(2);
   });
 
   test('the reserve is not a blanket 2 lines', () => {
@@ -129,9 +130,9 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // viewport 600 (1-col card 568px, content box 528px) — and 2 lines
     // where the meta wraps, e.g. viewport 1000 (2-col card ~464px,
     // content box 416px < 430).
-    expect(metaReservedLines(568, 600)).toBe(1);
+    expect(metaReservedLines(568, 700)).toBe(1);
     expect(metaReservedLines(464, 1000)).toBe(2);
-    expect(metaReservedLines(360, 360)).toBe(2);
+    expect(metaReservedLines(158, 360)).toBe(2);
   });
 
   test('the reserved lines always cover the loaded lines, 320–1920', () => {
@@ -144,7 +145,10 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     for (let vw = 320; vw <= 1920; vw += 1) {
       const card = homeCardWidth(vw);
       const textCol = metaTextColumnWidth(card, vw);
-      const items = vw < 640 ? ITEMS_12 : ITEMS_13;
+      const items =
+        vw < 640
+          ? ITEMS_12.map((it) => [it[2], it[3], it[6]])
+          : ITEMS_13;
       const needed = Math.max(
         ...items.map((it) => metaLinesForItems(it, textCol))
       );
@@ -168,7 +172,7 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     expect(metaLinesForItems(vibe12, 321.0)).toBe(2);
   });
 
-  test('the reserve covers the loaded lines, and the dead bands are exactly 325–337, 456–501 and 979–1023', () => {
+  test('the reserve covers the loaded lines, and the dead bands are exactly 334–639 and 979–1023', () => {
     // Cycle 26, item 399: metaReservedLines IS the runtime reserve now
     // (content-box model — see the MODEL NOTE above), so this sweep
     // proves the real reserve. The dead bands (reserve > needed) are
@@ -185,7 +189,10 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     for (let vw = 320; vw <= 1920; vw += 1) {
       const card = homeCardWidth(vw);
       const textCol = metaTextColumnWidth(card, vw);
-      const items = vw < 640 ? ITEMS_12 : ITEMS_13;
+      const items =
+        vw < 640
+          ? ITEMS_12.map((it) => [it[2], it[3], it[6]])
+          : ITEMS_13;
       const needed = Math.max(
         ...items.map((it) => metaLinesForItems(it, textCol))
       );
@@ -200,9 +207,10 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
       if (last && vw === last[1] + 1) last[1] = vw;
       else ranges.push([vw, vw]);
     }
+    // Phone-layout cycle: phone meta (tag+size) fits 1 line from
+    // viewport 334, reserve stays 2 (no jump) — dead band 334–639.
     expect(ranges).toEqual([
-      [325, 337],
-      [456, 501],
+      [334, 639],
       [979, 1023],
     ]);
   });
@@ -216,14 +224,16 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // Fix round, R2: the reserve is calc(2lh + 4px) = 36px — a real
     // wrapped 2-line meta is 16+4+16 (gap-y-1), not 2lh = 32px, so
     // the bare 2lh reserve must NOT be on the meta line anymore.
-    expect(SOURCE.includes('@max-[430px]:min-h-[calc(2lh_+_4px)]')).toBe(
-      true
-    );
+    // Phone-layout cycle: reserve moved to .meta-reserve in index.css.
+    expect(SOURCE.includes('meta-reserve')).toBe(true);
     // Cycle 26: the 3-line tier is calc(3lh + 8px) = 56px — three
     // 16px lines plus two 4px gaps.
-    expect(SOURCE.includes('@max-[266px]:min-h-[calc(3lh_+_8px)]')).toBe(
-      true
+    const CSS = readFileSync(
+      new URL('../src/index.css', import.meta.url),
+      'utf8'
     );
+    expect(CSS.includes('@container (width < 430px)')).toBe(true);
+    expect(CSS.includes('@container (width < 266px)')).toBe(true);
     // NOTE: the old class is built by concatenation, not written
     // literally anywhere in this repo — Tailwind scans test files
     // too, so a literal old-class string here would generate that

@@ -196,14 +196,14 @@ export function HomePage({
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-8 space-y-8">
-      <section className="relative rounded-2xl border border-sky-400/25 bg-[#060f24]/90 p-6 sm:p-10 overflow-hidden">
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-12 pb-8 space-y-5 sm:space-y-8">
+      <section className="relative rounded-2xl border border-sky-400/25 bg-[#060f24]/90 p-4 sm:p-10 overflow-hidden">
         <div
           className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
           aria-hidden="true"
         />
 
-        <div className="max-w-3xl space-y-4">
+        <div className="max-w-3xl space-y-3 sm:space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-sky-300 font-medium">
             <span>المطور: أبو معاذ</span>
             <span aria-hidden="true">·</span>
@@ -247,11 +247,11 @@ export function HomePage({
             </span>
           </div>
 
-          <h1 className="font-display text-2xl sm:text-4xl lg:text-[42px] font-extrabold text-white leading-tight [text-wrap:balance]">
+          <h1 className="font-display text-xl sm:text-4xl lg:text-[42px] font-extrabold text-white leading-tight [text-wrap:balance]">
             منصة عرض تطبيقات المطور أبو معاذ
           </h1>
 
-          <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+          <p className="text-[13px] sm:text-base text-slate-300 leading-relaxed max-w-2xl">
             المستودع المباشر لتحميل أحدث إصدارات APK لتطبيقات المطور أبو معاذ،
             مع تحديث فوري لرقم الإصدار وتاريخ النشر وملاحظات التغيير وتفاصيل
             ملفات README مباشرة من GitHub.
@@ -277,7 +277,7 @@ export function HomePage({
         </div>
       </section>
 
-      <section aria-label="البحث والتصفية" className="space-y-4">
+      <section aria-label="البحث والتصفية" className="space-y-3 sm:space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center gap-4">
           <div className="relative flex-1">
             <label htmlFor="app-search" className="sr-only">
@@ -334,7 +334,7 @@ export function HomePage({
                   type="button"
                   aria-pressed={isActive}
                   onClick={() => setSelectedCategory(category)}
-                  className={`min-h-[44px] px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] px-3 sm:px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-[#00b4ff] text-[#030712] shadow-[0_0_16px_-4px_rgba(0,180,255,0.65)]'
                       : 'text-slate-300 hover:text-white hover:bg-[#0d1c3d]'
@@ -486,7 +486,7 @@ export function HomePage({
 
       <section aria-label="قائمة التطبيقات">
         {filteredApps.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-6">
             {filteredApps.map((app) => (
               <AppCard
                 key={app.repo}

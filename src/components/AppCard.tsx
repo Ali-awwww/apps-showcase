@@ -121,8 +121,10 @@ export function metaTextColumnWidth(
   cardWidthPx: number,
   viewportWidthPx: number
 ): number {
-  const cardPad = viewportWidthPx < 640 ? 20 : 24;
-  return cardWidthPx - 2 * cardPad - 48 - 14;
+  // Phone (<640, 2-col compact cards): header stacks, meta spans the
+  // full content box (p-3). sm+: icon beside the text column as before.
+  if (viewportWidthPx < 640) return cardWidthPx - 2 * 12;
+  return cardWidthPx - 2 * 24 - 48 - 14;
 }
 
 // Lines the meta line must reserve at a card width (px).
@@ -141,8 +143,10 @@ export function metaReservedLines(
   cardWidthPx: number,
   viewportWidthPx: number
 ): number {
-  const contentBox =
-    cardWidthPx - 2 * (viewportWidthPx < 640 ? 20 : 24);
+  // Phone: meta shows tag + size only and reserves exactly 2 lines
+  // (.meta-reserve in index.css) — the container tiers below are sm+.
+  if (viewportWidthPx < 640) return 2;
+  const contentBox = cardWidthPx - 2 * 24;
   if (contentBox < META_LINE_THREE_LINE_MAX_PX) return 3;
   if (contentBox < META_LINE_NARROW_CARD_MAX_PX) return 2;
   return 1;
@@ -276,10 +280,10 @@ export function AppCard({
         </span>
         {release.formattedDate && (
           <>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
             {/* nowrap: the Arabic date used to wrap mid-date onto two lines
                 (Muslim Assistant card). It now moves to the next line whole. */}
-            <span className="whitespace-nowrap">{release.formattedDate}</span>
+            <span className="hidden sm:inline whitespace-nowrap">{release.formattedDate}</span>
           </>
         )}
         {release.apkSizeBytes ? (
@@ -296,7 +300,7 @@ export function AppCard({
         {release.apkDownloadCount != null &&
         release.apkDownloadCount > 0 ? (
           <>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
             {/* Cycle 26, item 399: the download count on the CARD, where
                 the download decision is made — the detail header already
                 shows it (long form «N تنزيل لهذا الإصدار»); the card uses
@@ -305,7 +309,7 @@ export function AppCard({
                 nowrap: the count is one phrase — it moves to the next
                 line whole, never «5 / تنزيل». */}
             <span
-              className="font-mono-tabular text-slate-300 whitespace-nowrap"
+              className="hidden sm:inline font-mono-tabular text-slate-300 whitespace-nowrap"
               dir="ltr"
             >
               {release.apkDownloadCount.toLocaleString('en-US')} تنزيل
@@ -390,7 +394,7 @@ export function AppCard({
   const renderCardDescription = () => {
     if (readmeState.status === 'loading') {
       return (
-        <p className="text-sm text-slate-400 leading-relaxed min-h-[3lh]">
+        <p className="hidden sm:block text-sm text-slate-400 leading-relaxed min-h-[3lh]">
           جاري جلب الوصف من ملف README...
         </p>
       );
@@ -398,7 +402,7 @@ export function AppCard({
 
     if (readmeState.status === 'error') {
       return (
-        <p className="text-sm text-amber-200/90 leading-relaxed min-h-[3lh]">
+        <p className="hidden sm:block text-sm text-amber-200/90 leading-relaxed min-h-[3lh]">
           تعذر جلب ملف README من GitHub.
         </p>
       );
@@ -406,7 +410,7 @@ export function AppCard({
 
     if (!readmeState.exists || readmeState.status === 'not_found' || !readmeState.readme) {
       return (
-        <p className="text-sm sm:text-[15px] text-sky-300 font-semibold leading-relaxed min-h-[3lh]">
+        <p className="hidden sm:block text-sm sm:text-[15px] text-sky-300 font-semibold leading-relaxed min-h-[3lh]">
           قريباً
         </p>
       );
@@ -426,7 +430,7 @@ export function AppCard({
     }
 
     return (
-      <div>
+      <div className="hidden sm:block">
         <p
           ref={descRef}
           dir="auto"
@@ -465,15 +469,15 @@ export function AppCard({
       onKeyDown={handleCardKeyDown}
       tabIndex={0}
       aria-label={`عرض تفاصيل ${app.name}`}
-      className="@container cyber-card rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
+      className="@container cyber-card rounded-xl p-3 sm:p-6 flex flex-col justify-between gap-3 sm:gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
     >
-      <div className="space-y-4">
+      <div className="space-y-2.5 sm:space-y-4">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3.5 min-w-0">
+          <div className="flex flex-col sm:flex-row items-start gap-2 sm:gap-3.5 min-w-0">
             <AppGeometricIcon iconId={app.iconId} size="md" />
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="font-display text-lg sm:text-xl font-bold text-white leading-snug">
+                <h2 className="font-display text-[15px] sm:text-xl font-bold text-white leading-snug">
                   <a
                     href={`#/app/${encodeURIComponent(getAppRouteSlug(app.repo))}`}
                     onClick={(e) => {
@@ -510,9 +514,9 @@ export function AppCard({
                   tiers match, the narrower (3-line) one must win — the
                   built CSS order decides that; tests/meta-line.test.ts
                   pins the class strings and the sweep pins the bands. */}
-              <div className="@max-[266px]:min-h-[calc(3lh_+_8px)] @max-[430px]:min-h-[calc(2lh_+_4px)] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
-                <span className="text-slate-300 font-medium">{app.category}</span>
-                <span aria-hidden="true">·</span>
+              <div className="meta-reserve flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
+                <span className="hidden sm:inline text-slate-300 font-medium">{app.category}</span>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
                 {renderReleaseMeta()}
               </div>
             </div>
@@ -536,14 +540,14 @@ export function AppCard({
           widths). It lives in its own full-width ghost row below, so it
           can never orphan. See the model in the showOpenApp comment
           above for the new wrap states. */}
-      <div className="pt-4 border-t border-sky-400/15 space-y-2">
-        <div className="flex flex-wrap items-stretch gap-2.5">
+      <div className="pt-3 sm:pt-4 border-t border-sky-400/15 space-y-2">
+        <div className="flex flex-wrap items-stretch gap-2 sm:gap-2.5">
         {hasDownloadableApk && release?.apkUrl ? (
           <a
             href={release.apkUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>تحميل APK</span>
@@ -553,7 +557,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="cyber-btn-primary flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-bold text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+            className="cyber-btn-primary flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-bold text-[13px] sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{WEB_BUTTON_SHORT_LABEL}</span>
@@ -563,7 +567,7 @@ export function AppCard({
             type="button"
             disabled
             aria-disabled="true"
-            className="flex-1 min-w-[150px] min-h-[48px] px-4 py-2.5 rounded-lg font-semibold text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-1 w-full sm:w-auto min-w-0 sm:min-w-[150px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-4 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm bg-slate-900/90 text-slate-400 border border-slate-700/80 cursor-not-allowed flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <span>{status === 'loading' ? 'جاري التحقق...' : 'قريباً'}</span>
           </button>
@@ -578,7 +582,7 @@ export function AppCard({
             href={app.webUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 min-w-[120px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             {/* Short label (see WEB_BUTTON_SHORT_LABEL): the full labels
@@ -591,7 +595,7 @@ export function AppCard({
         {showOpenApp && openAppUrl && (
           <a
             href={openAppUrl}
-            className="flex-1 min-w-[120px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            className="flex-1 min-w-0 sm:min-w-[120px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-emerald-200 bg-emerald-950/60 border border-emerald-400/40 hover:border-emerald-300 hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <Play className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>افتح التطبيق</span>
@@ -601,7 +605,7 @@ export function AppCard({
         <button
           type="button"
           onClick={() => onOpenDetails(app.repo)}
-          className="flex-1 min-w-[110px] min-h-[48px] px-3 py-2.5 rounded-lg font-semibold text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+          className="flex-1 min-w-0 sm:min-w-[110px] min-h-[44px] sm:min-h-[48px] px-2 sm:px-3 py-2.5 rounded-lg font-semibold text-[13px] sm:text-sm text-sky-200 bg-[#081530] border border-sky-400/30 hover:border-[#00b4ff] hover:text-white transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
         >
           <span>التفاصيل</span>
           <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />

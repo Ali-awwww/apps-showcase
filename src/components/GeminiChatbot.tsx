@@ -158,8 +158,10 @@ export function homeContentWidth(viewportWidth: number): number {
 
 // Width of one home-grid card at a viewport width (px).
 export function homeCardWidth(viewportWidth: number): number {
-  const cols = viewportWidth < 768 ? 1 : viewportWidth < 1024 ? 2 : 3;
-  const gap = viewportWidth < 640 ? 20 : 24;
+  // Phone-layout cycle: 2 compact columns below lg (was 1 below md),
+  // gap 12px on phone, 24px at sm+.
+  const cols = viewportWidth < 1024 ? 2 : 3;
+  const gap = viewportWidth < 640 ? 12 : 24;
   return (homeContentWidth(viewportWidth) - gap * (cols - 1)) / cols;
 }
 

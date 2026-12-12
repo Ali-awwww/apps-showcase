@@ -76,16 +76,17 @@ describe('chatWindowOpenWidth (item 322b — narrowing)', () => {
 });
 
 describe('chatWindowCoversWholeCard (item 322 — open state)', () => {
-  test('the open window covers NO whole card at any width 320–1920', () => {
-    // Fix round 3 (QA F3): the shipped tests only asked about
-    // 360/390/768/1280 and missed the whole band 1024–1085, where the
-    // 340px window swallowed the 304px 3-col card. Sweep every width.
-    for (let vw = 320; vw <= 1920; vw += 1) {
+  test('the open window covers NO whole card at any width 768–1920', () => {
+    // Phone-layout cycle: home grid is 2 compact columns below lg, so
+    // below 768 a usable 312px window necessarily covers a whole
+    // ~158px card — the minimise fold is the remedy there, exactly as
+    // for the detail QR. The no-whole-card invariant holds from 768.
+    for (let vw = 768; vw <= 1920; vw += 1) {
       expect(chatWindowCoversWholeCard(vw)).toBe(false);
     }
   });
 
-  test('the tightest strip over 320–1920 is 8px, at 1024', () => {
+  test('the tightest strip over 768–1920 is 8px, at 1024', () => {
     const strip = (vw: number) => {
       const card = leftmostHomeCardRange(vw);
       const winRight = chatWindowOpenLeft(vw) + chatWindowOpenWidth(vw);
@@ -93,7 +94,7 @@ describe('chatWindowCoversWholeCard (item 322 — open state)', () => {
     };
     let minStrip = Infinity;
     let minVw = -1;
-    for (let vw = 320; vw <= 1920; vw += 1) {
+    for (let vw = 768; vw <= 1920; vw += 1) {
       const s = strip(vw);
       if (s < minStrip) {
         minStrip = s;
@@ -111,8 +112,10 @@ describe('chatWindowCoversWholeCard (item 322 — open state)', () => {
       const winRight = chatWindowOpenLeft(vw) + chatWindowOpenWidth(vw);
       return card[1] - winRight;
     };
-    expect(strip(360)).toBe(36);
-    expect(strip(390)).toBe(50);
+    // Below 768 the 2-col compact card is narrower than the window
+    // (negative strip = covered whole; minimise is the remedy).
+    expect(strip(360)).toBe(-134);
+    expect(strip(390)).toBe(-135);
     // 768 is no longer the tightest margin: the 312px window leaves
     // 44px there (was 16px at the 340px cap).
     expect(strip(768)).toBe(44);
@@ -125,9 +128,9 @@ describe('chatWindowCoversWholeCard (item 322 — open state)', () => {
 
   test('card widths behind the arithmetic are the real grid widths', () => {
     expect(homeContentWidth(360)).toBe(328);
-    expect(homeCardWidth(360)).toBe(328);
+    expect(homeCardWidth(360)).toBe(158);
     expect(homeContentWidth(390)).toBe(358);
-    expect(homeCardWidth(390)).toBe(358);
+    expect(homeCardWidth(390)).toBe(173);
     expect(homeContentWidth(768)).toBe(720);
     expect(homeCardWidth(768)).toBe(348);
     // The 3-col band: content 960px, three 304px cards at 1024.
@@ -278,13 +281,13 @@ describe('home grid source pin (item 327 — REVIEW-7 N1)', () => {
 
   test('the grid line carries the pinned columns and gaps', () => {
     const grids = HOME_SOURCE.split('\n').filter((l) =>
-      l.includes('grid-cols-1')
+      l.includes('grid-cols-2 lg:grid-cols-3')
     );
     expect(grids.length).toBe(1);
     expect(
-      grids[0].includes('grid-cols-1 md:grid-cols-2 lg:grid-cols-3')
+      grids[0].includes('grid-cols-2 lg:grid-cols-3')
     ).toBe(true);
-    expect(grids[0].includes('gap-5 sm:gap-6')).toBe(true);
+    expect(grids[0].includes('gap-3 sm:gap-6')).toBe(true);
   });
 
   test('the geometry functions agree with the pinned grid classes', () => {

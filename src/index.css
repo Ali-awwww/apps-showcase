@@ -41,6 +41,45 @@
   }
 }
 
+/* App-card meta reserve (phone-layout cycle): phone meta shows tag +
+   size only in a 2-col compact card and reserves exactly 2 lines;
+   sm+ keeps the container-query tiers (2 lines under a 430px content
+   box, 3 under 266px). Mirrors the sm custom-variant conditions. */
+.meta-reserve {
+  min-height: calc(2lh + 4px);
+}
+@media (min-width: 640px) {
+  html:not(.layout-phone) .meta-reserve {
+    min-height: 0;
+  }
+  @container (width < 430px) {
+    html:not(.layout-phone) .meta-reserve {
+      min-height: calc(2lh + 4px);
+    }
+  }
+  @container (width < 266px) {
+    html:not(.layout-phone) .meta-reserve {
+      min-height: calc(3lh + 8px);
+    }
+  }
+}
+html.layout-tablet .meta-reserve,
+html.layout-desktop .meta-reserve {
+  min-height: 0;
+}
+@container (width < 430px) {
+  html.layout-tablet .meta-reserve,
+  html.layout-desktop .meta-reserve {
+    min-height: calc(2lh + 4px);
+  }
+}
+@container (width < 266px) {
+  html.layout-tablet .meta-reserve,
+  html.layout-desktop .meta-reserve {
+    min-height: calc(3lh + 8px);
+  }
+}
+
 @layer base {
   :root {
     --bg-void: #030712;
