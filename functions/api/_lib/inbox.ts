@@ -17,6 +17,7 @@ import {
   type GuardDeps,
 } from './notify-guard.ts';
 import { verifyWebhookSignature } from './webhook-deliver.ts';
+import { getD1Binding, type D1DatabaseLike } from './d1.ts';
 
 export const INBOX_EVENT_TTL_SECONDS = 604800; // 7 days (§2.6)
 export const INBOX_MAX_EVENTS_PER_READ = 100; // §2.5
@@ -200,6 +201,43 @@ export async function handleInboxReceive(
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
     const messageId = payload.message.id as string;
+    const receivedAtMs = deps.nowMs ?? Date.now();
+    const receivedAt = new Date(receivedAtMs);
+    const stored = { ...payload, receivedAt: receivedAt.toISOString() };
+    // Events live in D1 when the binding exists (migration 0007):
+    // KV's free 1,000 writes/day ceiling exhausted on 2026-12-12 and
+    // event puts started failing, losing deliveries. INSERT OR
+    // IGNORE is the dedupe layer (a retry after a successful store
+    // answers stored:false); expired events are pruned in the same
+    // batch, replacing the KV TTL.
+    const d1 = getD1Binding(env);
+    if (d1) {
+      const results = await d1.batch([
+        d1
+          .prepare(
+            'DELETE FROM inbox_events WHERE inbox_id = ? AND received_at < ?'
+          )
+          .bind(inboxId, receivedAtMs - INBOX_EVENT_TTL_SECONDS * 1000),
+        d1
+          .prepare(
+            'INSERT OR IGNORE INTO inbox_events (inbox_id, message_id, sort_key, received_at, payload_json) VALUES (?, ?, ?, ?, ?)'
+          )
+          .bind(
+            inboxId,
+            messageId,
+            eventSortKey(receivedAtMs, messageId),
+            receivedAtMs,
+            JSON.stringify(stored)
+          ),
+      ]);
+      if ((results[1]?.meta?.changes ?? 0) === 0) {
+        return {
+          status: 200,
+          payload: { ok: true, stored: false, duplicate: true },
+        };
+      }
+      return { status: 200, payload: { ok: true, stored: true } };
+    }
     const eventKey = inboxEventKey(inboxId, messageId);
     // Second layer of dedupe (notify already dedupes per
     // (messageId, webhookId) in KV): a retry after a successful store
@@ -210,8 +248,6 @@ export async function handleInboxReceive(
         payload: { ok: true, stored: false, duplicate: true },
       };
     }
-    const receivedAt = new Date(deps.nowMs ?? Date.now());
-    const stored = { ...payload, receivedAt: receivedAt.toISOString() };
     await kv.put(eventKey, JSON.stringify(stored), {
       expirationTtl: INBOX_EVENT_TTL_SECONDS,
     });
@@ -290,35 +326,104 @@ export async function handleInboxRead(
     // kill-switch: an agent must drain its inbox even while
     // webhooks are paused (same principle as webhook DELETE).
     // Zero Firestore calls on the readKey path — KV only.
-    const cursor = (await kv.get(inboxCursorKey(inboxId))) ?? '';
-    const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
-    const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
-    const pending: Array<{ sortKey: string; value: Record<string, unknown> }> = [];
-    for (const name of names) {
-      const raw = await kv.get(name);
-      if (!raw) continue;
-      let parsed: any;
+    // Events + cursor live in D1 when the binding exists (migration
+    // 0007): on 2026-12-12 the KV write quota ran out, the cursor
+    // put threw, and every read 500'd with events stuck undelivered.
+    // Legacy KV events are merged in until they drain, and the KV
+    // cursor seeds the D1 cursor on first read. A KV failure on the
+    // legacy side never blocks D1 delivery.
+    const d1: D1DatabaseLike | null = getD1Binding(env);
+    let cursor = '';
+    if (d1) {
+      const row = await d1
+        .prepare('SELECT cursor FROM inbox_cursors WHERE inbox_id = ?')
+        .bind(inboxId)
+        .first<{ cursor: string }>();
+      cursor = typeof row?.cursor === 'string' ? row.cursor : '';
+    }
+    if (!cursor) {
       try {
-        parsed = JSON.parse(raw);
+        cursor = (await kv.get(inboxCursorKey(inboxId))) ?? '';
       } catch {
-        continue;
+        if (!d1) throw new Error('kv cursor read failed');
+        cursor = '';
       }
-      const ts =
-        typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
-      if (Number.isNaN(ts)) continue;
-      const messageId = parsed?.message?.id;
-      if (typeof messageId !== 'string' || !messageId) continue;
-      const sortKey = eventSortKey(ts, messageId);
-      if (sortKey <= cursor) continue;
-      pending.push({ sortKey, value: parsed });
+    }
+    const pending: Array<{ sortKey: string; value: Record<string, unknown> }> = [];
+    const seenMessageIds = new Set<string>();
+    if (d1) {
+      const { results } = await d1
+        .prepare(
+          'SELECT sort_key, payload_json FROM inbox_events WHERE inbox_id = ? AND sort_key > ? ORDER BY sort_key LIMIT ?'
+        )
+        .bind(inboxId, cursor, INBOX_MAX_EVENTS_PER_READ + 1)
+        .all<{ sort_key: string; payload_json: string }>();
+      for (const row of results) {
+        let parsed: any;
+        try {
+          parsed = JSON.parse(row.payload_json);
+        } catch {
+          continue;
+        }
+        const messageId = parsed?.message?.id;
+        if (typeof messageId !== 'string' || !messageId) continue;
+        if (seenMessageIds.has(messageId)) continue;
+        seenMessageIds.add(messageId);
+        pending.push({ sortKey: row.sort_key, value: parsed });
+      }
+    }
+    try {
+      const listed = await kv.list({ prefix: inboxEventPrefix(inboxId) });
+      const names: string[] = (listed?.keys ?? []).map((k: any) => k.name);
+      for (const name of names) {
+        const raw = await kv.get(name);
+        if (!raw) continue;
+        let parsed: any;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        const ts =
+          typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
+        if (Number.isNaN(ts)) continue;
+        const messageId = parsed?.message?.id;
+        if (typeof messageId !== 'string' || !messageId) continue;
+        if (seenMessageIds.has(messageId)) continue;
+        const sortKey = eventSortKey(ts, messageId);
+        if (sortKey <= cursor) continue;
+        seenMessageIds.add(messageId);
+        pending.push({ sortKey, value: parsed });
+      }
+    } catch {
+      // Legacy KV side unavailable (quota/backend): D1 events above
+      // still deliver; without D1 this is the old hard failure.
+      if (!d1) throw new Error('kv event list failed');
     }
     pending.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
     const page = pending.slice(0, INBOX_MAX_EVENTS_PER_READ);
     const hasMore = pending.length > INBOX_MAX_EVENTS_PER_READ;
     if (page.length > 0) {
-      // One KV put per read that returns events, zero KV writes on
-      // an empty read (§2.5).
-      await kv.put(inboxCursorKey(inboxId), page[page.length - 1].sortKey);
+      const nextCursor = page[page.length - 1].sortKey;
+      if (d1) {
+        await d1
+          .prepare(
+            'INSERT INTO inbox_cursors (inbox_id, cursor) VALUES (?, ?) ON CONFLICT(inbox_id) DO UPDATE SET cursor = excluded.cursor'
+          )
+          .bind(inboxId, nextCursor)
+          .run();
+        // Best-effort mirror for any legacy reader; quota failure
+        // here must not fail the read.
+        try {
+          await kv.put(inboxCursorKey(inboxId), nextCursor);
+        } catch {
+          // ignored — D1 cursor is authoritative
+        }
+      } else {
+        // One KV put per read that returns events, zero KV writes on
+        // an empty read (§2.5).
+        await kv.put(inboxCursorKey(inboxId), nextCursor);
+      }
     }
     return {
       status: 200,
