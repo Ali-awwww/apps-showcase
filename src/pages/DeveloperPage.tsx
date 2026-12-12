@@ -1442,6 +1442,7 @@ export function DeveloperPage({
                           mediaType={msg.mediaType}
                           mediaUrl={msg.mediaUrl}
                           mediaThumbUrl={msg.mediaThumbUrl}
+                          mediaDurationSec={msg.mediaDurationSec}
                           caption={msg.text}
                         />
                         {msg.text && (

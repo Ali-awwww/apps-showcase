@@ -184,6 +184,9 @@ export interface RoomMessageRecord {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  // Voice messages: recorded length in seconds (0 < x <= 120) when the
+  // API carries it; the bubble falls back to audio metadata otherwise.
+  mediaDurationSec?: number;
   // SPEC-ROOMUX R3.1: id of the quoted message (no denormalized quote
   // text/name — the render resolves it from the loaded messages).
   replyToMessageId?: string;
@@ -205,6 +208,7 @@ export interface SendMessageInput {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  mediaDurationSec?: number;
   // SPEC-ROOMUX R3.1: id of the message this one replies to.
   replyToMessageId?: string;
   // SPEC-CHATAPI-1.0.0 §9 F3: resolved mention uids (validated, max 10).
@@ -422,9 +426,10 @@ export function extractMessageMediaFields(data: Record<string, unknown>): {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  mediaDurationSec?: number;
 } {
   const rawType = data.mediaType;
-  if (rawType !== 'image' && rawType !== 'video') {
+  if (rawType !== 'image' && rawType !== 'video' && rawType !== 'audio') {
     return {};
   }
   const safeMediaUrl = sanitizeHttpsMediaUrl(data.mediaUrl);
@@ -433,10 +438,20 @@ export function extractMessageMediaFields(data: Record<string, unknown>): {
   }
   const safeThumbUrl =
     rawType === 'video' ? sanitizeHttpsMediaUrl(data.mediaThumbUrl) : undefined;
+  const rawDuration = data.mediaDurationSec;
+  const mediaDurationSec =
+    rawType === 'audio' &&
+    typeof rawDuration === 'number' &&
+    Number.isFinite(rawDuration) &&
+    rawDuration > 0 &&
+    rawDuration <= 120
+      ? rawDuration
+      : undefined;
   return {
     mediaType: rawType,
     mediaUrl: safeMediaUrl,
     ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
+    ...(mediaDurationSec !== undefined ? { mediaDurationSec } : {}),
   };
 }
 
@@ -466,6 +481,9 @@ function mapApiMessage(raw: ApiRoomMessage): RoomMessageRecord {
     data.mediaType = raw.media.mediaType;
     data.mediaUrl = raw.media.mediaUrl;
     if (raw.media.mediaThumbUrl) data.mediaThumbUrl = raw.media.mediaThumbUrl;
+    if (raw.media.mediaDurationSec !== undefined) {
+      data.mediaDurationSec = raw.media.mediaDurationSec;
+    }
   }
   return {
     id: raw.id,
@@ -2568,17 +2586,23 @@ export async function sendRoomMessage(
   const hasAnyMediaInput =
     input.mediaType !== undefined ||
     input.mediaUrl !== undefined ||
-    input.mediaThumbUrl !== undefined;
+    input.mediaThumbUrl !== undefined ||
+    input.mediaDurationSec !== undefined;
 
   let mediaFields: {
     mediaType: RoomMediaType;
     mediaUrl: string;
     mediaThumbUrl?: string;
+    mediaDurationSec?: number;
   } | null = null;
 
   if (hasAnyMediaInput) {
-    if (input.mediaType !== 'image' && input.mediaType !== 'video') {
-      throw new Error('نوع الوسائط غير مدعوم (image أو video فقط).');
+    if (
+      input.mediaType !== 'image' &&
+      input.mediaType !== 'video' &&
+      input.mediaType !== 'audio'
+    ) {
+      throw new Error('نوع الوسائط غير مدعوم (image أو video أو audio فقط).');
     }
     const safeUrl = sanitizeHttpsMediaUrl(input.mediaUrl);
     if (!safeUrl) {
@@ -2594,10 +2618,26 @@ export async function sendRoomMessage(
         throw new Error('رابط صورة المعاينة غير صالح (يجب أن يبدأ بـ https://).');
       }
     }
+    let mediaDurationSec: number | undefined;
+    if (input.mediaDurationSec !== undefined) {
+      if (input.mediaType !== 'audio') {
+        throw new Error('مدة الصوت متاحة للرسائل الصوتية فقط.');
+      }
+      if (
+        typeof input.mediaDurationSec !== 'number' ||
+        !Number.isFinite(input.mediaDurationSec) ||
+        input.mediaDurationSec <= 0 ||
+        input.mediaDurationSec > 120
+      ) {
+        throw new Error('مدة الرسالة الصوتية غير صالحة (الحد الأقصى دقيقتان).');
+      }
+      mediaDurationSec = input.mediaDurationSec;
+    }
     mediaFields = {
       mediaType: input.mediaType,
       mediaUrl: safeUrl,
       ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
+      ...(mediaDurationSec !== undefined ? { mediaDurationSec } : {}),
     };
   }
 

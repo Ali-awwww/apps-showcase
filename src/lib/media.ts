@@ -2,8 +2,13 @@ import {
   createSupabaseStorageClient,
   ROOM_MEDIA_BUCKET,
 } from './supabase';
+import {
+  validateVoiceRecording,
+  voiceContentType,
+  voiceFileExtension,
+} from './voice';
 
-export type RoomMediaType = 'image' | 'video';
+export type RoomMediaType = 'image' | 'video' | 'audio';
 
 export const MAX_MEDIA_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_MEDIA_VIDEO_BYTES = 10 * 1024 * 1024;
@@ -143,10 +148,12 @@ export function sanitizeHttpsMediaUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
+// File-picker detection only: audio is never attachable as a file —
+// voice messages come from the recorder (uploadVoiceRoomMedia).
 export function detectMediaKind(file: {
   name?: string;
   type?: string;
-}): RoomMediaType | null {
+}): 'image' | 'video' | null {
   const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('video/')) return 'video';
@@ -162,7 +169,7 @@ export function validateMediaAttachmentInput(file: {
   size?: number;
 }): {
   valid: boolean;
-  mediaType?: RoomMediaType;
+  mediaType?: 'image' | 'video';
   error?: string;
 } {
   const mediaType = detectMediaKind(file);
@@ -481,9 +488,64 @@ export interface UploadRoomMediaDeps
 }
 
 export interface UploadedRoomMediaResult {
-  mediaType: RoomMediaType;
+  mediaType: 'image' | 'video';
   mediaUrl: string;
   mediaThumbUrl?: string;
+}
+
+export interface UploadedVoiceMediaResult {
+  mediaType: 'audio';
+  mediaUrl: string;
+  mediaDurationSec: number;
+}
+
+// Voice upload: same bucket, same member gate, same object-path shape as
+// image/video. The object is named voice.webm / voice.mp4 so it passes
+// the Supabase INSERT extension policy (never .m4a).
+export async function uploadVoiceRoomMedia(
+  input: {
+    blob: Blob;
+    mimeType?: string;
+    durationSec: number;
+    memberContext: MediaUploadMemberContext;
+    onProgress?: (percent: number) => void;
+  },
+  deps?: UploadRoomMediaDeps
+): Promise<UploadedVoiceMediaResult> {
+  assertCanUploadRoomMedia(input.memberContext);
+  const validationError = validateVoiceRecording({
+    size: input.blob.size,
+    durationSec: input.durationSec,
+  });
+  if (validationError) {
+    throw new Error(validationError);
+  }
+  const mimeType = input.mimeType ?? input.blob.type;
+  const ext = voiceFileExtension(mimeType);
+  const uploader = deps?.uploadObject ?? defaultSupabaseUploadObject;
+  const genUuid = deps?.uuidGenerator ?? generateMediaUuid;
+  const objectPath = buildRoomMediaObjectPath(
+    input.memberContext.roomId,
+    `voice.${ext}`,
+    genUuid(),
+    ext
+  );
+  const mediaUrl = await uploader({
+    bucket: ROOM_MEDIA_BUCKET,
+    path: objectPath,
+    file: input.blob,
+    contentType: voiceContentType(mimeType),
+    onProgress: input.onProgress,
+  });
+  const safeMediaUrl = sanitizeHttpsMediaUrl(mediaUrl);
+  if (!safeMediaUrl) {
+    throw new Error('رابط الرسالة الصوتية المرفوعة غير صالح (يجب أن يبدأ بـ https://).');
+  }
+  return {
+    mediaType: 'audio',
+    mediaUrl: safeMediaUrl,
+    mediaDurationSec: input.durationSec,
+  };
 }
 
 export async function uploadRoomMedia(

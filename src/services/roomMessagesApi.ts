@@ -17,7 +17,12 @@ export interface ApiRoomMessage {
   edited?: boolean;
   replyToMessageId?: string;
   mentions: string[];
-  media?: { mediaType: string; mediaUrl: string; mediaThumbUrl?: string };
+  media?: {
+    mediaType: string;
+    mediaUrl: string;
+    mediaThumbUrl?: string;
+    mediaDurationSec?: number;
+  };
 }
 
 export interface ApiRoomMessagesPage {

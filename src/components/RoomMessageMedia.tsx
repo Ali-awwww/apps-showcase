@@ -1,9 +1,11 @@
 import { sanitizeHttpsMediaUrl, type RoomMediaType } from '../lib/media';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
 
 interface RoomMessageMediaProps {
   mediaType?: RoomMediaType;
   mediaUrl?: string;
   mediaThumbUrl?: string;
+  mediaDurationSec?: number;
   caption?: string;
 }
 
@@ -11,11 +13,25 @@ export function RoomMessageMedia({
   mediaType,
   mediaUrl,
   mediaThumbUrl,
+  mediaDurationSec,
   caption,
 }: RoomMessageMediaProps) {
   const safeMediaUrl = sanitizeHttpsMediaUrl(mediaUrl);
-  if (!safeMediaUrl || (mediaType !== 'image' && mediaType !== 'video')) {
+  if (
+    !safeMediaUrl ||
+    (mediaType !== 'image' && mediaType !== 'video' && mediaType !== 'audio')
+  ) {
     return null;
+  }
+
+  if (mediaType === 'audio') {
+    return (
+      <VoiceMessageBubble
+        src={safeMediaUrl}
+        durationSec={mediaDurationSec}
+        caption={caption}
+      />
+    );
   }
 
   const safeThumbUrl =

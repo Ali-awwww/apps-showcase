@@ -5,6 +5,7 @@
 import { docTsMs, decodePageCursor, encodePageCursor, isStoreError } from './chat-store.ts';
 import { verifyDeveloperUid } from './dev-bot-tokens.ts';
 import { clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort } from './room-messages.ts';
+import { validMediaDurationSec } from './message-display.ts';
 import {
   deleteFirebaseAuthUser,
   getServiceAccountAccessTokenDetailed,
@@ -109,6 +110,9 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
             mediaUrl: d.mediaUrl,
             ...(typeof d.mediaThumbUrl === 'string'
               ? { mediaThumbUrl: d.mediaThumbUrl }
+              : {}),
+            ...(validMediaDurationSec(d.mediaDurationSec) !== undefined
+              ? { mediaDurationSec: validMediaDurationSec(d.mediaDurationSec) }
               : {}),
           },
         }

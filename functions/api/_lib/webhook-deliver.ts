@@ -13,6 +13,13 @@ export interface WebhookEventPayload {
     text: string;
     ts: string | null;
     mentions: string[];
+    // Additive (voice messages): present only for media messages, so a
+    // receiver can tell a voice note from text and fetch the audio.
+    media?: {
+      mediaType: string;
+      mediaUrl?: string;
+      mediaDurationSec?: number;
+    };
   };
   sentAt: string;
   // SPEC-WRITEAPI §8.4 — provenance, top-level, only when true: a bot
@@ -30,6 +37,9 @@ export function buildWebhookPayload(
     ts?: Date | null;
     mentions?: string[];
     viaApi?: boolean;
+    mediaType?: string;
+    mediaUrl?: string;
+    mediaDurationSec?: number;
   },
   nowMs: number
 ): WebhookEventPayload {
@@ -43,6 +53,19 @@ export function buildWebhookPayload(
       text: message.text ?? '',
       ts: message.ts ? message.ts.toISOString() : null,
       mentions: Array.isArray(message.mentions) ? message.mentions : [],
+      ...(typeof message.mediaType === 'string' && message.mediaType
+        ? {
+            media: {
+              mediaType: message.mediaType,
+              ...(typeof message.mediaUrl === 'string' && message.mediaUrl
+                ? { mediaUrl: message.mediaUrl }
+                : {}),
+              ...(typeof message.mediaDurationSec === 'number'
+                ? { mediaDurationSec: message.mediaDurationSec }
+                : {}),
+            },
+          }
+        : {}),
     },
     sentAt: new Date(nowMs).toISOString(),
     ...(message.viaApi === true ? { viaApi: true as const } : {}),

@@ -29,6 +29,7 @@ import {
   fanOutMessageWebhooks,
   type FanOutResult,
 } from './webhook-fanout.ts';
+import { messageDisplayText } from './message-display.ts';
 import {
   fanOutPushNotifications,
   type PushFanOutResult,
@@ -42,6 +43,12 @@ export interface AfterMessageWrittenMessage {
   ts?: Date | null;
   mentions?: string[];
   viaApi?: boolean;
+  // Voice messages: media identity so the display text can fall back to
+  // «رسالة صوتية» and webhook receivers can fetch the audio. The stored
+  // message text itself is never rewritten.
+  mediaType?: string;
+  mediaUrl?: string;
+  mediaDurationSec?: number;
 }
 
 export interface AfterMessageWrittenDeps {
@@ -98,9 +105,12 @@ export async function afterMessageWritten(
       // Best effort — the read path falls back to Firestore directly.
     }
   }
+  // One display text for push + webhook/inbox: real text wins, a
+  // voice-only message reads «رسالة صوتية», image/video unchanged.
+  const displayMessage = { ...message, text: messageDisplayText(message) };
   let webhooks: FanOutResult | { skipped: true } = { skipped: true };
   if (await isChatApiFlagEnabled(store, 'webhooksEnabled')) {
-    webhooks = await fanOutMessageWebhooks(store, kv, roomId, roomName, message, {
+    webhooks = await fanOutMessageWebhooks(store, kv, roomId, roomName, displayMessage, {
       deliverFetch: deps.deliverFetch,
       sleep: deps.sleep,
       nowMs,
@@ -119,7 +129,7 @@ export async function afterMessageWritten(
         deps.env,
         roomId,
         roomName,
-        message,
+        displayMessage,
         { deliverFetch: deps.deliverFetch, nowMs }
       );
       push = { status: 'sent', sent: fanout.sent, failed: fanout.failed };

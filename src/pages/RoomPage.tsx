@@ -11,6 +11,7 @@ import {
   KeyRound,
   Link2,
   Lock,
+  Mic,
   Paperclip,
   QrCode,
   Send,
@@ -51,9 +52,20 @@ import {
   assertCanUploadRoomMedia,
   SLOW_VIDEO_UPLOAD_NOTICE,
   uploadRoomMedia,
+  uploadVoiceRoomMedia,
   validateMediaAttachmentInput,
-  type RoomMediaType,
 } from '../lib/media';
+import {
+  formatVoiceDuration,
+  isVoiceRecordingSupported,
+  MAX_VOICE_DURATION_SEC,
+  nextVoiceState,
+  pickVoiceMimeType,
+  VOICE_PERMISSION_DENIED_ERROR,
+  VOICE_UNSUPPORTED_ERROR,
+  type VoiceRecorderState,
+} from '../lib/voice';
+import { VoiceMessageBubble } from '../components/VoiceMessageBubble';
 import {
   formatTypingText,
   partitionRoomMembersForPanel,
@@ -318,9 +330,30 @@ export function RoomPage({
   const [messageText, setMessageText] = useState('');
   const [pendingMedia, setPendingMedia] = useState<{
     file: File;
-    mediaType: RoomMediaType;
+    mediaType: 'image' | 'video';
     previewUrl: string;
   } | null>(null);
+  // Voice messages: one composer state at a time (idle/recording/
+  // preview/sending/failed), transitions via nextVoiceState.
+  const [voiceState, setVoiceState] = useState<VoiceRecorderState>('idle');
+  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
+  const [voicePreview, setVoicePreview] = useState<{
+    blob: Blob;
+    url: string;
+    durationSec: number;
+    mimeType?: string;
+  } | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceUploadProgress, setVoiceUploadProgress] = useState<number | null>(
+    null
+  );
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceStartedAtRef = useRef(0);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceDiscardRef = useRef(false);
+  const voiceStartingRef = useRef(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -1883,6 +1916,234 @@ export function RoomPage({
     setUploadProgress(null);
   };
 
+
+  // --- Voice messages -----------------------------------------------------
+  // idle -> recording -> preview -> sending -> idle (failed keeps the
+  // recording for retry). One clear action per state; see SPEC.
+  const stopVoiceTracks = () => {
+    if (voiceTimerRef.current !== null) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+    voiceStreamRef.current = null;
+    voiceRecorderRef.current = null;
+  };
+
+  const clearVoicePreview = () => {
+    setVoicePreview((prev) => {
+      if (prev?.url && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+    setVoiceError(null);
+    setVoiceUploadProgress(null);
+    setVoiceElapsedSec(0);
+  };
+
+  // Leaving the room mid-recording must release the microphone.
+  useEffect(() => {
+    return () => {
+      voiceDiscardRef.current = true;
+      try {
+        voiceRecorderRef.current?.stop();
+      } catch {
+        // Already stopped.
+      }
+      stopVoiceTracks();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleStartRecording = async () => {
+    if (voiceState !== 'idle' || voiceStartingRef.current || isSending) return;
+    if (!isVoiceRecordingSupported()) {
+      setSendError(VOICE_UNSUPPORTED_ERROR);
+      return;
+    }
+    try {
+      assertCanUploadRoomMedia({
+        roomId,
+        roomCode: verifiedCode ?? undefined,
+        uid: authSession.user?.uid,
+        isSuspended: isSuspendedSession(authSession),
+        member: activeMember,
+      });
+    } catch (err) {
+      setSendError(
+        err instanceof Error
+          ? err.message
+          : 'لا يُسمح برفع الملفات إلا لأعضاء الغرفة المعتمدين.'
+      );
+      return;
+    }
+    voiceStartingRef.current = true;
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      voiceStartingRef.current = false;
+      const name = err instanceof Error ? err.name : '';
+      setSendError(
+        name === 'NotFoundError' || name === 'OverconstrainedError'
+          ? 'لم يتم العثور على ميكروفون في هذا الجهاز.'
+          : VOICE_PERMISSION_DENIED_ERROR
+      );
+      return;
+    }
+    try {
+      const mimeType = pickVoiceMimeType((m) =>
+        MediaRecorder.isTypeSupported(m)
+      );
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      voiceStreamRef.current = stream;
+      voiceRecorderRef.current = recorder;
+      voiceChunksRef.current = [];
+      voiceDiscardRef.current = false;
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) voiceChunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        const elapsed = Math.min(
+          MAX_VOICE_DURATION_SEC,
+          (Date.now() - voiceStartedAtRef.current) / 1000
+        );
+        const blob = new Blob(voiceChunksRef.current, {
+          type: recorder.mimeType || mimeType || 'audio/webm',
+        });
+        stopVoiceTracks();
+        if (voiceDiscardRef.current) {
+          voiceDiscardRef.current = false;
+          setVoiceElapsedSec(0);
+          setVoiceState((s) => nextVoiceState(s, 'cancel'));
+          return;
+        }
+        if (blob.size <= 0) {
+          setVoiceElapsedSec(0);
+          setVoiceState((s) => nextVoiceState(s, 'cancel'));
+          setSendError('لم يُسجَّل أي صوت — حاول مرة أخرى.');
+          return;
+        }
+        const durationSec = Math.max(0.1, Math.round(elapsed * 10) / 10);
+        setVoicePreview({
+          blob,
+          url: URL.createObjectURL(blob),
+          durationSec,
+          mimeType: recorder.mimeType || mimeType,
+        });
+        setVoiceError(null);
+        setVoiceState((s) => nextVoiceState(s, 'stop'));
+      };
+      voiceStartedAtRef.current = Date.now();
+      setVoiceElapsedSec(0);
+      setSendError(null);
+      recorder.start(250);
+      setVoiceState((s) => nextVoiceState(s, 'start'));
+      voiceTimerRef.current = window.setInterval(() => {
+        const elapsed = (Date.now() - voiceStartedAtRef.current) / 1000;
+        setVoiceElapsedSec(Math.min(elapsed, MAX_VOICE_DURATION_SEC));
+        if (elapsed >= MAX_VOICE_DURATION_SEC) {
+          // Auto-stop at the 2-minute limit -> preview.
+          try {
+            voiceRecorderRef.current?.stop();
+          } catch {
+            // onstop already ran.
+          }
+        }
+      }, 250);
+    } catch {
+      stream.getTracks().forEach((track) => track.stop());
+      setSendError(VOICE_UNSUPPORTED_ERROR);
+    } finally {
+      voiceStartingRef.current = false;
+    }
+  };
+
+  const handleStopRecording = () => {
+    try {
+      voiceRecorderRef.current?.stop();
+    } catch {
+      stopVoiceTracks();
+      setVoiceState((s) => nextVoiceState(s, 'cancel'));
+    }
+  };
+
+  const handleCancelVoice = () => {
+    if (voiceState === 'recording') {
+      voiceDiscardRef.current = true;
+      try {
+        voiceRecorderRef.current?.stop();
+      } catch {
+        stopVoiceTracks();
+        setVoiceState((s) => nextVoiceState(s, 'cancel'));
+      }
+      return;
+    }
+    clearVoicePreview();
+    setVoiceState((s) => nextVoiceState(s, 'cancel'));
+  };
+
+  const handleSendVoice = async () => {
+    if (!voicePreview || !verifiedCode || !activeMember) return;
+    if (voiceState !== 'preview' && voiceState !== 'failed') return;
+    setVoiceState((s) =>
+      nextVoiceState(s, s === 'failed' ? 'retry' : 'send')
+    );
+    setVoiceError(null);
+    setVoiceUploadProgress(0);
+    clearTyping();
+    const senderAvatar = normalizeAvatarIdentity({
+      avatarType:
+        activeMember.avatarType ?? authSession.profile?.avatarType,
+      avatarIcon:
+        activeMember.avatarIcon ?? authSession.profile?.avatarIcon,
+      avatarUrl: activeMember.avatarUrl ?? authSession.profile?.avatarUrl,
+    });
+    try {
+      const uploaded = await uploadVoiceRoomMedia({
+        blob: voicePreview.blob,
+        mimeType: voicePreview.mimeType,
+        durationSec: voicePreview.durationSec,
+        memberContext: {
+          roomId,
+          roomCode: verifiedCode,
+          uid: authSession.user?.uid,
+          isSuspended: isSuspendedSession(authSession),
+          member: activeMember,
+        },
+        onProgress: (pct) => setVoiceUploadProgress(pct),
+      });
+      const { messageId } = await sendRoomMessage(roomId, verifiedCode, {
+        senderName: activeMember.name,
+        memberId: activeMember.id,
+        senderAvatarType: senderAvatar.avatarType,
+        senderAvatarIcon: senderAvatar.avatarIcon,
+        senderAvatarUrl: senderAvatar.avatarUrl,
+        mediaType: uploaded.mediaType,
+        mediaUrl: uploaded.mediaUrl,
+        mediaDurationSec: uploaded.mediaDurationSec,
+        ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
+      });
+      void notifyMessageCreated(roomId, messageId);
+      setReplyTarget(null);
+      clearVoicePreview();
+      setVoiceState((s) => nextVoiceState(s, 'sent'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setVoiceError(
+        msg.includes('Missing or insufficient permissions') ||
+          msg.includes('permission-denied')
+          ? 'تعذر الإرسال: انتهت صلاحية عضويتك.'
+          : msg || 'تعذر إرسال الرسالة الصوتية حالياً. يرجى المحاولة مرة أخرى.'
+      );
+      setVoiceUploadProgress(null);
+      setVoiceState((s) => nextVoiceState(s, 'fail'));
+    }
+  };
+
   const handleAttachmentChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1961,7 +2222,7 @@ export function RoomPage({
 
     try {
       let uploadedMedia: {
-        mediaType: RoomMediaType;
+        mediaType: 'image' | 'video';
         mediaUrl: string;
         mediaThumbUrl?: string;
       } | null = null;
@@ -2080,7 +2341,9 @@ export function RoomPage({
       ? msg.text.slice(0, 60)
       : msg.mediaType === 'video'
         ? 'فيديو'
-        : 'صورة';
+        : msg.mediaType === 'audio'
+          ? 'رسالة صوتية'
+          : 'صورة';
     setReplyTarget({ id: msg.id, senderName: msg.senderName, snippet });
     setMessageActionError(null);
   };
@@ -2769,7 +3032,9 @@ export function RoomPage({
                           ? replyTargetMsg.text.slice(0, 60)
                           : replyTargetMsg.mediaType === 'video'
                             ? 'فيديو'
-                            : 'صورة'}
+                            : replyTargetMsg.mediaType === 'audio'
+                              ? 'رسالة صوتية'
+                              : 'صورة'}
                       </span>
                     </button>
                   )}
@@ -2777,6 +3042,7 @@ export function RoomPage({
                     mediaType={msg.mediaType}
                     mediaUrl={msg.mediaUrl}
                     mediaThumbUrl={msg.mediaThumbUrl}
+                    mediaDurationSec={msg.mediaDurationSec}
                     caption={msg.text}
                   />
                   {isEditing ? (
@@ -3147,6 +3413,112 @@ export function RoomPage({
           </div>
         )}
 
+        {voiceState !== 'idle' ? (
+          <div className="rounded-xl bg-[#050d20]/90 border border-sky-400/30 p-3 space-y-2.5">
+            {voiceState === 'recording' && (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className="w-3 h-3 rounded-full bg-rose-500 animate-pulse shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="text-sm font-semibold text-white">
+                  جاري التسجيل
+                </span>
+                <span className="text-sm text-sky-200 font-mono-tabular" dir="ltr">
+                  {formatVoiceDuration(voiceElapsedSec)} /{' '}
+                  {formatVoiceDuration(MAX_VOICE_DURATION_SEC)}
+                </span>
+                <span className="flex-1" />
+                <button
+                  type="button"
+                  onClick={handleCancelVoice}
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-950/35 hover:bg-rose-900/50 text-rose-200 text-sm font-semibold inline-flex items-center gap-1"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                  <span>إلغاء</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStopRecording}
+                  aria-label="إيقاف التسجيل"
+                  className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2"
+                >
+                  <span>إيقاف</span>
+                </button>
+              </div>
+            )}
+
+            {(voiceState === 'preview' ||
+              voiceState === 'sending' ||
+              voiceState === 'failed') &&
+              voicePreview && (
+                <div className="space-y-2.5">
+                  <span className="block text-xs font-semibold text-sky-300">
+                    معاينة الرسالة الصوتية قبل الإرسال
+                  </span>
+                  <VoiceMessageBubble
+                    src={voicePreview.url}
+                    durationSec={voicePreview.durationSec}
+                  />
+                  {voiceState === 'sending' && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs text-sky-200 font-mono-tabular">
+                        <span>جاري إرسال الرسالة الصوتية...</span>
+                        {voiceUploadProgress !== null && (
+                          <span>{voiceUploadProgress}%</span>
+                        )}
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-valuenow={voiceUploadProgress ?? 0}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label="نسبة التقدّم في رفع الرسالة الصوتية"
+                        className="h-2 w-full rounded-full bg-[#030712] border border-sky-400/25 overflow-hidden"
+                      >
+                        <div
+                          className="h-full bg-[#00b4ff] transition-[width] duration-150"
+                          style={{ width: `${voiceUploadProgress ?? 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {voiceState === 'failed' && voiceError && (
+                    <p role="alert" className="text-sm text-rose-200">
+                      {voiceError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleCancelVoice}
+                      disabled={voiceState === 'sending'}
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-950/35 hover:bg-rose-900/50 text-rose-200 text-sm font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                      <span>إلغاء</span>
+                    </button>
+                    <span className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={() => void handleSendVoice()}
+                      disabled={voiceState === 'sending'}
+                      className="cyber-btn-primary min-h-[44px] px-5 py-2 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      <Send className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {voiceState === 'sending'
+                          ? 'جاري الإرسال...'
+                          : voiceState === 'failed'
+                            ? 'إعادة المحاولة'
+                            : 'إرسال'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+          </div>
+        ) : (
         <div className="space-y-1.5">
           <label
             htmlFor="chat-message-text"
@@ -3188,7 +3560,7 @@ export function RoomPage({
                     : 'اكتب رسالتك هنا...'
                 }
                 required={!pendingMedia}
-                className="w-full min-h-[46px] pe-12 ps-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
+                className="w-full min-h-[46px] pe-24 ps-3.5 py-2.5 rounded-xl bg-[#050d20] border border-sky-400/30 text-white placeholder:text-slate-500 text-sm focus:border-[#00b4ff] focus:outline-none resize-y"
               />
               {/* SPEC-CHATSCREEN R2.3: attach is an icon INSIDE the input
                   box (inline-end), not a separate text button. Same
@@ -3207,6 +3579,20 @@ export function RoomPage({
                     <Paperclip className="w-5 h-5" aria-hidden="true" />
                   </button>
                 )}
+              {activeMember &&
+                activeMember.status === 'approved' &&
+                !isSuspendedSession(authSession) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartRecording()}
+                    disabled={isSending || pendingMedia !== null}
+                    aria-label="تسجيل رسالة صوتية"
+                    title="تسجيل رسالة صوتية"
+                    className="absolute end-12 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-sky-300 hover:text-white hover:bg-sky-400/10 transition-colors disabled:opacity-40"
+                  >
+                    <Mic className="w-5 h-5" aria-hidden="true" />
+                  </button>
+                )}
             </div>
             <button
               type="submit"
@@ -3219,6 +3605,7 @@ export function RoomPage({
           </div>
         </div>
 
+        )}
         {sendError && (
           <div
             role="alert"
@@ -3516,9 +3903,11 @@ export function RoomPage({
                     ? reported.text.slice(0, 80)
                     : reported?.mediaType === 'video'
                       ? 'فيديو'
-                      : reported
-                        ? 'صورة'
-                        : 'رسالة غير متوفرة';
+                      : reported?.mediaType === 'audio'
+                        ? 'رسالة صوتية'
+                        : reported
+                          ? 'صورة'
+                          : 'رسالة غير متوفرة';
                   return (
                     <li
                       key={report.id}

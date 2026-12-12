@@ -299,6 +299,13 @@ const LATEST_CACHE_STORAGE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const GITHUB_FETCH_SPACING_MS = 75;
 // Default backoff when GitHub rate-limits without usable headers.
 const RATE_LIMIT_DEFAULT_BACKOFF_MS = 5 * 60 * 1000;
+// Hard cap on any rate-limit backoff, whatever the headers say. An
+// unbounded x-ratelimit-reset froze /api/latest on stale-cache for
+// hours (2026-12-12): stale-merge kept old data visible while new
+// releases never appeared. After the cap we retry; if GitHub still
+// refuses, stale-merge protects the data and a fresh capped backoff
+// is stored. Worst case a release is ~15 minutes late, never hours.
+const RATE_LIMIT_MAX_BACKOFF_MS = 15 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const damascusDateFmt = new Intl.DateTimeFormat('ar-u-nu-latn', {
@@ -616,6 +623,10 @@ async function fetchOneRelease(
         } else {
           retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
         }
+        retryAfterUntil = Math.min(
+          retryAfterUntil,
+          Date.now() + RATE_LIMIT_MAX_BACKOFF_MS
+        );
       }
       return {
         item:
@@ -905,11 +916,18 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
   }
 
   // Rate-limit backoff: GitHub told us when to come back. Serve the
-  // last known snapshot without calling GitHub until then.
+  // last known snapshot without calling GitHub until then — but cap
+  // the stored value at fetchedAt + max backoff, so a far-future
+  // reset stored before this cap existed cannot keep the snapshot
+  // frozen after deploy.
   if (
     previous &&
     typeof previous.retryAfterUntil === 'number' &&
-    Date.now() < previous.retryAfterUntil
+    Date.now() <
+      Math.min(
+        previous.retryAfterUntil,
+        previous.fetchedAt + RATE_LIMIT_MAX_BACKOFF_MS
+      )
   ) {
     return buildSnapshot(
       previous.items,

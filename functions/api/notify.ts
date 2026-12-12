@@ -18,6 +18,7 @@ import {
   type GuardDeps,
 } from './_lib/notify-guard.ts';
 import { afterMessageWritten } from './_lib/after-message-written.ts';
+import { validMediaDurationSec } from './_lib/message-display.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -115,6 +116,22 @@ export async function handleNotify(
         ts: message.data.ts instanceof Date ? message.data.ts : null,
         mentions,
         ...(message.data.viaApi === true ? { viaApi: true as const } : {}),
+        ...(typeof message.data.mediaType === 'string'
+          ? {
+              mediaType: message.data.mediaType,
+              ...(typeof message.data.mediaUrl === 'string'
+                ? { mediaUrl: message.data.mediaUrl }
+                : {}),
+              ...(validMediaDurationSec(message.data.mediaDurationSec) !==
+              undefined
+                ? {
+                    mediaDurationSec: validMediaDurationSec(
+                      message.data.mediaDurationSec
+                    ),
+                  }
+                : {}),
+            }
+          : {}),
       },
       { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs, env }
     );

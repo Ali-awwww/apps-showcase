@@ -463,12 +463,14 @@ describe('WRITEAPI cases 5–7 — validation', () => {
       NOW + 3000
     );
     expect(badUrl.status).toBe(400);
+    // Voice messages: 'audio' is a valid mediaType now, so the bad-type
+    // example is a type that stays unsupported.
     const badType = await send(
       world,
       {
         roomId: 'room1',
         text: 'صورة',
-        mediaType: 'audio',
+        mediaType: 'file',
         mediaUrl: 'https://example.com/a.mp3',
       },
       `Bearer ${TOK1}`,

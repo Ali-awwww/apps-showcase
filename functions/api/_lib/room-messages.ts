@@ -29,6 +29,7 @@ import {
   type GuardDeps,
 } from './notify-guard.ts';
 import { checkMembershipWithLeg } from './membership.ts';
+import { validMediaDurationSec } from './message-display.ts';
 
 export interface RoomMessagesPageParams {
   roomId: string;
@@ -90,6 +91,9 @@ function publicMessage(doc: { id: string; data: Record<string, unknown> }) {
             mediaUrl: d.mediaUrl,
             ...(typeof d.mediaThumbUrl === 'string'
               ? { mediaThumbUrl: d.mediaThumbUrl }
+              : {}),
+            ...(validMediaDurationSec(d.mediaDurationSec) !== undefined
+              ? { mediaDurationSec: validMediaDurationSec(d.mediaDurationSec) }
               : {}),
           },
         }
@@ -280,6 +284,7 @@ export interface WriteMessageBody {
   mediaType?: unknown;
   mediaUrl?: unknown;
   mediaThumbUrl?: unknown;
+  mediaDurationSec?: unknown;
 }
 
 const WRITE_API_401 = 'يلزم رمز صالح للكتابة.';
@@ -843,19 +848,25 @@ export async function handleSendMessage(
     // only, thumbnail for video only) and stored on the message row,
     // which the read path already maps.
     let media: {
-      mediaType: 'image' | 'video';
+      mediaType: 'image' | 'video' | 'audio';
       mediaUrl: string;
       mediaThumbUrl?: string;
+      mediaDurationSec?: number;
     } | null = null;
     if (
       body?.mediaType !== undefined ||
       body?.mediaUrl !== undefined ||
-      body?.mediaThumbUrl !== undefined
+      body?.mediaThumbUrl !== undefined ||
+      body?.mediaDurationSec !== undefined
     ) {
-      if (body?.mediaType !== 'image' && body?.mediaType !== 'video') {
+      if (
+        body?.mediaType !== 'image' &&
+        body?.mediaType !== 'video' &&
+        body?.mediaType !== 'audio'
+      ) {
         return {
           status: 400,
-          payload: { ok: false, error: 'نوع الوسائط غير مدعوم (image أو video فقط).' },
+          payload: { ok: false, error: 'نوع الوسائط غير مدعوم (image أو video أو audio فقط).' },
         };
       }
       const safeUrl = sanitizeHttpsUrl(body?.mediaUrl);
@@ -881,10 +892,30 @@ export async function handleSendMessage(
           };
         }
       }
+      // Voice duration: audio-only, a finite number of seconds in
+      // (0, 120] — the recorder caps at 2 minutes client-side, the
+      // server re-checks so the API shape can never carry nonsense.
+      let mediaDurationSec: number | undefined;
+      if (body?.mediaDurationSec !== undefined) {
+        if (body.mediaType !== 'audio') {
+          return {
+            status: 400,
+            payload: { ok: false, error: 'مدة الصوت متاحة للرسائل الصوتية فقط.' },
+          };
+        }
+        mediaDurationSec = validMediaDurationSec(body.mediaDurationSec);
+        if (mediaDurationSec === undefined) {
+          return {
+            status: 400,
+            payload: { ok: false, error: 'مدة الرسالة الصوتية غير صالحة (الحد الأقصى دقيقتان).' },
+          };
+        }
+      }
       media = {
         mediaType: body.mediaType,
         mediaUrl: safeUrl,
         ...(safeThumbUrl ? { mediaThumbUrl: safeThumbUrl } : {}),
+        ...(mediaDurationSec !== undefined ? { mediaDurationSec } : {}),
       };
     }
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
@@ -1001,6 +1032,15 @@ export async function handleSendMessage(
           ts: new Date(nowMs),
           mentions,
           viaApi: true,
+          ...(media
+            ? {
+                mediaType: media.mediaType,
+                mediaUrl: media.mediaUrl,
+                ...(media.mediaDurationSec !== undefined
+                  ? { mediaDurationSec: media.mediaDurationSec }
+                  : {}),
+              }
+            : {}),
         },
         { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs, env }
       );

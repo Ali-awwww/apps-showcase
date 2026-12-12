@@ -398,6 +398,7 @@ export async function fetchDeveloperRoomMessages(
         mediaType: media.mediaType,
         mediaUrl: media.mediaUrl,
         mediaThumbUrl: media.mediaThumbUrl,
+        mediaDurationSec: media.mediaDurationSec,
       }),
       ts: toDateOrNull(m.ts),
     };
