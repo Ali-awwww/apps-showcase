@@ -139,6 +139,7 @@ import {
   listRoomReports,
   listRoomTasks,
   setRoomTaskStatus,
+  updateRoomTaskText,
   removeMember,
   unbanMember,
   REPORT_REASON_LABELS,
@@ -537,16 +538,19 @@ export function RoomPage({
       setTasksLoading(false);
     }
   };
-  const handleToggleTask = async (task: RoomTaskRecord) => {
+  const handleToggleTask = async (
+    task: RoomTaskRecord,
+    status: RoomTaskRecord['status'],
+    editText?: string
+  ) => {
     if (taskBusyId) return;
     setTaskBusyId(task.id);
     setTasksError(null);
     try {
-      const updated = await setRoomTaskStatus(
-        roomId,
-        task.id,
-        task.status === 'done' ? 'pending' : 'done'
-      );
+      const updated =
+        editText !== undefined
+          ? await updateRoomTaskText(roomId, task.id, editText)
+          : await setRoomTaskStatus(roomId, task.id, status);
       setTasksData((prev) => {
         if (!prev) return prev;
         const swap = (list: RoomTaskRecord[]) =>
@@ -559,8 +563,12 @@ export function RoomPage({
           allTasks: prev.allTasks ? swap(prev.allTasks) : null,
         };
       });
-      setMyPendingTaskCount((n) =>
-        Math.max(0, n + (updated.status === 'done' ? -1 : 1))
+      setMyPendingTaskCount(
+        tasksData
+          ? tasksData.myTasks
+              .map((t) => (t.id === updated.id ? updated : t))
+              .filter((t) => t.status === 'pending').length
+          : 0
       );
     } catch (e) {
       setTasksError(e instanceof Error ? e.message : 'تعذر تحديث المهمة.');
@@ -3238,7 +3246,8 @@ export function RoomPage({
           isCreator={isCreatorActive}
           onClose={() => setTasksOpen(false)}
           onRetry={() => void openTasksPanel()}
-          onToggle={(task) => void handleToggleTask(task)}
+          onAction={(task, status) => void handleToggleTask(task, status)}
+          onEdit={(task, text) => void handleToggleTask(task, task.status, text)}
         />
       )}
 

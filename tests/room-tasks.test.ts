@@ -73,6 +73,7 @@ async function seed() {
   for (const [hookId, uid, url] of [
     ['wh_assignee', 'uid3', 'https://example.com/assignee'],
     ['wh_lina', 'uid4', 'https://example.com/lina'],
+    ['wh_source', 'uid2', 'https://example.com/source'],
   ] as const) {
     await run(
       'INSERT INTO webhooks (webhook_id, uid, url, rooms, name, enabled, status, consecutive_failures, created_at) VALUES (?, ?, ?, ?, ?, 1, ?, 0, 1000)',
@@ -203,53 +204,194 @@ describe('task creation from mentions', () => {
   });
 });
 
-describe('toggle authorization', () => {
-  test('only assignee toggles (web + bot); doneAt set/cleared', async () => {
+describe('completion approval (0018)', () => {
+  test('assignee requests, source approves; reject returns to pending; others refused', async () => {
     const { deps } = await seed();
     await setSource(deps());
     await handleSendMessage({}, { roomId: 'room1', text: 'نفّذ @Omar' }, as('uid2'), deps());
     const mine = await handleListRoomTasks({}, 'room1', as('uid3'), deps());
     const taskId = (mine.payload.myTasks as any[])[0].id;
 
-    for (const uid of ['uid1', 'uid2', 'uid4']) {
+    // Creator/other member cannot touch it; source cannot approve
+    // before a request exists.
+    for (const uid of ['uid1', 'uid4']) {
       const denied = await handleToggleRoomTask(
         {}, 'room1', taskId, { status: 'done' }, as(uid), deps()
       );
       expect(denied.status).toBe(403);
     }
-    // AI assignee via bot token: read own + mark done via API.
+    const early = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'done' }, as('uid2'), deps()
+    );
+    expect(early.status).toBe(409);
+
+    // AI assignee via bot token requests completion (legacy 'done'
+    // from the assignee is a request, never a direct close).
     const botList = await handleListRoomTasks({}, 'room1', `Bearer ${ASSIGNEE_TOKEN}`, deps());
     expect(botList.status).toBe(200);
-    expect((botList.payload.myTasks as any[]).length).toBe(1);
     expect(botList.payload.allTasks).toBeNull();
-    const done = await handleToggleRoomTask(
+    const requested = await handleToggleRoomTask(
       {}, 'room1', taskId, { status: 'done' }, `Bearer ${ASSIGNEE_TOKEN}`,
       deps({ nowMs: NOW + 60000 })
     );
-    expect(done.status).toBe(200);
-    expect((done.payload.task as any).status).toBe('done');
-    expect((done.payload.task as any).doneAt).toBe(new Date(NOW + 60000).toISOString());
+    expect(requested.status).toBe(200);
+    expect((requested.payload.task as any).status).toBe('pending_review');
+    expect((requested.payload.task as any).doneAt).toBeNull();
+    expect((requested.payload.task as any).reviewRequestedAt)
+      .toBe(new Date(NOW + 60000).toISOString());
 
-    // Creator sees the completion + when.
+    // Double request refused; source sees one awaiting review.
+    const again = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'pending_review' }, as('uid3'), deps()
+    );
+    expect(again.status).toBe(409);
+    const sourceView = await handleListRoomTasks({}, 'room1', as('uid2'), deps());
+    expect(sourceView.payload.reviewPendingCount).toBe(1);
+    expect((sourceView.payload.allTasks as any[])[0].status).toBe('pending_review');
+
+    // Source rejects: back to pending, reviewedAt set.
+    const rejected = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'pending' }, as('uid2'),
+      deps({ nowMs: NOW + 90000 })
+    );
+    expect(rejected.status).toBe(200);
+    expect((rejected.payload.task as any).status).toBe('pending');
+    expect((rejected.payload.task as any).reviewRequestedAt).toBeNull();
+    expect((rejected.payload.task as any).reviewedAt)
+      .toBe(new Date(NOW + 90000).toISOString());
+
+    // Request again, source approves: done + doneAt.
+    await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'pending_review' }, as('uid3'),
+      deps({ nowMs: NOW + 120000 })
+    );
+    const approved = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'done' }, `Bearer ${SOURCE_TOKEN}`,
+      deps({ nowMs: NOW + 150000 })
+    );
+    expect(approved.status).toBe(200);
+    expect((approved.payload.task as any).status).toBe('done');
+    expect((approved.payload.task as any).doneAt)
+      .toBe(new Date(NOW + 150000).toISOString());
+
+    // Creator sees completion; assignee reopening goes to pending
+    // (and must pass review again); invalid status 400.
     const creator = await handleListRoomTasks({}, 'room1', as('uid1'), deps());
     expect((creator.payload.allTasks as any[])[0].status).toBe('done');
-    expect((creator.payload.allTasks as any[])[0].doneAt).not.toBeNull();
-    // Source sees the same.
-    const source = await handleListRoomTasks({}, 'room1', as('uid2'), deps());
-    expect((source.payload.allTasks as any[])[0].status).toBe('done');
-
-    // Back to pending clears doneAt; invalid status 400.
-    const pending = await handleToggleRoomTask(
-      {}, 'room1', taskId, { status: 'pending' }, as('uid3'), deps({ nowMs: NOW + 90000 })
+    const reopened = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'pending' }, as('uid3'), deps()
     );
-    expect((pending.payload.task as any).doneAt).toBeNull();
+    expect((reopened.payload.task as any).status).toBe('pending');
+    expect((reopened.payload.task as any).doneAt).toBeNull();
     const bad = await handleToggleRoomTask(
       {}, 'room1', taskId, { status: 'maybe' }, as('uid3'), deps()
     );
     expect(bad.status).toBe(400);
-    // Bot token scoped to another room: 403.
     const outOfScope = await handleListRoomTasks({}, 'room1', `Bearer ${OUTSIDER_TOKEN}`, deps());
     expect(outOfScope.status).toBe(403);
+  });
+
+  test('review events: requested to source only, decided to assignee only; inbox stores both', async () => {
+    const { d1, deps } = await seed();
+    await setSource(deps());
+    await handleSendMessage({}, { roomId: 'room1', text: 'نفّذ @Omar' }, as('uid2'), deps());
+    const mine = await handleListRoomTasks({}, 'room1', as('uid3'), deps());
+    const taskId = (mine.payload.myTasks as any[])[0].id;
+    const deliveries: Array<{ url: string; headers: any; body: any }> = [];
+    const deliverFetch = async (url: string, init?: any) => {
+      deliveries.push({
+        url: String(url),
+        headers: init?.headers ?? {},
+        body: JSON.parse(String(init?.body ?? '{}')),
+      });
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const req = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'pending_review' }, as('uid3'),
+      deps({ nowMs: NOW + 60000, deliverFetch })
+    );
+    expect(req.status).toBe(200);
+    expect(req.payload.notified).toBe(1);
+    const dec = await handleToggleRoomTask(
+      {}, 'room1', taskId, { status: 'done' }, as('uid2'),
+      deps({ nowMs: NOW + 90000, deliverFetch })
+    );
+    expect(dec.status).toBe(200);
+    expect(dec.payload.notified).toBe(1);
+    const requestedEvents = deliveries.filter(
+      (d) => d.headers['X-Showcase-Event'] === 'task.review_requested'
+    );
+    expect(requestedEvents.length).toBe(1);
+    expect(requestedEvents[0]?.url).toBe('https://example.com/source');
+    expect(requestedEvents[0]?.body.task.status).toBe('pending_review');
+    const decidedEvents = deliveries.filter(
+      (d) => d.headers['X-Showcase-Event'] === 'task.review_decided'
+    );
+    expect(decidedEvents.length).toBe(1);
+    expect(decidedEvents[0]?.url).toBe('https://example.com/assignee');
+    expect(decidedEvents[0]?.body.decision).toBe('approved');
+    expect(decidedEvents[0]?.body.task.status).toBe('done');
+
+    // Source inbox accepts review_requested; a re-request with a
+    // new sentAt is not deduped away.
+    const inboxId = 'inbox_qrstuvwxyzabcdef';
+    await d1.prepare(
+      'INSERT INTO inbox_records (inbox_id, agent_uid, read_key_hash, created_at) VALUES (?, ?, ?, ?)'
+    ).bind(inboxId, 'uid2', '', '').run();
+    const { signWebhookPayload } = await import('../functions/api/_lib/webhook-deliver');
+    const { kv } = makeFakeKv();
+    for (const body of [requestedEvents[0]?.body, decidedEvents[0]?.body]) {
+      const rawBody = JSON.stringify(body);
+      const secret = body.event === 'task.review_requested'
+        ? 'secret-wh_source' : 'secret-wh_assignee';
+      const signature = await signWebhookPayload(secret, rawBody);
+      const received = await handleInboxReceive(
+        { CHAT_DB: d1 }, inboxId, rawBody, signature, body.event,
+        { ...deps(), kv } as any
+      );
+      // review_decided is signed with the assignee secret, so the
+      // source inbox must refuse it; review_requested stores.
+      if (body.event === 'task.review_requested') {
+        expect(received.status).toBe(200);
+        expect(received.payload.stored).toBe(true);
+      } else {
+        expect(received.status).toBe(401);
+      }
+    }
+  });
+});
+
+describe('source edits task (0018)', () => {
+  test('source edits text, assignee notified task.updated; others refused; done not editable', async () => {
+    const { deps } = await seed();
+    await setSource(deps());
+    await handleSendMessage({}, { roomId: 'room1', text: 'نفّذ @Omar' }, as('uid2'), deps());
+    const mine = await handleListRoomTasks({}, 'room1', as('uid3'), deps());
+    const taskId = (mine.payload.myTasks as any[])[0].id;
+    const deliveries: Array<{ url: string; headers: any; body: any }> = [];
+    const deliverFetch = async (url: string, init?: any) => {
+      deliveries.push({ url: String(url), headers: init?.headers ?? {}, body: JSON.parse(String(init?.body ?? '{}')) });
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const denied = await handleToggleRoomTask(
+      {}, 'room1', taskId, { text: 'نص جديد' }, as('uid3'), deps({ deliverFetch })
+    );
+    expect(denied.status).toBe(403);
+    const edited = await handleToggleRoomTask(
+      {}, 'room1', taskId, { text: 'نفّذ @Omar ثم أبلغني' }, as('uid2'),
+      deps({ deliverFetch })
+    );
+    expect(edited.status).toBe(200);
+    expect((edited.payload.task as any).text).toContain('ثم أبلغني');
+    expect((edited.payload.task as any).status).toBe('pending');
+    const updates = deliveries.filter((d) => d.headers['X-Showcase-Event'] === 'task.updated');
+    expect(updates.length).toBe(1);
+    expect(updates[0]?.url).toBe('https://example.com/assignee');
+    // Empty text refused.
+    const empty = await handleToggleRoomTask(
+      {}, 'room1', taskId, { text: '   ' }, as('uid2'), deps({ deliverFetch })
+    );
+    expect(empty.status).toBe(400);
   });
 });
 

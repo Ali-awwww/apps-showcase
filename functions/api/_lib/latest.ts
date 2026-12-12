@@ -857,10 +857,23 @@ export const APK_SHA256_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 const APK_SHA256_FETCH_TIMEOUT_MS = 30_000;
 const APK_SHA256_BUDGET_MS = 25_000;
 
-export function apkSha256CacheKey(repo: string, tag: string): string {
-  // Bounded key length (hardening): repo is allowlisted upstream and
-  // real tags are short; slice so no caller can mint a huge key.
-  return `apk-sha256:${repo.slice(0, 64)}:${tag.slice(0, 100)}`;
+// The key binds the ASSET identity (name + size + URL), not just
+// repo+tag: replacing the APK under the same tag (re-upload) must
+// not serve the old file's hash. The binding is hashed so the key
+// stays bounded whatever the asset name/URL length.
+export async function apkSha256CacheKey(
+  repo: string,
+  tag: string,
+  apkName: string | null,
+  apkSizeBytes: number | null,
+  apkUrl: string | null
+): Promise<string> {
+  const binding = await computeApkSha256(
+    new TextEncoder().encode(
+      `${apkName ?? ''}\n${apkSizeBytes ?? ''}\n${apkUrl ?? ''}`
+    ).buffer as ArrayBuffer
+  );
+  return `apk-sha256:v2:${repo.slice(0, 64)}:${tag.slice(0, 100)}:${binding.slice(0, 32)}`;
 }
 
 export async function computeApkSha256(bytes: ArrayBuffer): Promise<string> {
@@ -897,6 +910,11 @@ async function hashApkUrl(
     if (bytes.byteLength === 0 || bytes.byteLength > APK_SHA256_MAX_BYTES) {
       return null;
     }
+    // The served hash must be of the asset GitHub described: a size
+    // mismatch means the file changed under us — refuse, rehash later.
+    if (apkSizeBytes !== null && bytes.byteLength !== apkSizeBytes) {
+      return null;
+    }
     return await computeApkSha256(bytes);
   } catch {
     return null;
@@ -926,7 +944,13 @@ export async function attachApkHashes(
       out.push({ ...item, apkSha256: null, downloadVerified: false });
       continue;
     }
-    const key = apkSha256CacheKey(item.repo, item.tag);
+    const key = await apkSha256CacheKey(
+      item.repo,
+      item.tag,
+      item.apkName,
+      item.apkSizeBytes,
+      item.apkUrl
+    );
     try {
       const cached = await kv.get(key);
       if (cached && /^[0-9a-f]{64}$/.test(cached)) {

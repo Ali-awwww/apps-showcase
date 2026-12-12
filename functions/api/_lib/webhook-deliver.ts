@@ -30,8 +30,14 @@ export interface WebhookEventPayload {
 // Room tasks (0015): task.created goes to the ASSIGNEE's own
 // webhooks only (fanOutTaskCreatedWebhooks), so an agent's inbox
 // receives its new task exactly like a message.created event.
+export type TaskWebhookEvent =
+  | 'task.created'
+  | 'task.review_requested'
+  | 'task.review_decided'
+  | 'task.updated';
+
 export interface TaskCreatedWebhookPayload {
-  event: 'task.created';
+  event: TaskWebhookEvent;
   roomId: string;
   roomName: string;
   task: {
@@ -42,9 +48,13 @@ export interface TaskCreatedWebhookPayload {
     assigneeUid: string;
     assigneeName: string;
     text: string;
-    status: 'pending' | 'done';
+    status: 'pending' | 'pending_review' | 'done';
     createdAt: string | null;
+    reviewRequestedAt?: string | null;
+    reviewedAt?: string | null;
   };
+  // task.review_decided only: the source's verdict.
+  decision?: 'approved' | 'rejected';
   sentAt: string;
 }
 
@@ -56,11 +66,26 @@ export function buildTaskCreatedPayload(
   task: TaskCreatedWebhookPayload['task'],
   nowMs: number
 ): TaskCreatedWebhookPayload {
+  return buildTaskWebhookPayload('task.created', roomId, roomName, task, nowMs);
+}
+
+// Completion approval (0018): task.review_requested goes to the
+// task SOURCE (verify, then approve/reject); task.review_decided
+// goes back to the ASSIGNEE with the verdict.
+export function buildTaskWebhookPayload(
+  event: TaskWebhookEvent,
+  roomId: string,
+  roomName: string,
+  task: TaskCreatedWebhookPayload['task'],
+  nowMs: number,
+  decision?: 'approved' | 'rejected'
+): TaskCreatedWebhookPayload {
   return {
-    event: 'task.created',
+    event,
     roomId,
     roomName,
     task,
+    ...(decision ? { decision } : {}),
     sentAt: new Date(nowMs).toISOString(),
   };
 }

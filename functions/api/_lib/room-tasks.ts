@@ -18,6 +18,7 @@
 // marks them done via API), with live membership checked either way.
 import { isStoreError, type ChatStore, type FirestoreDoc } from './chat-store.ts';
 import { isApprovedMemberOrCreator } from './membership.ts';
+import { fanOutTaskEventWebhooks } from './webhook-fanout.ts';
 import {
   resolveChatStore,
   sha256Hex,
@@ -39,6 +40,9 @@ export interface RoomTasksResult {
 
 export interface RoomTasksDeps extends GuardDeps {
   kv?: any;
+  // Webhook delivery seams (tests); production uses real fetch.
+  deliverFetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function err(status: number, error: string): RoomTasksResult {
@@ -57,9 +61,11 @@ export interface RoomTaskRecord {
   assigneeUid: string;
   assigneeName: string;
   text: string;
-  status: 'pending' | 'done';
+  status: 'pending' | 'pending_review' | 'done';
   createdAt: string | null;
   doneAt: string | null;
+  reviewRequestedAt: string | null;
+  reviewedAt: string | null;
 }
 
 export function roomTaskRecord(doc: FirestoreDoc): RoomTaskRecord {
@@ -72,9 +78,16 @@ export function roomTaskRecord(doc: FirestoreDoc): RoomTaskRecord {
     assigneeUid: typeof d.assigneeUid === 'string' ? d.assigneeUid : '',
     assigneeName: typeof d.assigneeName === 'string' ? d.assigneeName : '',
     text: typeof d.text === 'string' ? d.text : '',
-    status: d.status === 'done' ? 'done' : 'pending',
+    status:
+      d.status === 'done'
+        ? 'done'
+        : d.status === 'pending_review'
+          ? 'pending_review'
+          : 'pending',
     createdAt: iso(d.createdAt),
     doneAt: d.status === 'done' ? iso(d.doneAt) : null,
+    reviewRequestedAt: iso(d.reviewRequestedAt),
+    reviewedAt: iso(d.reviewedAt),
   };
 }
 
@@ -239,6 +252,10 @@ export async function handleListRoomTasks(
         isTaskSource,
         myTasks,
         myPendingCount: myTasks.filter((t) => t.status === 'pending').length,
+        reviewPendingCount:
+          isCreator || isTaskSource
+            ? all.filter((t) => t.status === 'pending_review').length
+            : 0,
         allTasks: isCreator || isTaskSource ? all : null,
       },
     };
@@ -249,8 +266,16 @@ export async function handleListRoomTasks(
 }
 
 // --- PATCH /api/rooms/{id}/tasks/{taskId} --------------------------------------
-// Body { status: 'done' | 'pending' }. Only the assignee toggles —
-// not the creator, not the task source, not another member.
+// Completion approval (0018, Ali): the assignee does NOT close a
+// task directly. Body { status }:
+//   assignee: 'pending_review' (or legacy 'done') = request
+//     completion from 'pending'; 'pending' = withdraw the request,
+//     or reopen a done task (back through review next time).
+//   task source: 'done' = approve a 'pending_review' task;
+//     'pending' = reject it back to the assignee.
+// Anyone else, and any other transition, is refused. The source is
+// notified (task.review_requested webhook/inbox) on a request, the
+// assignee on the decision (task.review_decided + decision).
 export async function handleToggleRoomTask(
   env: any,
   roomIdRaw: string,
@@ -263,36 +288,149 @@ export async function handleToggleRoomTask(
   try {
     const gate = await requireTaskCaller(env, roomIdRaw, authHeader, deps);
     if (!gate.ok) return gate.result;
-    const { store, roomId, uid } = gate;
+    const { store, roomId, uid, room } = gate;
     const taskId = (taskIdRaw ?? '').trim();
     if (!ID_PATTERN.test(taskId)) {
       return err(400, 'معرّف المهمة غير صالح.');
     }
-    if (body?.status !== 'done' && body?.status !== 'pending') {
-      return err(400, 'حالة المهمة غير صالحة (done أو pending).');
+    const wanted = body?.status;
+    const editText =
+      typeof body?.text === 'string' ? body.text.trim() : null;
+    if (
+      wanted !== 'done' &&
+      wanted !== 'pending' &&
+      wanted !== 'pending_review' &&
+      editText === null
+    ) {
+      return err(400, 'حالة المهمة غير صالحة (pending أو pending_review أو done).');
+    }
+    if (editText !== null && (!editText || editText.length > 2000)) {
+      return err(400, 'نص المهمة غير صالح (1-2000 حرف).');
     }
     const task = await store.getRoomTask(roomId, taskId);
     if (!task) return err(404, 'المهمة غير موجودة.');
-    if (task.data.assigneeUid !== uid) {
-      return err(403, 'هذه المهمة ليست لك — صاحبها فقط يغيّر حالتها.');
+    const current =
+      task.data.status === 'done'
+        ? 'done'
+        : task.data.status === 'pending_review'
+          ? 'pending_review'
+          : 'pending';
+    const isAssignee = task.data.assigneeUid === uid;
+    const isSource = task.data.sourceUid === uid;
+    if (!isAssignee && !isSource) {
+      return err(403, 'هذه المهمة ليست لك — صاحبها أو مصدرها فقط يغيّر حالتها.');
     }
-    const status = body.status;
-    const patch: Record<string, unknown> = {
-      status,
-      doneAt: status === 'done' ? new Date(nowMs) : null,
-      updatedAt: new Date(nowMs),
-    };
+    let patch: Record<string, unknown> | null = null;
+    let notify: {
+      event: 'task.review_requested' | 'task.review_decided' | 'task.updated';
+      recipientUid: string;
+      decision?: 'approved' | 'rejected';
+    } | null = null;
+    if (editText !== null && wanted === undefined) {
+      // Source edits the task itself (Ali): text only, status
+      // untouched; a done task is closed history, not editable.
+      if (!isSource) {
+        return err(403, 'مصدر المهام فقط يعدّل نص المهمة.');
+      }
+      if (current === 'done') return err(409, 'المهمة منجزة ولا تُعدَّل.');
+      patch = { text: editText, updatedAt: new Date(nowMs) };
+      notify = {
+        event: 'task.updated',
+        recipientUid: String(task.data.assigneeUid ?? ''),
+      };
+    } else if (isAssignee && (wanted === 'pending_review' || wanted === 'done')) {
+      // Request completion (legacy 'done' from an assignee means the
+      // same request — direct closing no longer exists).
+      if (current === 'done') return err(409, 'المهمة منجزة أصلاً.');
+      if (current === 'pending_review') {
+        return err(409, 'طلب الإنجاز مرسل أصلاً وبانتظار مصدر المهام.');
+      }
+      patch = {
+        status: 'pending_review',
+        reviewRequestedAt: new Date(nowMs),
+        reviewedAt: null,
+        doneAt: null,
+        updatedAt: new Date(nowMs),
+      };
+      notify = {
+        event: 'task.review_requested',
+        recipientUid: String(task.data.sourceUid ?? ''),
+      };
+    } else if (isAssignee && wanted === 'pending') {
+      if (current === 'pending') return err(409, 'المهمة قيد التنفيذ أصلاً.');
+      // Withdraw a review request, or reopen a done task.
+      patch = {
+        status: 'pending',
+        reviewRequestedAt: null,
+        reviewedAt: null,
+        doneAt: null,
+        updatedAt: new Date(nowMs),
+      };
+    } else if (isSource && wanted === 'done') {
+      if (current !== 'pending_review') {
+        return err(409, 'لا طلب إنجاز بانتظار الاعتماد لهذه المهمة.');
+      }
+      patch = {
+        status: 'done',
+        doneAt: new Date(nowMs),
+        reviewedAt: new Date(nowMs),
+        updatedAt: new Date(nowMs),
+      };
+      notify = {
+        event: 'task.review_decided',
+        recipientUid: String(task.data.assigneeUid ?? ''),
+        decision: 'approved',
+      };
+    } else if (isSource && wanted === 'pending') {
+      if (current !== 'pending_review') {
+        return err(409, 'لا طلب إنجاز بانتظار الاعتماد لهذه المهمة.');
+      }
+      patch = {
+        status: 'pending',
+        reviewRequestedAt: null,
+        reviewedAt: new Date(nowMs),
+        doneAt: null,
+        updatedAt: new Date(nowMs),
+      };
+      notify = {
+        event: 'task.review_decided',
+        recipientUid: String(task.data.assigneeUid ?? ''),
+        decision: 'rejected',
+      };
+    }
+    if (!patch) return err(409, 'هذا الانتقال غير مسموح لحالة المهمة الحالية.');
     const ok = await store.patchRoomTask(roomId, taskId, patch);
     if (!ok) return err(503, 'تعذر تحديث المهمة حالياً.');
+    const updated = roomTaskRecord({
+      id: taskId,
+      data: { ...task.data, ...patch },
+    });
+    // Best-effort notify: a webhook failure never undoes the
+    // transition (the panel/API state is the truth).
+    let notified = 0;
+    if (notify && notify.recipientUid) {
+      try {
+        const roomName =
+          typeof room.data.name === 'string' ? room.data.name : '';
+        const result = await fanOutTaskEventWebhooks(
+          store,
+          deps.kv,
+          roomId,
+          roomName,
+          notify.event,
+          updated,
+          notify.recipientUid,
+          { nowMs, deliverFetch: deps.deliverFetch, sleep: deps.sleep },
+          notify.decision
+        );
+        notified = result.delivered;
+      } catch {
+        notified = 0;
+      }
+    }
     return {
       status: 200,
-      payload: {
-        ok: true,
-        task: roomTaskRecord({
-          id: taskId,
-          data: { ...task.data, ...patch },
-        }),
-      },
+      payload: { ok: true, task: updated, notified },
     };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحديث المهمة حالياً.');

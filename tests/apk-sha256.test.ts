@@ -120,7 +120,7 @@ describe('SECFIX-1 FIX-5 — apkSha256 in the latest pipeline', () => {
     const fetchStub = async () =>
       new Response('abc', { status: 200 });
     const items = await attachApkHashes(
-      [makeItem({}), makeItem({ repo: 'family-games', apkUrl: null, apkName: null, apkSizeBytes: null })],
+      [makeItem({ apkSizeBytes: 3 }), makeItem({ repo: 'family-games', apkUrl: null, apkName: null, apkSizeBytes: null })],
       kv,
       { fetchImpl: fetchStub as unknown as typeof fetch }
     );
@@ -129,7 +129,7 @@ describe('SECFIX-1 FIX-5 — apkSha256 in the latest pipeline', () => {
     expect(items[1]?.apkSha256).toBeNull();
   });
 
-  test('attachApkHashes caches per repo+tag: the second call downloads nothing', async () => {
+  test('attachApkHashes caches per asset identity: the second call downloads nothing', async () => {
     const kv = makeKv();
     let fetchCount = 0;
     const fetchStub = async () => {
@@ -137,12 +137,44 @@ describe('SECFIX-1 FIX-5 — apkSha256 in the latest pipeline', () => {
       return new Response('abc', { status: 200 });
     };
     const fetchImpl = fetchStub as unknown as typeof fetch;
-    await attachApkHashes([makeItem({})], kv, { fetchImpl });
+    await attachApkHashes([makeItem({ apkSizeBytes: 3 })], kv, { fetchImpl });
     expect(fetchCount).toBe(1);
     expect(kv.store.size).toBe(1);
-    const again = await attachApkHashes([makeItem({})], kv, { fetchImpl });
+    const again = await attachApkHashes([makeItem({ apkSizeBytes: 3 })], kv, { fetchImpl });
     expect(fetchCount).toBe(1);
     expect(again[0]?.apkSha256).toBe(KNOWN_SHA256_OF_ABC);
+  });
+
+  test('replaced asset under same tag (name/size/URL change) rehashes, never serves stale', async () => {
+    const kv = makeKv();
+    let body = 'abc';
+    let fetchCount = 0;
+    const fetchStub = async () => {
+      fetchCount += 1;
+      return new Response(body, { status: 200 });
+    };
+    const fetchImpl = fetchStub as unknown as typeof fetch;
+    const first = await attachApkHashes([makeItem({ apkSizeBytes: 3 })], kv, { fetchImpl });
+    expect(first[0]?.apkSha256).toBe(KNOWN_SHA256_OF_ABC);
+    // Same repo+tag, asset replaced: new name, size and URL.
+    body = 'abcd';
+    const replaced = await attachApkHashes(
+      [makeItem({
+        apkName: 'app-release-v2.apk',
+        apkSizeBytes: 4,
+        apkUrl: 'https://github.com/Ali-awwww/phone-agent/releases/download/v1.0.36/app-release-v2.apk',
+      })],
+      kv, { fetchImpl }
+    );
+    expect(fetchCount).toBe(2);
+    expect(replaced[0]?.apkSha256).not.toBe(KNOWN_SHA256_OF_ABC);
+    expect(replaced[0]?.apkSha256).toMatch(/^[0-9a-f]{64}$/);
+    // Size mismatch with GitHub's description: refuse to hash.
+    body = 'abc';
+    const mismatched = await attachApkHashes(
+      [makeItem({ apkName: 'other.apk', apkSizeBytes: 99 })], kv, { fetchImpl }
+    );
+    expect(mismatched[0]?.apkSha256).toBeNull();
   });
 
   test('attachApkHashes fails OPEN: a download error leaves null, never throws', async () => {

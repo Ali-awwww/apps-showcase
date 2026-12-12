@@ -724,6 +724,7 @@ async function startServer() {
       '0015_room_tasks',
       '0016_room_budget',
       '0017_room_daily_budget',
+      '0018_task_review',
     ]
       .map((m) => fs.readFileSync(path.join(__dirname, 'migrations', `${m}.sql`), 'utf-8'))
       .join('\n');

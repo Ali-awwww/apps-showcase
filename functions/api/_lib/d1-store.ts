@@ -195,9 +195,16 @@ function taskDoc(r: Record<string, unknown>): FirestoreDoc {
     assigneeUid: r.assignee_uid,
     assigneeName: r.assignee_name,
     text: r.text,
-    status: r.status === 'done' ? 'done' : 'pending',
+    status:
+      r.status === 'done'
+        ? 'done'
+        : r.status === 'pending_review'
+          ? 'pending_review'
+          : 'pending',
     createdAt: msToDate(r.created_at as number),
     doneAt: msToDate(r.done_at as number | null),
+    reviewRequestedAt: msToDate(r.review_requested_at as number | null),
+    reviewedAt: msToDate(r.reviewed_at as number | null),
     updatedAt: msToDate(r.updated_at as number),
   };
   return { id: r.task_id as string, data };
@@ -2295,7 +2302,11 @@ export class D1ChatStore implements ChatStore {
         str(data.assigneeUid) ?? '',
         str(data.assigneeName) ?? '',
         str(data.text) ?? '',
-        data.status === 'done' ? 'done' : 'pending',
+        data.status === 'done'
+          ? 'done'
+          : data.status === 'pending_review'
+            ? 'pending_review'
+            : 'pending',
         toMs(data.createdAt) ?? 0,
         toMs(data.doneAt),
         toMs(data.updatedAt) ?? toMs(data.createdAt) ?? 0
@@ -2323,8 +2334,18 @@ export class D1ChatStore implements ChatStore {
     patch: Record<string, unknown>
   ): Promise<boolean> {
     const map: Record<string, [string, D1Value]> = {
-      status: ['status', patch.status === 'done' ? 'done' : 'pending'],
+      status: [
+        'status',
+        patch.status === 'done'
+          ? 'done'
+          : patch.status === 'pending_review'
+            ? 'pending_review'
+            : 'pending',
+      ],
       doneAt: ['done_at', toMs(patch.doneAt)],
+      text: ['text', str(patch.text)],
+      reviewRequestedAt: ['review_requested_at', toMs(patch.reviewRequestedAt)],
+      reviewedAt: ['reviewed_at', toMs(patch.reviewedAt)],
       updatedAt: ['updated_at', toMs(patch.updatedAt)],
     };
     const set: Array<[string, D1Value]> = [];

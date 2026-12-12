@@ -1,8 +1,9 @@
-import { ArrowRight, Check, ClipboardList, Clock, RotateCcw } from 'lucide-react';
+import { ArrowRight, Check, ClipboardList, Clock, Hourglass, Pencil, RotateCcw, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { RoomTaskRecord, RoomTasksResult } from '../services/rooms';
 
-type Filter = 'all' | 'pending' | 'done';
+type Filter = 'all' | 'pending' | 'pending_review' | 'done';
+type TaskStatus = RoomTaskRecord['status'];
 
 function fmt(date: Date | null): string {
   if (!date) return '';
@@ -14,8 +15,12 @@ function fmt(date: Date | null): string {
   });
 }
 
-function StatusPill({ status }: { status: 'pending' | 'done' }) {
-  return status === 'done' ? (
+function StatusPill({ status }: { status: TaskStatus }) {
+  return status === 'pending_review' ? (
+    <span className="inline-flex items-center gap-1 rounded-full bg-sky-400/15 border border-sky-400/40 px-2 py-0.5 text-[11px] font-bold text-sky-200 shrink-0">
+      <Hourglass className="w-3 h-3" aria-hidden="true" /> بانتظار الاعتماد
+    </span>
+  ) : status === 'done' ? (
     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 border border-emerald-400/40 px-2 py-0.5 text-[11px] font-bold text-emerald-200 shrink-0">
       <Check className="w-3 h-3" aria-hidden="true" /> منجزة
     </span>
@@ -43,7 +48,9 @@ function TaskCard({
       className={`rounded-2xl border border-s-4 bg-[#071127] px-4 py-3.5 shadow-sm ${
         done
           ? 'border-emerald-400/25 border-s-emerald-400/70 opacity-80'
-          : 'border-sky-400/20 border-s-amber-400/80'
+          : task.status === 'pending_review'
+            ? 'border-sky-400/30 border-s-sky-400/80'
+            : 'border-sky-400/20 border-s-amber-400/80'
       }`}
     >
       <div className="flex items-center gap-2 flex-wrap">
@@ -94,7 +101,8 @@ export function RoomTasksPanel({
   isCreator,
   onClose,
   onRetry,
-  onToggle,
+  onAction,
+  onEdit,
 }: {
   data: RoomTasksResult | null;
   loading: boolean;
@@ -103,14 +111,18 @@ export function RoomTasksPanel({
   isCreator: boolean;
   onClose: () => void;
   onRetry: () => void;
-  onToggle: (task: RoomTaskRecord) => void;
+  onAction: (task: RoomTaskRecord, status: TaskStatus) => void;
+  onEdit: (task: RoomTaskRecord, text: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>('all');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState('');
   const my = useMemo(
     () =>
       data
         ? [
             ...data.myTasks.filter((t) => t.status === 'pending'),
+            ...data.myTasks.filter((t) => t.status === 'pending_review'),
             ...data.myTasks.filter((t) => t.status === 'done'),
           ]
         : [],
@@ -119,13 +131,15 @@ export function RoomTasksPanel({
   const all = useMemo(() => {
     if (!data?.allTasks) return null;
     const sorted = [
+      ...data.allTasks.filter((t) => t.status === 'pending_review'),
       ...data.allTasks.filter((t) => t.status === 'pending'),
       ...data.allTasks.filter((t) => t.status === 'done'),
     ];
     return filter === 'all' ? sorted : sorted.filter((t) => t.status === filter);
   }, [data, filter]);
   const pending = data?.myPendingCount ?? 0;
-  const myDone = data ? data.myTasks.length - pending : 0;
+  const myDone = data ? data.myTasks.filter((t) => t.status === 'done').length : 0;
+  const myReview = data ? data.myTasks.filter((t) => t.status === 'pending_review').length : 0;
 
   return (
     <div
@@ -150,6 +164,11 @@ export function RoomTasksPanel({
             <span className="rounded-full bg-amber-400/15 border border-amber-400/40 px-2.5 py-1 text-xs font-bold text-amber-200">
               {pending} قيد التنفيذ
             </span>
+            {myReview > 0 && (
+              <span className="rounded-full bg-sky-400/15 border border-sky-400/40 px-2.5 py-1 text-xs font-bold text-sky-200">
+                {myReview} بانتظار الاعتماد
+              </span>
+            )}
             <span className="rounded-full bg-emerald-400/15 border border-emerald-400/40 px-2.5 py-1 text-xs font-bold text-emerald-200">
               {myDone} منجزة
             </span>
@@ -203,22 +222,34 @@ export function RoomTasksPanel({
                           <button
                             type="button"
                             disabled={busyId === task.id}
-                            onClick={() => onToggle(task)}
+                            onClick={() =>
+                              onAction(
+                                task,
+                                task.status === 'pending'
+                                  ? 'pending_review'
+                                  : 'pending'
+                              )
+                            }
                             className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 disabled:opacity-50 ${
-                              task.status === 'done'
-                                ? 'border border-sky-400/40 bg-[#081530] text-sky-100'
-                                : 'bg-emerald-500/90 hover:bg-emerald-500 text-white'
+                              task.status === 'pending'
+                                ? 'bg-emerald-500/90 hover:bg-emerald-500 text-white'
+                                : 'border border-sky-400/40 bg-[#081530] text-sky-100'
                             }`}
                           >
-                            {task.status === 'done' ? (
+                            {task.status === 'pending' ? (
+                              <>
+                                <Check className="w-4 h-4" aria-hidden="true" />
+                                تمت — طلب اعتماد الإنجاز
+                              </>
+                            ) : task.status === 'pending_review' ? (
                               <>
                                 <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                                إعادة إلى قيد التنفيذ
+                                سحب طلب الاعتماد
                               </>
                             ) : (
                               <>
-                                <Check className="w-4 h-4" aria-hidden="true" />
-                                تم إنجازها
+                                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                                إعادة إلى قيد التنفيذ
                               </>
                             )}
                           </button>
@@ -242,6 +273,7 @@ export function RoomTasksPanel({
                         [
                           ['all', 'الكل'],
                           ['pending', 'قيد التنفيذ'],
+                          ['pending_review', 'بانتظار الاعتماد'],
                           ['done', 'منجزة'],
                         ] as Array<[Filter, string]>
                       ).map(([value, label]) => (
@@ -272,6 +304,78 @@ export function RoomTasksPanel({
                           key={task.id}
                           task={task}
                           meta={`على ${task.assigneeName}`}
+                          action={
+                            data.isTaskSource && task.status !== 'done' ? (
+                              <span className="inline-flex items-center gap-2 flex-wrap">
+                                {task.status === 'pending_review' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busyId === task.id}
+                                      onClick={() => onAction(task, 'done')}
+                                      className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 bg-emerald-500/90 hover:bg-emerald-500 text-white disabled:opacity-50"
+                                    >
+                                      <Check className="w-4 h-4" aria-hidden="true" />
+                                      اعتماد الإنجاز
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyId === task.id}
+                                      onClick={() => onAction(task, 'pending')}
+                                      className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 border border-rose-400/40 bg-rose-950/50 text-rose-100 disabled:opacity-50"
+                                    >
+                                      <X className="w-4 h-4" aria-hidden="true" />
+                                      رفض — إعادة للمكلّف
+                                    </button>
+                                  </>
+                                )}
+                                {editingId === task.id ? (
+                                  <span className="flex flex-col gap-2 w-full">
+                                    <textarea
+                                      value={editText}
+                                      onChange={(e) => setEditText(e.target.value)}
+                                      rows={4}
+                                      dir="auto"
+                                      className="w-full rounded-xl border border-sky-400/30 bg-[#050d20] px-3 py-2 text-[15px] leading-7 text-slate-50"
+                                    />
+                                    <span className="inline-flex gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={busyId === task.id || !editText.trim()}
+                                        onClick={() => {
+                                          onEdit(task, editText.trim());
+                                          setEditingId(null);
+                                        }}
+                                        className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold bg-sky-500/90 hover:bg-sky-500 text-white disabled:opacity-50"
+                                      >
+                                        حفظ التعديل
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingId(null)}
+                                        className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold border border-sky-400/40 text-sky-100"
+                                      >
+                                        إلغاء
+                                      </button>
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === task.id}
+                                    onClick={() => {
+                                      setEditingId(task.id);
+                                      setEditText(task.text);
+                                    }}
+                                    className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 border border-sky-400/40 bg-[#081530] text-sky-100 disabled:opacity-50"
+                                  >
+                                    <Pencil className="w-4 h-4" aria-hidden="true" />
+                                    تعديل المهمة
+                                  </button>
+                                )}
+                              </span>
+                            ) : undefined
+                          }
                         />
                       ))}
                     </ul>

@@ -14,11 +14,12 @@
 import type { FirestoreRestDeps } from './firestore-rest.ts';
 import { asStore, type ChatStore } from './chat-store.ts';
 import {
-  buildTaskCreatedPayload,
+  buildTaskWebhookPayload,
   buildWebhookPayload,
   deliverWebhookWithRetries,
   MAX_CONSECUTIVE_WEBHOOK_FAILURES,
   type TaskCreatedWebhookPayload,
+  type TaskWebhookEvent,
   type WebhookEventPayload,
   type WebhookPayload,
 } from './webhook-deliver.ts';
@@ -161,14 +162,41 @@ export async function fanOutTaskCreatedWebhooks(
 ): Promise<FanOutResult> {
   const store = asStore(storeOrRest);
   const nowMs = deps.nowMs ?? Date.now();
-  const payload = buildTaskCreatedPayload(roomId, roomName, task, nowMs);
+  return fanOutTaskEventWebhooks(
+    store, kv, roomId, roomName, 'task.created', task, task.assigneeUid, deps
+  );
+}
+
+// Completion approval (0018): one task event to ONE recipient's own
+// webhooks — review_requested to the source, review_decided to the
+// assignee. Dedupe key carries event + sentAt so a re-request after
+// a rejection is a fresh delivery, while retries of the same send
+// still dedupe.
+export async function fanOutTaskEventWebhooks(
+  storeOrRest: ChatStore | FirestoreRestDeps,
+  kv: any,
+  roomId: string,
+  roomName: string,
+  event: TaskWebhookEvent,
+  task: TaskCreatedWebhookPayload['task'],
+  recipientUid: string,
+  deps: FanOutDeps = {},
+  decision?: 'approved' | 'rejected'
+): Promise<FanOutResult> {
+  const store = asStore(storeOrRest);
+  const nowMs = deps.nowMs ?? Date.now();
+  const payload = buildTaskWebhookPayload(event, roomId, roomName, task, nowMs, decision);
   const targets: WebhookTarget[] = [];
-  const hooks = await store.listUserWebhooks(task.assigneeUid);
+  const hooks = await store.listUserWebhooks(recipientUid);
   for (const hook of hooks) {
-    const target = await webhookToTarget(store, hook, task.assigneeUid, roomId);
+    const target = await webhookToTarget(store, hook, recipientUid, roomId);
     if (target) targets.push(target);
   }
-  return deliverToTargets(store, kv, targets, payload, (t) => `webhook:task:${task.id}:${t.webhookId}`, deps, nowMs);
+  return deliverToTargets(
+    store, kv, targets, payload,
+    (t) => `webhook:task:${task.id}:${event}:${payload.sentAt}:${t.webhookId}`,
+    deps, nowMs
+  );
 }
 
 async function deliverToTargets(

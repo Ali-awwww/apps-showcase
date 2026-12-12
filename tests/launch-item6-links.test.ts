@@ -497,7 +497,7 @@ describe('ITEM6 — downloadVerified plumbing (server → client)', () => {
   test('attachApkHashes marks verified when the hash lands on an official URL', async () => {
     const kv = makeKv();
     const fetchStub = async () => new Response('abc', { status: 200 });
-    const items = await attachApkHashes([makeItem({})], kv, {
+    const items = await attachApkHashes([makeItem({ apkSizeBytes: 3 })], kv, {
       fetchImpl: fetchStub as unknown as typeof fetch,
     });
     expect(items[0]?.apkSha256).toBe(KNOWN_SHA256_OF_ABC);

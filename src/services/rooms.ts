@@ -2502,9 +2502,11 @@ export interface RoomTaskRecord {
   assigneeUid: string;
   assigneeName: string;
   text: string;
-  status: 'pending' | 'done';
+  status: 'pending' | 'pending_review' | 'done';
   createdAt: Date | null;
   doneAt: Date | null;
+  reviewRequestedAt: Date | null;
+  reviewedAt: Date | null;
 }
 
 export interface RoomTasksResult {
@@ -2513,6 +2515,7 @@ export interface RoomTasksResult {
   isTaskSource: boolean;
   myTasks: RoomTaskRecord[];
   myPendingCount: number;
+  reviewPendingCount: number;
   allTasks: RoomTaskRecord[] | null;
 }
 
@@ -2528,9 +2531,16 @@ function roomTaskFromPayload(raw: unknown): RoomTaskRecord | null {
     assigneeUid: typeof r.assigneeUid === 'string' ? r.assigneeUid : '',
     assigneeName: typeof r.assigneeName === 'string' ? r.assigneeName : '',
     text: typeof r.text === 'string' ? r.text : '',
-    status: r.status === 'done' ? 'done' : 'pending',
+    status:
+      r.status === 'done'
+        ? 'done'
+        : r.status === 'pending_review'
+          ? 'pending_review'
+          : 'pending',
     createdAt: toDateOrNull(r.createdAt),
     doneAt: r.status === 'done' ? toDateOrNull(r.doneAt) : null,
+    reviewRequestedAt: toDateOrNull(r.reviewRequestedAt),
+    reviewedAt: toDateOrNull(r.reviewedAt),
   };
 }
 
@@ -2561,6 +2571,10 @@ export async function listRoomTasks(
     myTasks: roomTaskListFromPayload(payload.myTasks),
     myPendingCount:
       typeof payload.myPendingCount === 'number' ? payload.myPendingCount : 0,
+    reviewPendingCount:
+      typeof payload.reviewPendingCount === 'number'
+        ? payload.reviewPendingCount
+        : 0,
     allTasks: Array.isArray(payload.allTasks)
       ? roomTaskListFromPayload(payload.allTasks)
       : null,
@@ -2570,7 +2584,7 @@ export async function listRoomTasks(
 export async function setRoomTaskStatus(
   roomId: string,
   taskId: string,
-  status: 'done' | 'pending',
+  status: 'done' | 'pending' | 'pending_review',
   deps?: ApiFetchDeps
 ): Promise<RoomTaskRecord> {
   const validRoomId = assertValidRoomId(roomId);
@@ -2582,6 +2596,28 @@ export async function setRoomTaskStatus(
   const payload = await apiFetch(
     `/api/rooms/${validRoomId}/tasks/${validTaskId}`,
     { method: 'PATCH', body: { status }, ...deps }
+  );
+  const task = roomTaskFromPayload(payload.task);
+  if (!task) throw new Error('تعذر تحديث المهمة حالياً.');
+  return task;
+}
+
+// Task source only (server-enforced): edit the task text.
+export async function updateRoomTaskText(
+  roomId: string,
+  taskId: string,
+  text: string,
+  deps?: ApiFetchDeps
+): Promise<RoomTaskRecord> {
+  const validRoomId = assertValidRoomId(roomId);
+  const validTaskId = taskId.trim();
+  if (!ROOM_CONSTRAINTS.idPattern.test(validTaskId)) {
+    throw new Error('معرّف المهمة غير صالح.');
+  }
+  requireAuth(deps);
+  const payload = await apiFetch(
+    `/api/rooms/${validRoomId}/tasks/${validTaskId}`,
+    { method: 'PATCH', body: { text }, ...deps }
   );
   const task = roomTaskFromPayload(payload.task);
   if (!task) throw new Error('تعذر تحديث المهمة حالياً.');

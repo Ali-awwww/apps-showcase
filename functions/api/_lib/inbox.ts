@@ -176,6 +176,17 @@ async function loadInboxRecord(
   return d1Record;
 }
 
+// Task events dedupe per (task, event, sentAt): the same task can
+// legitimately produce created + review_requested + decided (and a
+// re-request after rejection), while a retry of one send repeats
+// its sentAt and dedupes. Legacy task.created events stored under
+// the bare task id still match via the fallback below.
+export function taskEventDedupeId(payload: any): string | null {
+  if (!payload?.task || typeof payload.task.id !== 'string' || !payload.task.id) return null;
+  if (payload.event === 'task.created' && !payload.sentAt) return payload.task.id;
+  return `${payload.task.id}:${payload.event}:${payload.sentAt ?? ''}`;
+}
+
 function isValidPayload(payload: any): boolean {
   if (!payload || typeof payload !== 'object') return false;
   if (typeof payload.roomId !== 'string' || !payload.roomId) return false;
@@ -186,7 +197,12 @@ function isValidPayload(payload: any): boolean {
   // Room tasks (0015): the assignee's inbox receives task.created
   // through the same signed-webhook path; the task id is the dedupe
   // key, exactly like message.id for message.created.
-  if (payload.event === 'task.created') {
+  if (
+    payload.event === 'task.created' ||
+    payload.event === 'task.review_requested' ||
+    payload.event === 'task.review_decided' ||
+    payload.event === 'task.updated'
+  ) {
     if (!payload.task || typeof payload.task !== 'object') return false;
     return typeof payload.task.id === 'string' && Boolean(payload.task.id);
   }
@@ -274,7 +290,9 @@ export async function handleInboxReceive(
       return { status: 401, payload: { ok: false, error: 'التحقق من التوقيع فشل.' } };
     }
     const messageId = (
-      payload.event === 'task.created' ? payload.task.id : payload.message.id
+      String(payload.event).startsWith('task.')
+        ? taskEventDedupeId(payload)
+        : payload.message.id
     ) as string;
     const receivedAtMs = deps.nowMs ?? Date.now();
     const receivedAt = new Date(receivedAtMs);
@@ -447,7 +465,7 @@ export async function handleInboxRead(
         } catch {
           continue;
         }
-        const messageId = parsed?.event === 'task.created' ? parsed?.task?.id : parsed?.message?.id;
+        const messageId = String(parsed?.event ?? '').startsWith('task.') ? taskEventDedupeId(parsed) : parsed?.message?.id;
         if (typeof messageId !== 'string' || !messageId) continue;
         if (seenMessageIds.has(messageId)) continue;
         seenMessageIds.add(messageId);
@@ -476,7 +494,7 @@ export async function handleInboxRead(
           const ts =
             typeof parsed.receivedAt === 'string' ? Date.parse(parsed.receivedAt) : NaN;
           if (Number.isNaN(ts)) continue;
-          const messageId = parsed?.event === 'task.created' ? parsed?.task?.id : parsed?.message?.id;
+          const messageId = String(parsed?.event ?? '').startsWith('task.') ? taskEventDedupeId(parsed) : parsed?.message?.id;
           if (typeof messageId !== 'string' || !messageId) continue;
           if (seenMessageIds.has(messageId)) continue;
           const sortKey = eventSortKey(ts, messageId);
