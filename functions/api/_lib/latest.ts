@@ -1,3 +1,4 @@
+import { resolveKv } from './kv-d1.ts';
 // Shared "latest releases" helper — the single source of truth for both
 // GET /api/latest (used by the "ما الجديد" page) and the chat function
 // (functions/api/chat.ts). The server fetches, sorts and formats everything
@@ -298,7 +299,7 @@ interface ReleaseCacheStore {
   put(key: string, value: string, opts?: any): Promise<void>;
 }
 function makeReleaseCache(env: any): ReleaseCacheStore | undefined {
-  const kv = env?.VISITS_KV as ReleaseCacheStore | undefined;
+  const kv = resolveKv(env) as ReleaseCacheStore | undefined;
   const db = env?.CHAT_DB as
     | { prepare(sql: string): any }
     | undefined;

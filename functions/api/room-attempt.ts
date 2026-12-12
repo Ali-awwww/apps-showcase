@@ -1,3 +1,4 @@
+import { resolveKv } from './_lib/kv-d1.ts';
 // POST /api/room-attempt — server-side attempt limiting for the room-code
 // gate (SECFIX-1 FIX-1, F1 narrowed).
 //
@@ -179,7 +180,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 export async function onRequestPost(context: any): Promise<Response> {
-  const kv = context?.env?.VISITS_KV as RoomAttemptKv | undefined;
+  const kv = resolveKv(context?.env) as RoomAttemptKv | undefined;
   try {
     const body = (await context.request.json()) as {
       roomId?: unknown;

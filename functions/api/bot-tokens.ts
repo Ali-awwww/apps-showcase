@@ -13,6 +13,7 @@ import {
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './_lib/notify-guard.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 export const MAX_ACTIVE_BOT_TOKENS = 5;
 
@@ -205,7 +206,7 @@ export async function onRequestGet(context: any): Promise<Response> {
     result = await listMyBotTokens(
       context?.env,
       context?.request?.headers?.get('authorization'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل الرموز حالياً.' }, 500);

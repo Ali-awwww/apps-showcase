@@ -5,6 +5,7 @@ import {
   listRoomReports,
   submitRoomReport,
 } from '../../_lib/rooms-api.ts';
+import { resolveKv } from '../../_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -32,7 +33,7 @@ export async function onRequestPost(context: any): Promise<Response> {
       context?.params?.id ?? '',
       body,
       context?.request?.headers?.get('authorization'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر إرسال البلاغ حالياً.' }, 500);
@@ -47,7 +48,7 @@ export async function onRequestGet(context: any): Promise<Response> {
       context?.env,
       context?.params?.id ?? '',
       context?.request?.headers?.get('authorization'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل البلاغات حالياً.' }, 500);

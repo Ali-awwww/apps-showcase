@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { createRoom, listRooms } from './_lib/rooms-api.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -38,7 +39,7 @@ export async function onRequestGet(context: any): Promise<Response> {
       context?.env,
       url.searchParams.get('q'),
       limitRaw !== null ? Number(limitRaw) : undefined,
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل الغرف حالياً.' }, 500);
@@ -52,7 +53,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   try {
         if (!body) return jsonResponse({ ok: false, error: 'يرجى إرسال بيانات الغرفة بشكل صحيح.' }, 400);
     result = await createRoom(context?.env, body, authHeader(context), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر إنشاء الغرفة حالياً.' }, 500);

@@ -18,6 +18,7 @@ import {
   type GuardDeps,
 } from './notify-guard.ts';
 import type { FirestoreDoc } from './firestore-rest.ts';
+import { resolveKv } from './kv-d1.ts';
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
@@ -396,7 +397,7 @@ export async function getRoomVersion(
       typeof room.data.messagesVersion === 'number' ? room.data.messagesVersion : 0;
     let latestMessageId: string | null = null;
     let latestMessageTs: string | null = null;
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     if (kv && typeof kv.get === 'function') {
       try {
         const raw = await kv.get(`room-latest:${roomId}`);
@@ -569,7 +570,7 @@ export async function verifyRoomCode(
     if (!store) return err(503, 'الخدمة غير مهيأة حالياً.');
     const uid = await requireUid(authHeader, deps);
     if (!uid) return err(401, 'يلزم تسجيل الدخول أولاً.');
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     if (kv) {
       const rate = await checkCoarseRateLimit(
         kv,
@@ -842,7 +843,7 @@ export async function submitJoinRequest(
 
     // --- Path A: direct join by a valid code (D1–D9, D12) --------------
     if (code) {
-      const kv = deps.kv ?? env?.VISITS_KV;
+      const kv = deps.kv ?? resolveKv(env);
       if (kv) {
         const rate = await checkCoarseRateLimit(
           kv,

@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { getRoomInfo } from '../_lib/rooms-api.ts';
+import { resolveKv } from '../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -33,7 +34,7 @@ export async function onRequestGet(context: any): Promise<Response> {
   let result;
   try {
     result = await getRoomInfo(context?.env, context?.params?.id ?? '', {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل الغرفة حالياً.' }, 500);

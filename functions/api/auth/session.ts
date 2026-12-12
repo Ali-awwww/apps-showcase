@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { getAuthSession, rotateAuthSession } from '../_lib/auth-api.ts';
+import { resolveKv } from '../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -33,7 +34,7 @@ export async function onRequestGet(context: any): Promise<Response> {
   let result;
   try {
     result = await getAuthSession(context?.env, authHeader(context), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل الجلسة حالياً.' }, 500);
@@ -45,7 +46,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   let result;
   try {
     result = await rotateAuthSession(context?.env, authHeader(context), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تدوير الجلسة حالياً.' }, 500);

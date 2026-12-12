@@ -29,6 +29,7 @@ import {
   resolveChatStore,
   type GuardDeps,
 } from './notify-guard.ts';
+import { resolveKv } from './kv-d1.ts';
 
 export interface AccountApiResult {
   status: number;
@@ -251,7 +252,7 @@ export async function deleteOwnAccount(
     // on purpose: the cascade already succeeded.
     for (const m of userMessages) {
       await clearRoomLatestIfDeleted(
-        deps.kv ?? env?.VISITS_KV,
+        deps.kv ?? resolveKv(env),
         m.roomId,
         m.messageId
       );

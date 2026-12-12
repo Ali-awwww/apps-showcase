@@ -32,6 +32,7 @@ import {
 } from './notify-guard.ts';
 import { updateFirebaseAuthUserPassword } from './service-account.ts';
 import { isPublicHttpsWebhookUrl } from './webhook-deliver.ts';
+import { resolveKv } from './kv-d1.ts';
 
 // Stronger than the signup minimum (6, src/services/auth.ts
 // PASSWORD_CONSTRAINTS) — a creator-set agent password guards an
@@ -263,7 +264,7 @@ export async function changeAgentPassword(
         `كلمة السر يجب أن تكون بين ${AGENT_PASSWORD_MIN_LENGTH} و${AGENT_PASSWORD_MAX_LENGTH} حرفاً.`
       );
     }
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     if (kv) {
       const rate = await checkCoarseRateLimit(
         kv,

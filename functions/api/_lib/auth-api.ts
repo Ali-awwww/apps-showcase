@@ -11,6 +11,7 @@ import {
   type GuardDeps,
 } from './notify-guard.ts';
 import { randomBase64Url } from './rooms-api.ts';
+import { resolveKv } from './kv-d1.ts';
 
 const USERNAME_PATTERN = /^[\p{L}\p{N}_.-]{2,32}$/u;
 
@@ -122,7 +123,7 @@ export async function resolveUsername(
     // unlimited distinct usernames while blocking everyone else from
     // checking one popular name. Same shape as the read API's
     // lastpoll:<caller-hash> (ip: hashed, never stored raw).
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     if (kv) {
       const rateKey = deps.callerIp
         ? `resolve-username:${await sha256Hex(`ip:${deps.callerIp.trim()}`)}`

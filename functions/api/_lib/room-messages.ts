@@ -30,6 +30,7 @@ import {
 } from './notify-guard.ts';
 import { checkMembershipWithLeg } from './membership.ts';
 import { validMediaDurationSec } from './message-display.ts';
+import { resolveKv } from './kv-d1.ts';
 
 export interface RoomMessagesPageParams {
   roomId: string;
@@ -145,7 +146,7 @@ export async function fetchRoomMessagesPage(
     }
 
     // SPEC §3.3 — coarse rate limit (no per-request KV write counter).
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     if (kv) {
       const rateKey = `lastpoll:${await sha256Hex(
         caller.kind === 'bot-token'
@@ -671,7 +672,7 @@ async function beginWriteOp(
   if (!caller) {
     return { ok: false, result: writeError(401, WRITE_API_401) };
   }
-  const kv = deps.kv ?? env?.VISITS_KV;
+  const kv = deps.kv ?? resolveKv(env);
   // No KV bound: the rate limits cannot run — same rule as the read
   // path, which skips its coarse limit when kv is absent. In
   // production VISITS_KV is always bound.

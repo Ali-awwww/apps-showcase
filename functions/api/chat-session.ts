@@ -1,3 +1,4 @@
+import { resolveKv } from './_lib/kv-d1.ts';
 // POST /api/chat-session — delete one server-side chat session
 // (cycle 7: «محادثة جديدة» used to clear localStorage only, leaving the
 // 24h KV session behind; the next visit with the same id would have
@@ -66,7 +67,7 @@ export async function onRequestPost(context: any): Promise<Response> {
     return jsonResponse({ ok: false, error: 'معرّف الجلسة غير صالح.' }, 400);
   }
 
-  const kv = context?.env?.VISITS_KV;
+  const kv = resolveKv(context?.env);
   if (!kv || typeof kv.delete !== 'function') {
     return jsonResponse(
       { ok: false, error: 'خدمة الجلسات غير متاحة حالياً.' },

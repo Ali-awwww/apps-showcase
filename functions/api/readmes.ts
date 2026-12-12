@@ -7,6 +7,7 @@
 // on any failure it falls back to the direct GitHub fetch.
 
 import { APPS, GITHUB_OWNER, resolveRepoParam } from './_lib/latest.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 // Bump the cache key when the fetch logic changes: v1 entries were
 // poisoned by the missing-User-Agent bug (all 'error').
@@ -168,7 +169,7 @@ export async function onRequestGet(context: any): Promise<Response> {
   const selectApps = (apps: ServerReadmeItem[]): ServerReadmeItem[] =>
     requestedRepo ? apps.filter((a) => a.repo === requestedRepo) : apps;
 
-  const kv = context?.env?.VISITS_KV as
+  const kv = resolveKv(context?.env) as
     | {
         get(key: string): Promise<string | null>;
         put(key: string, value: string, opts?: any): Promise<void>;

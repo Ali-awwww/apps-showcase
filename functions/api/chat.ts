@@ -7,6 +7,7 @@ import {
   type LatestSnapshot,
 } from './_lib/latest.ts';
 import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 // Daily per-visitor question quota, enforced with the VISITS_KV
 // namespace. IPv6 visitors are counted
@@ -601,7 +602,7 @@ async function generateChatReplyRest(
 // hides the counter instead of showing a wrong one.
 export async function onRequestGet(context: any): Promise<Response> {
   const quota = await checkDailyQuestionQuota(
-    context?.env?.VISITS_KV,
+    resolveKv(context?.env),
     context?.request
   );
   if (quota.unavailable) {
@@ -662,7 +663,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   // Build the conversation history on the SERVER. The client sends only
   // its new message (+ a session id). Any 'assistant' message the client
   // tries to inject is dropped and never reaches the model.
-  const kv = context?.env?.VISITS_KV;
+  const kv = resolveKv(context?.env);
   const rawSessionId =
     typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
   const sessionId = isValidSessionId(rawSessionId) ? rawSessionId : null;
@@ -836,7 +837,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   // limit, answer with a polite message as a normal reply — not an error —
   // so the chat UI keeps working.
   const quota = await checkDailyQuestionQuota(
-    context?.env?.VISITS_KV,
+    resolveKv(context?.env),
     context?.request
   );
   if (quota.unavailable) {

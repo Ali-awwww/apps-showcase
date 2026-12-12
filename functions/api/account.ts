@@ -3,6 +3,7 @@
 // as dev/users/[uid].ts).
 
 import { deleteOwnAccount } from './_lib/account-api.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -24,7 +25,7 @@ export async function onRequestDelete(context: any): Promise<Response> {
   let result;
   try {
     result = await deleteOwnAccount(context?.env, authHeader(context), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse(

@@ -22,6 +22,7 @@ import {
   type GuardDeps,
 } from './_lib/notify-guard.ts';
 import { isPublicHttpsWebhookUrl } from './_lib/webhook-deliver.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -229,7 +230,7 @@ export async function onRequestGet(context: any): Promise<Response> {
     result = await listMyWebhooks(
       context?.env,
       context?.request?.headers?.get('authorization'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل الويبهوكات حالياً.' }, 500);

@@ -823,6 +823,7 @@ async function startServer() {
       '0010_inbox_records',
       '0011_release_cache',
       '0012_room_chat_mode',
+      '0013_kv_store',
     ]
       .map((m) => fs.readFileSync(path.join(__dirname, 'migrations', `${m}.sql`), 'utf-8'))
       .join('\n');

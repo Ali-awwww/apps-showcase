@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { deleteDevMessage } from '../../_lib/dev-api.ts';
+import { resolveKv } from '../../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -35,7 +36,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   try {
         if (!body) return jsonResponse({ ok: false, error: 'يرجى إرسال البيانات بشكل صحيح.' }, 400);
     result = await deleteDevMessage(context?.env, body, authHeader(context), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
     });
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر حذف الرسالة حالياً.' }, 500);

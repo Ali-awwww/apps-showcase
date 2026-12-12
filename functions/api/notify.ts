@@ -19,6 +19,7 @@ import {
 } from './_lib/notify-guard.ts';
 import { afterMessageWritten } from './_lib/after-message-written.ts';
 import { validMediaDurationSec } from './_lib/message-display.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -94,7 +95,7 @@ export async function handleNotify(
       return { status: 403, payload: { ok: false, error: 'لست عضواً معتمداً في هذه الغرفة.' } };
     }
 
-    const kv = deps.kv ?? env?.VISITS_KV;
+    const kv = deps.kv ?? resolveKv(env);
     // SPEC-WRITEAPI §8.1 — the post-write block now lives in the shared
     // helper (same dedupe key, same pointer, same fan-out). Observable
     // behaviour is unchanged: a fan-out backend failure still answers
@@ -183,7 +184,7 @@ export async function onRequestPost(context: any): Promise<Response> {
       context?.env,
       body,
       context?.request?.headers?.get('authorization'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     // REVIEW-FIX4 N1 — same defensive catch-all as the room-messages

@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { resolveUsername } from '../_lib/auth-api.ts';
+import { resolveKv } from '../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -41,7 +42,7 @@ export async function onRequestGet(context: any): Promise<Response> {
       headers?.get('x-forwarded-for')?.split(',')[0]?.trim() ||
       undefined;
     result = await resolveUsername(context?.env, url.searchParams.get('username'), {
-      kv: context?.env?.VISITS_KV,
+      kv: resolveKv(context?.env),
       callerIp,
     });
   } catch {

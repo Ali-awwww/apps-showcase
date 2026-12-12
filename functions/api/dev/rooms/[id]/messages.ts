@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { getDevRoomMessages } from '../../../_lib/dev-api.ts';
+import { resolveKv } from '../../../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -39,7 +40,7 @@ export async function onRequestGet(context: any): Promise<Response> {
       context?.params?.id ?? '',
       limitRaw !== null ? Number(limitRaw) : undefined,
       authHeader(context),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر تحميل رسائل الغرفة حالياً.' }, 500);

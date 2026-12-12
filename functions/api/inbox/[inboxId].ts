@@ -3,6 +3,7 @@
 // wrappers; the pure logic lives in _lib/inbox.ts so tests drive it
 // directly (same pattern as webhooks.ts / room-messages.ts).
 import { handleInboxRead, handleInboxReceive } from '../_lib/inbox.ts';
+import { resolveKv } from '../_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -34,7 +35,7 @@ export async function onRequestPost(context: any): Promise<Response> {
       rawBody,
       context?.request?.headers?.get('x-showcase-signature'),
       context?.request?.headers?.get('x-showcase-event'),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     // Defensive catch-all (see room-messages.ts): 500, never an
@@ -56,7 +57,7 @@ export async function onRequestGet(context: any): Promise<Response> {
       context?.env,
       inboxId,
       context?.request?.headers?.get('x-inbox-key'),
-      { kv: context?.env?.VISITS_KV },
+      { kv: resolveKv(context?.env) },
       context?.request?.headers?.get('authorization')
     );
   } catch {

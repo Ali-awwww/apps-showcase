@@ -16,6 +16,7 @@ import {
   verifyFirebaseIdToken,
   type GuardDeps,
 } from './notify-guard.ts';
+import { resolveKv } from './kv-d1.ts';
 
 export interface DevApiResult {
   status: number;
@@ -334,7 +335,7 @@ export async function deleteDevMessage(
     if (!ok) return err(503, 'تعذر حذف الرسالة حالياً.');
     // B1-R: the developer delete path also maintains the `room-latest`
     // pointer (same gap as handleDeleteMessage).
-    await clearRoomLatestIfDeleted(deps.kv ?? env?.VISITS_KV, roomId, messageId);
+    await clearRoomLatestIfDeleted(deps.kv ?? resolveKv(env), roomId, messageId);
     // F-QA2-1: bump the messages version (same gap as handleDeleteMessage).
     await bumpMessagesVersionBestEffort(store, roomId);
     const devUser = await store.getUser(uid);
@@ -763,7 +764,7 @@ export async function deleteDevUser(
     // purpose: the cascade already succeeded.
     for (const m of userMessages) {
       await clearRoomLatestIfDeleted(
-        deps.kv ?? env?.VISITS_KV,
+        deps.kv ?? resolveKv(env),
         m.roomId,
         m.messageId
       );

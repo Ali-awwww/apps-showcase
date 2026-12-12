@@ -3,6 +3,7 @@
 // room-messages.ts / inbox/[inboxId].ts).
 
 import { claimRoomIcon } from '../../_lib/rooms-api.ts';
+import { resolveKv } from '../../_lib/kv-d1.ts';
 
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -39,7 +40,7 @@ export async function onRequestPost(context: any): Promise<Response> {
       context?.params?.id ?? '',
       body,
       authHeader(context),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر حجز الأيقونة حالياً.' }, 500);

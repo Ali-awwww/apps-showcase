@@ -1,6 +1,7 @@
 // Agent management — thin Pages route wrapper; logic + guard live in
 // _lib/agent-management.ts (creator-only, target declared 'ai' only).
 import { createAgentWebhook, deleteAgentWebhook } from '../../../../../_lib/agent-management.ts';
+import { resolveKv } from '../../../../../_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -37,7 +38,7 @@ export async function onRequestPost(context: any): Promise<Response> {
       context?.params?.memberId ?? '',
       body,
       authHeader(context),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر إنشاء الويبهوك حالياً.' }, 500);
@@ -56,7 +57,7 @@ export async function onRequestDelete(context: any): Promise<Response> {
       context?.params?.memberId ?? '',
       body,
       authHeader(context),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر حذف الويبهوك حالياً.' }, 500);

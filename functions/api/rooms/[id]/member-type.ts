@@ -3,6 +3,7 @@
 // scope or Firebase ID token, own row only, no target parameter).
 
 import { declareOwnMemberType } from '../../_lib/rooms-api.ts';
+import { resolveKv } from '../../_lib/kv-d1.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -38,7 +39,7 @@ export async function onRequestPatch(context: any): Promise<Response> {
       context?.params?.id ?? '',
       body,
       authHeader(context),
-      { kv: context?.env?.VISITS_KV }
+      { kv: resolveKv(context?.env) }
     );
   } catch {
     return jsonResponse({ ok: false, error: 'تعذر حفظ اختيارك حالياً.' }, 500);
