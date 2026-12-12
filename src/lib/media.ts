@@ -525,6 +525,7 @@ export function uploadHttpError(status: number, serverError?: string): string {
   if (serverError) return serverError;
   if (status === 401) return 'انتهت جلسة تسجيل الدخول — سجّل الدخول من جديد ثم أعد المحاولة.';
   if (status === 403) return NON_MEMBER_UPLOAD_ERROR;
+  if (status === 409) return 'حدث تعارض أثناء رفع الملف — حاول مرة أخرى.';
   if (status === 413) return 'الملف كبير جداً للرفع على هذا الاتصال — اختر ملفاً أصغر.';
   if (status === 429) return 'رفعت ملفات كثيرة في وقت قصير — انتظر قليلاً ثم حاول مرة أخرى.';
   if (status >= 500) return 'خادم التخزين لا يستجيب حالياً — حاول مرة أخرى بعد قليل.';
@@ -589,8 +590,19 @@ async function proxyUploadOnce(params: {
 }
 
 
+// Statuses worth one automatic retry: network drop/timeout (no
+// status), storage 5xx, and 409 conflict (duplicate object name —
+// the server already retries once under a fresh name; a client
+// retry is the second line of defence and mints a new server-side
+// name). Other 4xx verdicts are never retried.
+export function isRetryableUploadStatus(status: unknown): boolean {
+  return status === undefined || status === 409 ||
+    (typeof status === 'number' && status >= 500);
+}
+
 // One automatic retry on transient failures (network drop, timeout,
-// storage 5xx) with a fresh token; never retry 4xx verdicts.
+// storage 5xx, 409 conflict) with a fresh token; never retry other
+// 4xx verdicts.
 async function defaultProxyUploadObject(params: {
   bucket: string; path: string; file: Blob; contentType: string;
   onProgress?: (percent: number) => void; roomId?: string; fileName?: string;
@@ -599,8 +611,7 @@ async function defaultProxyUploadObject(params: {
     return await proxyUploadOnce(params);
   } catch (err) {
     const status = (err as any)?.status;
-    const msg = err instanceof Error ? err.message : '';
-    const transient = status === undefined || status >= 500;
+    const transient = isRetryableUploadStatus(status);
     if (!transient || !params.roomId) throw err;
     params.onProgress?.(0);
     await new Promise((r) => setTimeout(r, 1500));
@@ -626,6 +637,16 @@ async function defaultSupabaseUploadObject(params: {
 
   if (error) {
     const rawMsg = error.message || '';
+    // 409 duplicate object name (upsert:false): Arabic, retryable —
+    // never surface the raw English storage message.
+    if (
+      (error as any).statusCode === '409' ||
+      (error as any).status === 409 ||
+      rawMsg.toLowerCase().includes('already exists') ||
+      rawMsg.toLowerCase().includes('duplicate')
+    ) {
+      throw new Error('حدث تعارض أثناء رفع الملف — حاول مرة أخرى.');
+    }
     if (
       rawMsg.toLowerCase().includes('bucket') ||
       rawMsg.toLowerCase().includes('not found')

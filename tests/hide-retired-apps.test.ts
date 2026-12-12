@@ -62,8 +62,10 @@ const LATEST_LIB_SOURCE = readFileSync(
   new URL('../functions/api/_lib/latest.ts', import.meta.url),
   'utf8'
 );
+// Hardening cycle: README fetching (and its cache key) moved to the
+// shared _lib/readmes.ts so the chat assistant reuses it server-side.
 const READMES_SOURCE = readFileSync(
-  new URL('../functions/api/readmes.ts', import.meta.url),
+  new URL('../functions/api/_lib/readmes.ts', import.meta.url),
   'utf8'
 );
 

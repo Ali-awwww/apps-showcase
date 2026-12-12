@@ -39,8 +39,16 @@
 export const RELEASES_DEFAULT_LIMIT = 10;
 export const RELEASES_MAX_LIMIT = 30;
 export const RELEASES_DEFAULT_PAGE = 1;
+// Hardening (Konan): page/excludeTag feed the cache key, so both are
+// bounded here (and again in getRepoReleases) — see latest.ts.
+export { RELEASES_MAX_PAGE } from './_lib/latest.ts';
 
-import { getRepoReleases, resolveRepoParam } from './_lib/latest.ts';
+import {
+  getRepoReleases,
+  normalizeExcludeTag,
+  RELEASES_MAX_PAGE,
+  resolveRepoParam,
+} from './_lib/latest.ts';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -64,7 +72,9 @@ export async function onRequestGet(context: any): Promise<Response> {
     // repos still 400 here, before any fetch. The raw repo name is
     // what reaches getRepoReleases, exactly as before.
     const repoParam = (url.searchParams.get('repo') ?? '').trim();
-    const repo = resolveRepoParam(repoParam);
+    // Bounded input: no showcase repo name/slug exceeds 64 chars.
+    const repo =
+      repoParam.length <= 64 ? resolveRepoParam(repoParam) : null;
     if (!repo) {
       return jsonResponse(
         { ok: false, error: 'يرجى تحديد تطبيق صحيح من تطبيقات المنصة.' },
@@ -92,17 +102,30 @@ export async function onRequestGet(context: any): Promise<Response> {
       pageParam === null || pageParam.trim() === ''
         ? NaN
         : Number(pageParam);
+    // Hardening (Konan): page is also capped from above — it is
+    // part of the cache key, so an unbounded page minted unbounded
+    // cache entries and GitHub fetches.
     const page = Number.isFinite(pageRaw)
-      ? Math.max(1, Math.floor(pageRaw))
+      ? Math.min(RELEASES_MAX_PAGE, Math.max(1, Math.floor(pageRaw)))
       : RELEASES_DEFAULT_PAGE;
     // Cycle 11, 454: `?excludeTag=` — the current (latest) tag to
     // exclude server-side, so page 1 returns `limit` PREVIOUS
     // releases. Empty/missing = no exclusion (old behaviour).
+    // Hardening (Konan): a present-but-implausible tag (overlong or
+    // outside the git-tag charset) is rejected, never interpolated
+    // into a cache key.
     const excludeTagParam = url.searchParams.get('excludeTag');
-    const excludeTag =
-      excludeTagParam !== null && excludeTagParam.trim() !== ''
-        ? excludeTagParam.trim()
-        : undefined;
+    let excludeTag: string | undefined;
+    if (excludeTagParam !== null && excludeTagParam.trim() !== '') {
+      const normalized = normalizeExcludeTag(excludeTagParam);
+      if (!normalized) {
+        return jsonResponse(
+          { ok: false, error: 'يرجى تحديد إصدار صحيح.' },
+          400
+        );
+      }
+      excludeTag = normalized;
+    }
     const result = await getRepoReleases(
       context?.env,
       repo,

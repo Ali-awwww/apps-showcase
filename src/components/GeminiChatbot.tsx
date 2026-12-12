@@ -7,9 +7,8 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { APPS_CATALOG } from '../data/apps';
-import { buildAppsContextPayload } from '../services/chatContext';
 import {
   DAILY_QUESTION_LIMIT,
   parseChatResponse,
@@ -371,10 +370,11 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
     };
   }, [isOpen, isMinimized]);
 
-  const appsContext = useMemo(
-    () => buildAppsContextPayload(releases, readmes),
-    [releases, readmes]
-  );
+  // Hardening: app context is built server-side; the client sends
+  // only the message + session id (releases/readmes props are kept
+  // for call-site compatibility and no longer sent).
+  void releases;
+  void readmes;
 
   useEffect(() => {
     if (isOpen && !isMinimized) {
@@ -405,7 +405,6 @@ export function GeminiChatbot({ releases, readmes, route }: GeminiChatbotProps) 
         body: JSON.stringify({
           sessionId,
           message: textToSend,
-          appsContext,
         }),
       });
 

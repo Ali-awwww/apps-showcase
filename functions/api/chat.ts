@@ -1,11 +1,16 @@
 import {
-  ALLOWED_REPOS,
+  APPS,
   buildLatestFactsBlock,
   buildLatestJsonTable,
   formatSizeBytes,
   getLatestReleases,
   type LatestSnapshot,
 } from './_lib/latest.ts';
+import {
+  digestReadmeMarkdown,
+  getServerReadmes,
+  type ServerReadmeItem,
+} from './_lib/readmes.ts';
 import { MODEL_FALLBACK_CHAIN } from './_lib/assistant-config.ts';
 import {
   releaseKvCounter,
@@ -26,6 +31,23 @@ import {
 // shared NAT still shares the 20/day IP quota — noted as a limitation).
 const DAILY_QUESTIONS_PER_VISITOR = 20;
 const RATE_LIMIT_TTL_SECONDS = 24 * 60 * 60;
+
+// Hardening (Konan): burst limit on top of the daily quota — at
+// most 10 questions per visitor per 10 minutes, so the whole daily
+// allowance (and 4 Gemini calls per question) cannot be fired in
+// one parallel burst. Same atomic reservation + refund pattern,
+// same fail-closed rule.
+export const BURST_QUESTIONS_PER_VISITOR = 10;
+const BURST_WINDOW_SECONDS = 10 * 60;
+
+// Hardening (Konan): input caps. The request body used to be parsed
+// unbounded (request.json()) before any field was sliced. The body
+// is now read with a hard byte cap (512 KB still accommodates an
+// old cached frontend sending the legacy appsContext payload, which
+// the server now ignores), and a single message over 2,000 chars is
+// rejected with 413 instead of being silently truncated.
+export const CHAT_MAX_BODY_BYTES = 512 * 1024;
+export const CHAT_MAX_MESSAGE_CHARS = 2000;
 
 function getClientIp(request: Request | undefined): string {
   const headers = request?.headers;
@@ -147,6 +169,82 @@ export async function refundDailyQuestionQuota(
   }
 }
 
+// Burst reservation: fixed 10-minute window per visitor IP.
+// Refunded with refundDailyQuestionQuota (same counter primitive).
+export async function reserveBurstQuestionQuota(
+  kv: any,
+  request: Request | undefined
+): Promise<QuotaCheck> {
+  try {
+    const ip = getClientIp(request);
+    if (!ip) {
+      return { allowed: false, unavailable: true, key: null, used: 0 };
+    }
+    const window = Math.floor(Date.now() / (BURST_WINDOW_SECONDS * 1000));
+    const key = `rate-burst:${normalizeClientIp(ip)}:${window}`;
+    const reserved = await reserveKvCounter(
+      kv,
+      key,
+      BURST_QUESTIONS_PER_VISITOR,
+      BURST_WINDOW_SECONDS
+    );
+    if (reserved === null) {
+      return {
+        allowed: false,
+        unavailable: false,
+        key,
+        used: BURST_QUESTIONS_PER_VISITOR,
+      };
+    }
+    return { allowed: true, unavailable: false, key, used: reserved - 1 };
+  } catch (err) {
+    console.warn('[Gemini Chat] Burst-limit reservation failed, failing closed:', err);
+    return { allowed: false, unavailable: true, key: null, used: 0 };
+  }
+}
+
+// Read a request body with a hard byte cap: returns the text, or
+// null when the body exceeds CHAT_MAX_BODY_BYTES. Streams when the
+// runtime exposes a body reader so an oversized upload is refused
+// without buffering it whole; falls back to text() + length check.
+export async function readChatBodyCapped(
+  request: any
+): Promise<string | null> {
+  const declared = Number(request?.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > CHAT_MAX_BODY_BYTES) {
+    return null;
+  }
+  const body = request?.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > CHAT_MAX_BODY_BYTES) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = await request.text();
+  return new TextEncoder().encode(text).byteLength > CHAT_MAX_BODY_BYTES
+    ? null
+    : text;
+}
+
 // Server-side chat sessions: the server alone builds the conversation
 // history. The client only sends its new message plus a session id; the
 // server loads the previous turns (its own issued replies included) from
@@ -258,6 +356,67 @@ interface AppContextSnapshot {
   isNew: boolean;
 }
 
+// Hardening (Konan): the assistant's app context is built entirely
+// server-side — catalog facts from APPS, README facts from the
+// server-fetched READMEs (same cache as /api/readmes), release
+// facts from getLatestReleases in the handler. The client-sent
+// `appsContext` is ignored: it used to let any visitor inject
+// forged descriptions/features/links into the system prompt.
+// Release fields stay null here; formatAppsContextJson prefers the
+// server snapshot whenever GitHub answered, and honestly reports
+// «قريباً» when it did not, instead of trusting client claims.
+export async function buildServerAppsContext(
+  env: any,
+  readmes?: ServerReadmeItem[]
+): Promise<AppContextSnapshot[]> {
+  let items = readmes;
+  if (!items) {
+    try {
+      items = (await getServerReadmes(env)).apps;
+    } catch {
+      items = [];
+    }
+  }
+  const byRepo = new Map(items.map((item) => [item.repo, item]));
+  return APPS.map((app) => {
+    const readme = byRepo.get(app.repo);
+    const ready = readme?.status === 'ready' && Boolean(readme.markdown);
+    const digest = ready
+      ? digestReadmeMarkdown(readme!.markdown!)
+      : { description: null, features: [], installUsage: null };
+    return {
+      repo: app.repo,
+      name: app.name,
+      category: app.category,
+      githubUrl: `https://github.com/Ali-awwww/${app.repo}`,
+      readmeStatus: ready
+        ? 'ready'
+        : readme?.status === 'not_found'
+          ? 'not_found'
+          : 'error',
+      readmeExists: ready,
+      readmeUrl: ready ? readme!.htmlUrl : null,
+      readmeDescription: digest.description,
+      readmeFeatures: digest.features,
+      readmeInstallUsage: digest.installUsage,
+      status: 'not_found',
+      tagName: null,
+      publishedAt: null,
+      formattedDate: null,
+      releaseBody: null,
+      apkUrl: null,
+      apkSizeBytes: null,
+      apkDownloadCount: null,
+      deltaUrl: null,
+      deltaName: null,
+      deltaSizeBytes: null,
+      webUrl: app.webUrl ?? null,
+      androidScheme: app.androidScheme ?? null,
+      isNew: false,
+    };
+  });
+}
+
 class GeminiHttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -285,8 +444,9 @@ function sanitizeText(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
-// Compact JSON table of the eight apps: README details (sent by the client)
-// merged with the server-side release facts (computed in _lib/latest.ts).
+// Compact JSON table of the eight apps: README details (fetched
+// server-side, see buildServerAppsContext) merged with the
+// server-side release facts (computed in _lib/latest.ts).
 // Structured data — not prose — so the model cannot garble numbers, dates
 // or times. Release fields always come from the server when available;
 // the client values are used only when the server could not fetch GitHub
@@ -384,8 +544,8 @@ export function formatAppsContextJson(
       releaseIsNew = false;
     }
 
-    // Web version / open-from-site come from the client payload in every
-    // branch (the server snapshot carries no catalog facts): an app has a
+    // Web version / open-from-site come from the server catalog in
+    // every branch: an app has a
     // web version only when its catalog entry has a webUrl, and it can be
     // opened from the site on Android only when it declares a scheme
     // (3 of 9 today — see src/data/apps.ts).
@@ -471,7 +631,7 @@ ${latestFactsBlock}
 جدول الإصدارات (بيانات منظمة، جميع الأوقات بتوقيت دمشق):
 ${latestJsonTable}
 
-بيانات التطبيقات الثمانية (جدول JSON: تفاصيل README.md من المتصفح + حقائق الإصدارات من الخادم):
+بيانات التطبيقات الثمانية (جدول JSON: تفاصيل README.md من الخادم + حقائق الإصدارات من الخادم):
 ${appsJsonTable}`;
 }
 
@@ -678,6 +838,10 @@ export async function onRequestPost(context: any): Promise<Response> {
     );
   }
 
+  // Hardening (Konan): bounded body read — an oversized payload is
+  // refused (413) before any JSON parsing, never buffered whole.
+  // `appsContext` may still arrive from an old cached frontend; it
+  // is ignored (context is built server-side below).
   let body: {
     sessionId?: unknown;
     message?: unknown;
@@ -685,12 +849,14 @@ export async function onRequestPost(context: any): Promise<Response> {
     appsContext?: unknown;
   };
   try {
-    body = (await context.request.json()) as {
-      sessionId?: unknown;
-      message?: unknown;
-      messages?: unknown;
-      appsContext?: unknown;
-    };
+    const rawBody = await readChatBodyCapped(context.request);
+    if (rawBody === null) {
+      return jsonResponse(
+        { error: 'حجم الرسالة كبير جداً. يرجى إرسال رسالة أقصر.' },
+        413
+      );
+    }
+    body = JSON.parse(rawBody) as typeof body;
   } catch {
     return jsonResponse(
       { error: 'يرجى إرسال نص الرسالة بشكل صحيح.' },
@@ -709,7 +875,13 @@ export async function onRequestPost(context: any): Promise<Response> {
   let history: ChatTurn[] = [];
   if (typeof body?.message === 'string') {
     // New format: single user message; history comes from the KV session.
-    const userText = sanitizeText(body.message, 2000);
+    if (body.message.trim().length > CHAT_MAX_MESSAGE_CHARS) {
+      return jsonResponse(
+        { error: 'الرسالة طويلة جداً — الحد الأقصى 2000 حرف.' },
+        413
+      );
+    }
+    const userText = sanitizeText(body.message, CHAT_MAX_MESSAGE_CHARS);
     if (!userText) {
       return jsonResponse(
         { error: 'يرجى إرسال نص الرسالة بشكل صحيح.' },
@@ -719,10 +891,11 @@ export async function onRequestPost(context: any): Promise<Response> {
     const previous = sessionId ? await loadChatSession(kv, sessionId) : [];
     history = [...previous, { role: 'user' as const, text: userText }];
   } else if (Array.isArray(body?.messages)) {
-    // Legacy format (older cached frontends): only the visitor's own
-    // messages are used; 'assistant' turns are discarded. Earlier user
-    // questions are folded into one context turn so the model still sees
-    // the thread, and no client-controlled model-role content is sent.
+    // Legacy format (older cached frontends). Hardening (Konan):
+    // client-supplied history is never trusted — only the LAST user
+    // message is taken as the current question; earlier turns and
+    // any 'assistant'/'system' entries are discarded outright, so a
+    // forged thread cannot steer the model.
     const userTexts = body.messages
       .slice(-20)
       .map((item) => {
@@ -730,10 +903,10 @@ export async function onRequestPost(context: any): Promise<Response> {
           return null;
         }
         const m = item as { role?: unknown; text?: unknown };
-        if (m.role !== 'user') {
+        if (m.role !== 'user' || typeof m.text !== 'string') {
           return null;
         }
-        return sanitizeText(m.text, 2000) || null;
+        return m.text.trim() || null;
       })
       .filter((t): t is string => t !== null);
     if (userTexts.length === 0) {
@@ -743,129 +916,19 @@ export async function onRequestPost(context: any): Promise<Response> {
       );
     }
     const current = userTexts[userTexts.length - 1];
-    const earlier = userTexts.slice(0, -1);
-    const combined =
-      earlier.length > 0
-        ? `أسئلة سابقة في هذه المحادثة:\n${earlier
-            .map((t, i) => `${i + 1}. ${t}`)
-            .join('\n')}\n\nالسؤال الحالي: ${current}`
-        : current;
-    history = [{ role: 'user' as const, text: combined }];
+    if (current.length > CHAT_MAX_MESSAGE_CHARS) {
+      return jsonResponse(
+        { error: 'الرسالة طويلة جداً — الحد الأقصى 2000 حرف.' },
+        413
+      );
+    }
+    history = [{ role: 'user' as const, text: current }];
   } else {
     return jsonResponse(
       { error: 'يرجى إرسال نص الرسالة بشكل صحيح.' },
       400
     );
   }
-
-  const rawContext = Array.isArray(body?.appsContext) ? body.appsContext : [];
-  const sanitizedContext: AppContextSnapshot[] = rawContext
-    .slice(0, 10)
-    .map((item) => {
-      if (!item || typeof item !== 'object') {
-        return null;
-      }
-      const c = item as Record<string, unknown>;
-      const repo = sanitizeText(c.repo, 80);
-      if (!ALLOWED_REPOS.has(repo)) {
-        return null;
-      }
-
-      const statusRaw = c.status;
-      const status: AppContextSnapshot['status'] =
-        statusRaw === 'ready' ||
-        statusRaw === 'not_found' ||
-        statusRaw === 'loading' ||
-        statusRaw === 'error'
-          ? statusRaw
-          : 'not_found';
-
-      const readmeStatusRaw = c.readmeStatus;
-      const readmeStatus: AppContextSnapshot['readmeStatus'] =
-        readmeStatusRaw === 'ready' ||
-        readmeStatusRaw === 'not_found' ||
-        readmeStatusRaw === 'loading' ||
-        readmeStatusRaw === 'error'
-          ? readmeStatusRaw
-          : 'not_found';
-
-      const readmeFeatures = Array.isArray(c.readmeFeatures)
-        ? c.readmeFeatures
-            .slice(0, 20)
-            .map((f) => sanitizeText(f, 300))
-            .filter(Boolean)
-        : [];
-      
-      return {
-        repo,
-        name: sanitizeText(c.name, 120),
-        category: sanitizeText(c.category, 60),
-        githubUrl: `https://github.com/Ali-awwww/${repo}`,
-        readmeStatus,
-        readmeExists: Boolean(c.readmeExists),
-        readmeUrl:
-          typeof c.readmeUrl === 'string' && c.readmeUrl.startsWith('https://')
-            ? c.readmeUrl.slice(0, 500)
-            : null,
-        readmeDescription: c.readmeDescription
-          ? sanitizeText(c.readmeDescription, 1200)
-          : null,
-        readmeFeatures,
-        readmeInstallUsage: c.readmeInstallUsage
-          ? sanitizeText(c.readmeInstallUsage, 2500)
-          : null,
-        status,
-        tagName: c.tagName ? sanitizeText(c.tagName, 100) : null,
-        publishedAt: c.publishedAt ? sanitizeText(c.publishedAt, 80) : null,
-        formattedDate: c.formattedDate
-          ? sanitizeText(c.formattedDate, 100)
-          : null,
-        releaseBody: c.releaseBody ? sanitizeText(c.releaseBody, 2500) : null,
-        apkUrl:
-          typeof c.apkUrl === 'string' && c.apkUrl.startsWith('https://')
-            ? c.apkUrl.slice(0, 500)
-            : null,
-        // Cycle 6 (256/289/290): sizes, delta and web/open-app facts.
-        // Numbers are accepted only when finite and non-negative;
-        // URLs only when https. A forged payload can at worst make the
-        // model state a wrong size — it can never inject a link outside
-        // the https check, and the server release facts override these
-        // whenever the server fetched GitHub successfully.
-        apkSizeBytes:
-          typeof c.apkSizeBytes === 'number' &&
-          Number.isFinite(c.apkSizeBytes) &&
-          c.apkSizeBytes >= 0
-            ? c.apkSizeBytes
-            : null,
-        apkDownloadCount:
-          typeof c.apkDownloadCount === 'number' &&
-          Number.isFinite(c.apkDownloadCount) &&
-          c.apkDownloadCount >= 0
-            ? c.apkDownloadCount
-            : null,
-        deltaUrl:
-          typeof c.deltaUrl === 'string' &&
-          c.deltaUrl.startsWith('https://')
-            ? c.deltaUrl.slice(0, 500)
-            : null,
-        deltaName: c.deltaName ? sanitizeText(c.deltaName, 200) : null,
-        deltaSizeBytes:
-          typeof c.deltaSizeBytes === 'number' &&
-          Number.isFinite(c.deltaSizeBytes) &&
-          c.deltaSizeBytes >= 0
-            ? c.deltaSizeBytes
-            : null,
-        webUrl:
-          typeof c.webUrl === 'string' && c.webUrl.startsWith('https://')
-            ? c.webUrl.slice(0, 500)
-            : null,
-        androidScheme: c.androidScheme
-          ? sanitizeText(c.androidScheme, 80)
-          : null,
-        isNew: Boolean(c.isNew),
-      };
-    })
-    .filter((item): item is AppContextSnapshot => item !== null);
 
   // Daily per-visitor quota (20 questions/day/IP). One unit is
   // reserved atomically BEFORE the Gemini call below and refunded
@@ -876,8 +939,28 @@ export async function onRequestPost(context: any): Promise<Response> {
   // answering without counting. Over the limit, answer with a
   // polite message as a normal reply — not an error — so the chat
   // UI keeps working.
+  // Burst limit first, so a burst refusal never consumes the
+  // daily allowance; refunded again if the daily check refuses.
+  const burst = await reserveBurstQuestionQuota(kv, context?.request);
+  if (burst.unavailable) {
+    return jsonResponse(
+      { error: 'المساعد مشغول مؤقتاً، يرجى المحاولة بعد قليل.' },
+      503
+    );
+  }
+  if (!burst.allowed) {
+    return jsonResponse(
+      {
+        error:
+          'أرسلت أسئلة كثيرة في وقت قصير — انتظر قليلاً ثم حاول مرة أخرى.',
+        rateLimited: true,
+      },
+      429
+    );
+  }
   const quota = await reserveDailyQuestionQuota(kv, context?.request);
   if (quota.unavailable) {
+    await refundDailyQuestionQuota(kv, burst.key);
     return jsonResponse(
       {
         error:
@@ -887,6 +970,7 @@ export async function onRequestPost(context: any): Promise<Response> {
     );
   }
   if (!quota.allowed) {
+    await refundDailyQuestionQuota(kv, burst.key);
     // Cycle 9, (ح5) 401: the client used to see this reply as a
     // normal answer — `rateLimited` never reached src/ (grep = 0) —
     // so a visitor at the limit saw a polite reply and could keep
@@ -915,8 +999,11 @@ export async function onRequestPost(context: any): Promise<Response> {
     // still refunds the reserved quota unit (catch below).
     const latestSnapshot = await getLatestReleases(context?.env);
 
+    // Context built server-side (catalog + server-fetched READMEs);
+    // any client-sent appsContext was ignored above.
+    const serverContext = await buildServerAppsContext(context?.env);
     const systemInstruction = buildSystemInstruction(
-      sanitizedContext,
+      serverContext,
       latestSnapshot
     );
 
@@ -1031,6 +1118,7 @@ export async function onRequestPost(context: any): Promise<Response> {
 
     // Every model attempt failed: refund the reserved unit.
     await refundDailyQuestionQuota(kv, quota.key);
+    await refundDailyQuestionQuota(kv, burst.key);
     if (sawRateLimit || sawHighDemand || sawTimeout) {
       return jsonResponse(
         {
@@ -1052,6 +1140,7 @@ export async function onRequestPost(context: any): Promise<Response> {
   } catch (err) {
     // Non-retryable failure: refund the reserved unit.
     await refundDailyQuestionQuota(kv, quota.key);
+    await refundDailyQuestionQuota(kv, burst.key);
     const { status, message } = extractErrorDetails(err);
     console.error(
       `[Gemini Chat] Unhandled error (status=${status ?? 'n/a'}): ${message}`

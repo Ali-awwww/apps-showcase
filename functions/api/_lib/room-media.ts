@@ -239,14 +239,24 @@ export async function handleRoomMediaUpload(
   const cfg = supabaseStorageConfig(env);
   if (!cfg) return fail(503, 'خدمة تخزين الوسائط غير مهيأة حالياً.');
 
-  const uuid = deps.uuid ? deps.uuid() : crypto.randomUUID();
-  const path = `${roomId}/${uuid}-${sanitizeFileName(rawName, ext)}`;
+  const newPath = () =>
+    `${roomId}/${deps.uuid ? deps.uuid() : crypto.randomUUID()}-${sanitizeFileName(rawName, ext)}`;
+  let path = newPath();
   // Server-derived from the allowed extension; blob.type (client
   // supplied) is deliberately never read.
   const contentType = rule.contentType;
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const bytes = await blob.arrayBuffer();
   let res: Response | null = null;
-  for (let attempt = 0; attempt < 2 && !res; attempt++) {
+  // Attempts: one retry for a transient 5xx/network failure, plus
+  // one retry under a FRESH object name when storage answers 409
+  // (object already exists — x-upsert is false, so a name collision
+  // or a half-recorded earlier upload used to surface as a generic
+  // 502 and the user's media was lost). A 409 that survives the
+  // rename is reported as 409 with an Arabic message the client can
+  // show/retry, not masked as a storage outage.
+  let conflictRetries = 0;
+  for (let attempt = 0; attempt < 3 && !res; attempt++) {
    try {
     const r = await fetchImpl(
       `${cfg.url}/storage/v1/object/${ROOM_MEDIA_BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`,
@@ -259,14 +269,22 @@ export async function handleRoomMediaUpload(
           'Cache-Control': 'max-age=31536000',
           'x-upsert': 'false',
         },
-        body: await blob.arrayBuffer(),
+        body: bytes,
         signal: AbortSignal.timeout(30_000),
       }
     );
-    if (r.ok || r.status < 500 || attempt === 1) res = r;
+    if (r.status === 409 && conflictRetries < 1) {
+      conflictRetries++;
+      path = newPath();
+      continue;
+    }
+    if (r.ok || r.status < 500 || attempt === 2) res = r;
    } catch {
-    if (attempt === 1) return fail(502, 'خادم التخزين لا يستجيب حالياً — حاول مرة أخرى بعد قليل.');
+    if (attempt === 2) return fail(502, 'خادم التخزين لا يستجيب حالياً — حاول مرة أخرى بعد قليل.');
    }
+  }
+  if (res && res.status === 409) {
+    return fail(409, 'حدث تعارض أثناء رفع الملف — حاول مرة أخرى.');
   }
   if (!res || !res.ok) {
     return fail(502, 'خادم التخزين رفض الملف حالياً — حاول مرة أخرى بعد قليل.');

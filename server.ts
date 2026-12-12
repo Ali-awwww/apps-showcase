@@ -4,7 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { ALLOWED_REPOS, getLatestReleases } from './functions/api/_lib/latest.ts';
+import { getLatestReleases } from './functions/api/_lib/latest.ts';
 import { MODEL_FALLBACK_CHAIN } from './functions/api/_lib/assistant-config.ts';
 // Cycle 8, (ح4) 328: the dev server used to mount /api/chat only, so
 // /api/releases answered 200 with the SPA page and /api/chat-session
@@ -20,6 +20,7 @@ import { onRequestGet as readmesOnRequestGet } from './functions/api/readmes.ts'
 import { onRequestGet as latestOnRequestGet } from './functions/api/latest.ts';
 import { onRequestPost as roomAttemptOnRequestPost } from './functions/api/room-attempt.ts';
 import {
+  buildServerAppsContext,
   buildSystemInstruction,
   onRequestGet as chatQuotaOnRequestGet,
 } from './functions/api/chat.ts';
@@ -190,33 +191,6 @@ interface ClientChatMessage {
   text: string;
 }
 
-interface AppContextSnapshot {
-  repo: string;
-  name: string;
-  category: string;
-  githubUrl: string;
-  readmeStatus: 'loading' | 'ready' | 'not_found' | 'error';
-  readmeExists: boolean;
-  readmeUrl: string | null;
-  readmeDescription: string | null;
-  readmeFeatures: string[];
-  readmeInstallUsage: string | null;
-  status: 'loading' | 'ready' | 'not_found' | 'error';
-  tagName: string | null;
-  publishedAt: string | null;
-  formattedDate: string | null;
-  releaseBody: string | null;
-  apkUrl: string | null;
-  apkSizeBytes: number | null;
-  // Cycle 8, (ح4) 335: the APK download count, like apkSizeBytes below.
-  apkDownloadCount: number | null;
-  deltaUrl: string | null;
-  deltaName: string | null;
-  deltaSizeBytes: number | null;
-  webUrl: string | null;
-  androidScheme: string | null;
-  isNew: boolean;
-}
 
 const DAILY_QUESTIONS_PER_VISITOR = 20;
 const CHAT_SESSION_MAX_TURNS = 20;
@@ -420,6 +394,10 @@ async function startServer() {
 
     let sanitizedMessages: ClientChatMessage[] = [];
     if (typeof body?.message === 'string') {
+      if (body.message.trim().length > 2000) {
+        res.status(413).json({ error: 'الرسالة طويلة جداً — الحد الأقصى 2000 حرف.' });
+        return;
+      }
       const userText = sanitizeText(body.message, 2000);
       if (!userText) {
         res.status(400).json({ error: 'يرجى إرسال نص الرسالة بشكل صحيح.' });
@@ -428,26 +406,25 @@ async function startServer() {
       const previous = sessionId ? await loadDevChatSession(sessionId) : [];
       sanitizedMessages = [...previous, { role: 'user' as const, text: userText }];
     } else if (Array.isArray(body?.messages) && body.messages.length > 0) {
-      sanitizedMessages = body.messages
+      // Hardening parity with production: client history is never
+      // trusted — only the last user message is the question.
+      const userTexts = body.messages
         .slice(-20)
         .map((item) => {
-          if (!item || typeof item !== 'object') {
-            return null;
-          }
+          if (!item || typeof item !== 'object') return null;
           const m = item as { role?: unknown; text?: unknown };
-          const role =
-            m.role === 'assistant'
-              ? ('assistant' as const)
-              : m.role === 'user'
-              ? ('user' as const)
-              : null;
-          const text = sanitizeText(m.text, 2000);
-          if (!role || !text) {
-            return null;
-          }
-          return { role, text };
+          if (m.role !== 'user' || typeof m.text !== 'string') return null;
+          return m.text.trim() || null;
         })
-        .filter((m): m is ClientChatMessage => m !== null);
+        .filter((t): t is string => t !== null);
+      const current = userTexts[userTexts.length - 1];
+      if (current && current.length > 2000) {
+        res.status(413).json({ error: 'الرسالة طويلة جداً — الحد الأقصى 2000 حرف.' });
+        return;
+      }
+      sanitizedMessages = current
+        ? [{ role: 'user' as const, text: current }]
+        : [];
     } else {
       res.status(400).json({ error: 'يرجى إرسال نص الرسالة بشكل صحيح.' });
       return;
@@ -485,104 +462,12 @@ async function startServer() {
       if (n > 0) await devKv.put(rateKey, String(n - 1));
     };
 
-    const rawContext = Array.isArray(body?.appsContext) ? body.appsContext : [];
-    const sanitizedContext: AppContextSnapshot[] = rawContext
-      .slice(0, 10)
-      .map((item) => {
-        if (!item || typeof item !== 'object') {
-          return null;
-        }
-        const c = item as Record<string, unknown>;
-        const repo = sanitizeText(c.repo, 80);
-        if (!ALLOWED_REPOS.has(repo)) {
-          return null;
-        }
-        const statusRaw = c.status;
-        const status: AppContextSnapshot['status'] =
-          statusRaw === 'ready' ||
-          statusRaw === 'not_found' ||
-          statusRaw === 'loading' ||
-          statusRaw === 'error'
-            ? statusRaw
-            : 'not_found';
-
-        const readmeStatusRaw = c.readmeStatus;
-        const readmeStatus: AppContextSnapshot['readmeStatus'] =
-          readmeStatusRaw === 'ready' ||
-          readmeStatusRaw === 'not_found' ||
-          readmeStatusRaw === 'loading' ||
-          readmeStatusRaw === 'error'
-            ? readmeStatusRaw
-            : 'not_found';
-
-        const readmeFeatures = Array.isArray(c.readmeFeatures)
-          ? c.readmeFeatures
-              .slice(0, 20)
-              .map((f) => sanitizeText(f, 300))
-              .filter(Boolean)
-          : [];
-
-        return {
-          repo,
-          name: sanitizeText(c.name, 120),
-          category: sanitizeText(c.category, 60),
-          githubUrl: `https://github.com/Ali-awwww/${repo}`,
-          readmeStatus,
-          readmeExists: Boolean(c.readmeExists),
-          readmeUrl:
-            typeof c.readmeUrl === 'string' && c.readmeUrl.startsWith('https://')
-              ? c.readmeUrl.slice(0, 500)
-              : null,
-          readmeDescription: c.readmeDescription
-            ? sanitizeText(c.readmeDescription, 1200)
-            : null,
-          readmeFeatures,
-          readmeInstallUsage: c.readmeInstallUsage
-            ? sanitizeText(c.readmeInstallUsage, 2500)
-            : null,
-          status,
-          tagName: c.tagName ? sanitizeText(c.tagName, 100) : null,
-          publishedAt: c.publishedAt ? sanitizeText(c.publishedAt, 80) : null,
-          formattedDate: c.formattedDate ? sanitizeText(c.formattedDate, 100) : null,
-          releaseBody: c.releaseBody ? sanitizeText(c.releaseBody, 2500) : null,
-          apkUrl:
-            typeof c.apkUrl === 'string' && c.apkUrl.startsWith('https://')
-              ? c.apkUrl.slice(0, 500)
-              : null,
-          apkSizeBytes:
-            typeof c.apkSizeBytes === 'number' &&
-            Number.isFinite(c.apkSizeBytes) &&
-            c.apkSizeBytes >= 0
-              ? c.apkSizeBytes
-              : null,
-          apkDownloadCount:
-            typeof c.apkDownloadCount === 'number' &&
-            Number.isFinite(c.apkDownloadCount) &&
-            c.apkDownloadCount >= 0
-              ? c.apkDownloadCount
-              : null,
-          deltaUrl:
-            typeof c.deltaUrl === 'string' && c.deltaUrl.startsWith('https://')
-              ? c.deltaUrl.slice(0, 500)
-              : null,
-          deltaName: c.deltaName ? sanitizeText(c.deltaName, 200) : null,
-          deltaSizeBytes:
-            typeof c.deltaSizeBytes === 'number' &&
-            Number.isFinite(c.deltaSizeBytes) &&
-            c.deltaSizeBytes >= 0
-              ? c.deltaSizeBytes
-              : null,
-          webUrl:
-            typeof c.webUrl === 'string' && c.webUrl.startsWith('https://')
-              ? c.webUrl.slice(0, 500)
-              : null,
-          androidScheme: c.androidScheme
-            ? sanitizeText(c.androidScheme, 80)
-            : null,
-          isNew: Boolean(c.isNew),
-        };
-      })
-      .filter((item): item is AppContextSnapshot => item !== null);
+    // Hardening parity: context built server-side; client-sent
+    // appsContext is ignored, exactly as in production.
+    const sanitizedContext = await buildServerAppsContext({
+      VISITS_KV: devKv,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    });
 
     const ai = new GoogleGenAI({
       apiKey,

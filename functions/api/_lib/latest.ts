@@ -298,6 +298,16 @@ interface ReleaseCacheStore {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, opts?: any): Promise<void>;
 }
+
+// Hardening (Konan): cache keys are partly user-controlled
+// (?limit/?page/?excludeTag on /api/releases), so the number of
+// distinct keys — and therefore D1 rows — must be bounded even if a
+// future caller forgets to clamp its parameters. Every D1 put prunes
+// rows older than the 7-day storage TTL and evicts the
+// least-recently-updated `releases:*` rows past this cap (the legit
+// working set is 8 repos × a few limits/pages, far below it).
+export const RELEASE_CACHE_MAX_ENTRIES = 512;
+const RELEASE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 function makeReleaseCache(env: any): ReleaseCacheStore | undefined {
   const kv = resolveKv(env) as ReleaseCacheStore | undefined;
   const db = env?.CHAT_DB as
@@ -332,6 +342,29 @@ function makeReleaseCache(env: any): ReleaseCacheStore | undefined {
             )
             .bind(key, value, Date.now())
             .run();
+          // Bound the table (see RELEASE_CACHE_MAX_ENTRIES): drop
+          // expired rows and evict least-recently-updated releases
+          // rows past the cap. Best-effort — a prune failure must
+          // not turn a stored snapshot into a KV duplicate write.
+          try {
+            await db!
+              .prepare(
+                'DELETE FROM release_cache WHERE updated_at < ?'
+              )
+              .bind(Date.now() - RELEASE_CACHE_MAX_AGE_MS)
+              .run();
+            await db!
+              .prepare(
+                "DELETE FROM release_cache WHERE cache_key LIKE 'releases:%' " +
+                  'AND cache_key NOT IN (SELECT cache_key FROM release_cache ' +
+                  "WHERE cache_key LIKE 'releases:%' " +
+                  'ORDER BY updated_at DESC LIMIT ?)'
+              )
+              .bind(RELEASE_CACHE_MAX_ENTRIES)
+              .run();
+          } catch {
+            // Prune is housekeeping only; the put above succeeded.
+          }
           return;
         } catch {
           // Fall through to KV so the snapshot is stored somewhere.
@@ -831,7 +864,9 @@ const APK_SHA256_FETCH_TIMEOUT_MS = 30_000;
 const APK_SHA256_BUDGET_MS = 25_000;
 
 export function apkSha256CacheKey(repo: string, tag: string): string {
-  return `apk-sha256:${repo}:${tag}`;
+  // Bounded key length (hardening): repo is allowlisted upstream and
+  // real tags are short; slice so no caller can mint a huge key.
+  return `apk-sha256:${repo.slice(0, 64)}:${tag.slice(0, 100)}`;
 }
 
 export async function computeApkSha256(bytes: ArrayBuffer): Promise<string> {
@@ -1209,7 +1244,33 @@ const RELEASES_CACHE_TTL_SECONDS = 5 * 60;
 // known list.
 const RELEASES_CACHE_STORAGE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-function releasesCacheKey(
+// Hardening (Konan): every component of the releases cache key is
+// bounded. `page` used to be clamped only from below, and
+// `excludeTag` was interpolated verbatim — an unauthenticated caller
+// could mint unlimited distinct cache keys (page=1..N,
+// excludeTag=<random>), each costing a GitHub fetch plus a D1/KV row
+// kept for 7 days. Now: page ≤ RELEASES_MAX_PAGE (100 pages × 30 =
+// 3,000 releases, far past any showcase repo), limit already 1–30,
+// repo must be allowlisted (checked in getRepoReleases), and
+// excludeTag must look like a real git tag (≤100 chars, tag charset,
+// no `..`/`//`) or it is dropped here and rejected with 400 at the
+// endpoint. A cache key is therefore at most ~170 chars, and the
+// distinct-key space is finite (plus the D1 eviction cap above).
+export const RELEASES_MAX_PAGE = 100;
+export const RELEASES_MAX_EXCLUDE_TAG_LENGTH = 100;
+
+export function normalizeExcludeTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const tag = raw.trim();
+  if (!tag || tag.length > RELEASES_MAX_EXCLUDE_TAG_LENGTH) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+\-/]*$/.test(tag)) return null;
+  if (tag.includes('..') || tag.includes('//') || tag.endsWith('/')) {
+    return null;
+  }
+  return tag;
+}
+
+export function releasesCacheKey(
   repo: string,
   limit: number,
   page: number,
@@ -1249,11 +1310,33 @@ export async function getRepoReleases(
   const clampedLimit = Math.min(30, Math.max(1, Math.floor(limit) || 10));
   // Cycle 9, (ح5) 398: real pagination — `page` is 1-based, clamped
   // to >= 1 like `limit` (missing/garbage → 1, never 0 or negative).
-  const clampedPage = Math.max(1, Math.floor(page) || 1);
-  const excludedTag =
-    typeof excludeTag === 'string' && excludeTag.trim() !== ''
-      ? excludeTag.trim()
-      : null;
+  // Hardening (Konan): also clamped from above (RELEASES_MAX_PAGE)
+  // so `page` cannot mint unbounded cache keys / GitHub fetches.
+  const clampedPage = Math.min(
+    RELEASES_MAX_PAGE,
+    Math.max(1, Math.floor(page) || 1)
+  );
+  // Hardening (Konan): only a plausible git tag may enter the cache
+  // key; anything else is treated as no exclusion here (the
+  // endpoint rejects it with 400 before calling).
+  const excludedTag = normalizeExcludeTag(excludeTag);
+  // Hardening (Konan): defence in depth — the endpoint already
+  // allowlists `repo`, but this helper must never fetch or cache
+  // for an arbitrary repo name if a future caller forgets.
+  if (!ALLOWED_REPOS.has(repo)) {
+    const nowMs = Date.now();
+    return {
+      repo,
+      items: [],
+      source: 'empty',
+      fetchedAt: new Date(nowMs).toISOString(),
+      ageSeconds: 0,
+      ageText: 'البيانات محدثة الآن',
+      fetchError: false,
+      totalReleases: 0,
+      excludedCurrentTag: false,
+    };
+  }
   const kv = makeReleaseCache(env);
   const token =
     typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
@@ -1692,6 +1775,14 @@ export async function getRepoReleases(
   if (!retryAfterUntil) {
     retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
   }
+  // Anchor the cap at fetchedAtMs, not at the (later) moment
+  // rateLimitInfo ran: otherwise a fetch crossing a millisecond
+  // boundary stores fetchedAt + cap + 1ms and the stored backoff
+  // exceeds the documented 15-minute maximum.
+  retryAfterUntil = Math.min(
+    retryAfterUntil,
+    fetchedAtMs + RATE_LIMIT_MAX_BACKOFF_MS
+  );
   if (kv && typeof kv.put === 'function') {
     try {
       await kv.put(
