@@ -282,6 +282,67 @@ export interface LatestSnapshot {
   partialFailure: boolean; // true if at least one repo could not be fetched
 }
 
+
+// Release-cache store (2026-12-12): D1 first, KV only as backfill
+// fallback. The snapshot used to live in VISITS_KV alone; when the KV
+// free-tier quotas exhausted, the cache could neither be read nor
+// stored, so EVERY /api/latest request re-fetched GitHub
+// unauthenticated from shared edge egress, hit the rate limit, and
+// served empty — and the backoff could not be stored either, so the
+// hammering never stopped. D1 has no such daily quota at this scale.
+// Same keys, same JSON payloads; a missing table (pre-migration) or
+// missing binding falls back to KV, and no store at all returns null
+// (callers then fetch live, exactly as before).
+interface ReleaseCacheStore {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, opts?: any): Promise<void>;
+}
+function makeReleaseCache(env: any): ReleaseCacheStore | undefined {
+  const kv = env?.VISITS_KV as ReleaseCacheStore | undefined;
+  const db = env?.CHAT_DB as
+    | { prepare(sql: string): any }
+    | undefined;
+  const hasDb = Boolean(db && typeof db.prepare === 'function');
+  const hasKv = Boolean(kv && typeof kv.get === 'function');
+  if (!hasDb && !hasKv) return undefined;
+  return {
+    async get(key: string): Promise<string | null> {
+      if (hasDb) {
+        try {
+          const row = await db!
+            .prepare('SELECT payload FROM release_cache WHERE cache_key = ?')
+            .bind(key)
+            .first();
+          if (row && typeof row.payload === 'string') return row.payload;
+        } catch {
+          // Table missing / D1 error: fall through to KV backfill.
+        }
+      }
+      if (hasKv) return kv!.get(key);
+      return null;
+    },
+    async put(key: string, value: string, opts?: any): Promise<void> {
+      if (hasDb) {
+        try {
+          await db!
+            .prepare(
+              'INSERT INTO release_cache (cache_key, payload, updated_at) VALUES (?, ?, ?) ' +
+                'ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at'
+            )
+            .bind(key, value, Date.now())
+            .run();
+          return;
+        } catch {
+          // Fall through to KV so the snapshot is stored somewhere.
+        }
+      }
+      if (hasKv && typeof kv!.put === 'function') {
+        await kv!.put(key, value, opts);
+      }
+    },
+  };
+}
+
 const LATEST_CACHE_KEY = 'latest:releases:v2';
 // Freshness window: inside it the cached snapshot is served as-is.
 // 10 minutes keeps unauthenticated GitHub use at 48 requests/hour
@@ -882,12 +943,7 @@ export async function attachApkHashes(
 // Never throws: on total failure it returns an "empty" snapshot whose items
 // all report hasRelease:false, so callers can fall back gracefully.
 export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
-  const kv = env?.VISITS_KV as
-    | {
-        get(key: string): Promise<string | null>;
-        put(key: string, value: string, opts?: any): Promise<void>;
-      }
-    | undefined;
+  const kv = makeReleaseCache(env);
   const token =
     typeof env?.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN
       ? env.GITHUB_TOKEN
@@ -900,6 +956,12 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
     githubAuthenticated: boolean;
     partialFailure: boolean;
     retryAfterUntil?: number | null;
+    // When the backoff was stored; the 15-minute cap anchors here, not
+    // at fetchedAt (same fix as the releases list): a stale snapshot
+    // fetched hours ago that just hit a rate limit must still back
+    // off, otherwise every request re-hammers GitHub. Legacy entries
+    // without the field anchor at fetchedAt.
+    backoffStoredAt?: number;
   }
 
   // 1) Previous snapshot, fresh or stale. A fresh one is served as-is;
@@ -944,7 +1006,8 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
     Date.now() <
       Math.min(
         previous.retryAfterUntil,
-        previous.fetchedAt + RATE_LIMIT_MAX_BACKOFF_MS
+        (previous.backoffStoredAt ?? previous.fetchedAt) +
+          RATE_LIMIT_MAX_BACKOFF_MS
       )
   ) {
     return buildSnapshot(
@@ -1046,6 +1109,7 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
           githubAuthenticated: githubAuthenticated && !tokenDead,
           partialFailure: storePartialFailure,
           retryAfterUntil,
+          backoffStoredAt: retryAfterUntil ? Date.now() : undefined,
         }),
         { expirationTtl: LATEST_CACHE_STORAGE_TTL_SECONDS }
       );
@@ -1189,12 +1253,7 @@ export async function getRepoReleases(
     typeof excludeTag === 'string' && excludeTag.trim() !== ''
       ? excludeTag.trim()
       : null;
-  const kv = env?.VISITS_KV as
-    | {
-        get(key: string): Promise<string | null>;
-        put(key: string, value: string, opts?: any): Promise<void>;
-      }
-    | undefined;
+  const kv = makeReleaseCache(env);
   const token =
     typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
   // Same resilience pattern as getLatestReleases (2026-12-12): a
