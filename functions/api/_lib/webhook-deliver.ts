@@ -151,13 +151,21 @@ function isPrivateIpv4(host: string): boolean {
   if (parts.length !== 4) return false;
   const nums = parts.map((p) => Number(p));
   if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = nums as [number, number];
-  if (a === 10) return true;
-  if (a === 127) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 0) return true;
+  const [a, b, c] = nums as [number, number, number];
+  if (a === 10) return true; // 10.0.0.0/8 private
+  if (a === 127) return true; // loopback
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
+  if (a === 169 && b === 254) return true; // link-local
+  if (a === 0) return true; // 0.0.0.0/8 "this host"
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF assignments
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
+  if (a >= 224 && a <= 239) return true; // 224.0.0.0/4 multicast
+  if (a >= 240) return true; // 240.0.0.0/4 reserved (incl. broadcast)
   return false;
 }
 
@@ -220,6 +228,16 @@ function isBlockedIpv6(inner: string): boolean {
   if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && f === 0xffff) {
     return true; // ::ffff:0:0/96
   }
+  if (a === 0x0064 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0) {
+    return true; // 64:ff9b::/96 NAT64 well-known (embeds an IPv4 target)
+  }
+  if (a === 0x0064 && b === 0xff9b && c === 0x0001) {
+    return true; // 64:ff9b:1::/48 local-use NAT64
+  }
+  if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true; // 100::/64 discard-only
+  if (a === 0x2001 && b === 0x0db8) return true; // 2001:db8::/32 documentation
+  if ((a & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if ((a & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
   return false;
 }
 

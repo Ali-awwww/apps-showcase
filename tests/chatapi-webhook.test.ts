@@ -9,6 +9,8 @@ import {
   signWebhookPayload,
   verifyWebhookSignature,
 } from '../functions/api/_lib/webhook-deliver';
+import { afterMessageWritten } from '../functions/api/_lib/after-message-written';
+import { makeFakeKv } from './helpers/chatapi-fake';
 
 describe('signWebhookPayload / verifyWebhookSignature', () => {
   test('signs deterministically and verifies; a tampered body fails', async () => {
@@ -55,6 +57,41 @@ describe('isPublicHttpsWebhookUrl (SSRF guard)', () => {
     expect(isPublicHttpsWebhookUrl('https://[::]/hook')).toBe(false);
     // A public IPv6 literal still passes.
     expect(isPublicHttpsWebhookUrl('https://[2606:4700:4700::1111]/hook')).toBe(true);
+  });
+
+  test('rejects non-public IPv4/IPv6 ranges (CGNAT, multicast, benchmarking, NAT64)', () => {
+    expect(isPublicHttpsWebhookUrl('https://100.64.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://100.127.255.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://224.0.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://239.1.1.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://198.18.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://198.19.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://240.0.0.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://255.255.255.255/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://192.0.2.1/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[64:ff9b::7f00:1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[64:ff9b:1::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[ff02::1]/hook')).toBe(false);
+    expect(isPublicHttpsWebhookUrl('https://[2001:db8::1]/hook')).toBe(false);
+    // Neighbours of the blocked ranges still pass.
+    expect(isPublicHttpsWebhookUrl('https://100.63.0.1/hook')).toBe(true);
+    expect(isPublicHttpsWebhookUrl('https://198.20.0.1/hook')).toBe(true);
+  });
+});
+
+describe('afterMessageWritten dedupe on fan-out failure', () => {
+  test('fan-out throw removes notify:{id} so a retry is not deduped away', async () => {
+    const { kv, store } = makeFakeKv();
+    const failingStore: any = {
+      kind: 'd1',
+      getPlatformConfig: async () => { throw new Error('fan-out boom'); },
+    };
+    await expect(
+      afterMessageWritten(failingStore, kv, 'room1', 'Room', {
+        id: 'msg-dedupe-1', senderName: 'Sara', senderUid: 'uid2', text: 'hi', mentions: [],
+      }, { nowMs: 1780000000000, sleep: async () => {} })
+    ).rejects.toThrow('fan-out boom');
+    expect(store.get('notify:msg-dedupe-1')).toBeUndefined();
   });
 });
 

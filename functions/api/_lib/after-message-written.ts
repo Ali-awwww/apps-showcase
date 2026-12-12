@@ -144,48 +144,58 @@ export async function afterMessageWritten(
       // Best effort — the read path falls back to Firestore directly.
     }
   }
-  // One display text for push + webhook/inbox: real text wins, a
-  // voice-only message reads «رسالة صوتية», image/video unchanged.
-  const displayMessage = { ...message, text: messageDisplayText(message) };
   let webhooks: FanOutResult | { skipped: true } = { skipped: true };
-  if (await isChatApiFlagEnabled(store, 'webhooksEnabled')) {
-    webhooks = await fanOutMessageWebhooks(store, kv, roomId, roomName, displayMessage, {
-      deliverFetch: deps.deliverFetch,
-      sleep: deps.sleep,
-      nowMs,
-    });
-  }
-  // SPEC-NOTIF-1.1.0 §7 — step (5): the push fan-out. Fail closed on
-  // the flag (absent = disabled); a push failure never propagates and
-  // never fails the message — it is recorded and the step reports
-  // 'skipped' with zero sends.
   let push: PushStepResult = {
     status: 'disabled', attempted: 0, sent: 0, failed: 0, expired: 0,
     skipped: { 'push-disabled-flag': 1 }, failures: [],
   };
-  if (await isChatApiFlagEnabled(store, 'pushEnabled')) {
-    try {
-      const fanout: PushFanOutResult = await fanOutPushNotifications(
-        store,
-        kv,
-        deps.env,
-        roomId,
-        roomName,
-        displayMessage,
-        { deliverFetch: deps.deliverFetch, nowMs }
-      );
-      push = {
-        status: 'sent',
-        attempted: fanout.attempted,
-        sent: fanout.sent,
-        failed: fanout.failed,
-        expired: fanout.expired,
-        skipped: fanout.skipped,
-        failures: fanout.failures,
-      };
-    } catch {
-      push = { ...PUSH_SKIPPED, skipped: { 'fanout-error': 1 } };
+  try {
+    // One display text for push + webhook/inbox: real text wins, a
+    // voice-only message reads «رسالة صوتية», image/video unchanged.
+    const displayMessage = { ...message, text: messageDisplayText(message) };
+    if (await isChatApiFlagEnabled(store, 'webhooksEnabled')) {
+      webhooks = await fanOutMessageWebhooks(store, kv, roomId, roomName, displayMessage, {
+        deliverFetch: deps.deliverFetch,
+        sleep: deps.sleep,
+        nowMs,
+      });
     }
+    // SPEC-NOTIF-1.1.0 §7 — step (5): the push fan-out. Fail closed on
+    // the flag (absent = disabled); a push failure never propagates and
+    // never fails the message — it is recorded and the step reports
+    // 'skipped' with zero sends.
+    if (await isChatApiFlagEnabled(store, 'pushEnabled')) {
+      try {
+        const fanout: PushFanOutResult = await fanOutPushNotifications(
+          store,
+          kv,
+          deps.env,
+          roomId,
+          roomName,
+          displayMessage,
+          { deliverFetch: deps.deliverFetch, nowMs }
+        );
+        push = {
+          status: 'sent',
+          attempted: fanout.attempted,
+          sent: fanout.sent,
+          failed: fanout.failed,
+          expired: fanout.expired,
+          skipped: fanout.skipped,
+          failures: fanout.failures,
+        };
+      } catch {
+        push = { ...PUSH_SKIPPED, skipped: { 'fanout-error': 1 } };
+      }
+    }
+  } catch (err) {
+    // Fan-out failed after the dedupe key was written: remove it so
+    // the client's retry re-runs the fan-out instead of being
+    // deduped away for 24h (webhooks/push lost for this message).
+    if (kv && typeof kv.delete === 'function') {
+      try { await kv.delete(dedupeKey); } catch { /* best effort */ }
+    }
+    throw err;
   }
   return { deduped: false, webhooks, push, tasksCreated };
 }
