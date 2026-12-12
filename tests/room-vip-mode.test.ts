@@ -11,7 +11,7 @@ const T0 = new Date(NOW - 60000);
 async function seed() {
   const db = newFakeDb();
   db.docs.set('platformConfig/chatapi', { readApiEnabled: true, writeApiEnabled: true, webhooksEnabled: true });
-  db.docs.set('rooms/room1', { name: 'VIP', code: 'CODE1', creatorUid: 'uid1', chatMode: 'vip', vipSpeakers: ['uid2'], createdAt: T0 });
+  db.docs.set('rooms/room1', { name: 'VIP', code: 'CODE1', creatorUid: 'uid1', chatMode: 'vip', vipSpeakers: ['uid2'], vipUntil: NOW + 3600000, createdAt: T0 });
   db.docs.set('rooms/room2', { name: 'Normal', code: 'CODE2', creatorUid: 'uid1', createdAt: T0 });
   const member = (room: string, id: string, uid: string, creator = false) =>
     db.docs.set(`rooms/${room}/members/${id}`, { name: uid, status: 'approved', userId: uid, roomCode: 'CODE1', isCreator: creator, createdAt: T0, updatedAt: T0 });

@@ -1879,6 +1879,9 @@ export async function updateRoomSettings(
           : nowMs + VIP_DURATION_MS;
       } else {
         patch.vipUntil = null;
+        // Speaker-only patch after expiry must not leave chatMode
+        // 'vip' with a null expiry in the row.
+        patch.chatMode = 'normal';
       }
     }
     // Room tasks (0015): only the creator designates the task

@@ -53,6 +53,16 @@ describe('VIP improvements', () => {
     const off: any = await updateRoomSettings(TEST_ENV, 'room1', { chatMode: 'normal', vipSpeakers: [] }, 'Bearer id-uid1', guardDepsFor(db, kv, NOW + 11 * 60000));
     expect(off.payload.vipUntil).toBeNull();
   });
+  test('null expiry is not permanent VIP; speaker-only patch after expiry stays normal', async () => {
+    expect(isVipActive({ chatMode: 'vip', vipUntil: null }, NOW)).toBe(false);
+    const db = await seed(NOW - 1000); const { kv } = makeFakeKv();
+    const r: any = await updateRoomSettings(TEST_ENV, 'room1', { vipSpeakers: ['uid4'] }, 'Bearer id-uid1', guardDepsFor(db, kv, NOW));
+    expect(r.status).toBe(200);
+    expect(r.payload.chatMode).toBe('normal');
+    expect(r.payload.vipUntil).toBeNull();
+    const send = await handleSendMessage(TEST_ENV, { roomId: 'room1', text: 'hi' }, bot('uid2'), guardDepsFor(db, kv, NOW));
+    expect(send.status).toBe(201);
+  });
   test('header banner shows speaker names + remaining; migration 0014', () => {
     const room = readFileSync('src/pages/RoomPage.tsx', 'utf-8');
     expect(room).toContain('المتكلمون: {vipSpeakerNames');

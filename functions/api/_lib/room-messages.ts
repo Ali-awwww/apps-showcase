@@ -49,7 +49,10 @@ export function vipUntilMs(roomData: Record<string, unknown>): number | null {
 export function isVipActive(roomData: Record<string, unknown>, nowMs: number): boolean {
   if (roomData.chatMode !== 'vip') return false;
   const until = vipUntilMs(roomData);
-  return until === null || until > nowMs;
+  // Null expiry = no live VIP window (legacy rows were given one
+  // by migration 0014); treating it as permanent resurrected VIP
+  // forever after a speaker-only patch cleared vipUntil.
+  return until !== null && until > nowMs;
 }
 
 export interface RoomMessagesPageParams {
