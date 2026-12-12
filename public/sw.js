@@ -55,8 +55,11 @@ self.addEventListener('fetch', (event) => {
 // points, carried by Ali's order 2026-12-11 (SC15 revoked). The
 // notification shows the sender's name as the title and the message
 // text (truncated to ~120 code points) as the body; a message with no
-// text shows the generic «رسالة جديدة» as before. One visible
-// notification per room (tag: room:{roomId}).
+// text shows the generic «رسالة جديدة» as before. Each message gets
+// its OWN notification (tag: room:{roomId}:{messageId}, renotify,
+// timestamp, silent:false) so new messages stack and alert instead of
+// silently replacing one stuck notification (Ali, 2026-12-12). The
+// stack is capped at the newest 5 per room; older ones are closed.
 //
 // Suppression (§10-3): when any client of this site is VISIBLE, no
 // system notification is shown at all — the open site is the normal
@@ -80,6 +83,9 @@ self.addEventListener('push', (event) => {
     data = {};
   }
   const roomId = typeof data.roomId === 'string' ? data.roomId : '';
+  const messageId = typeof data.messageId === 'string' && data.messageId
+    ? data.messageId
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const senderName = typeof data.senderName === 'string' ? data.senderName : '';
   const rawText = typeof data.text === 'string' ? data.text.trim() : '';
   if (!roomId) return;
@@ -89,8 +95,11 @@ self.addEventListener('push', (event) => {
     body,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    tag: `room:${roomId}`,
-    data: { roomId, url: `/#/room/${roomId}` },
+    tag: `room:${roomId}:${messageId}`,
+    renotify: true,
+    silent: false,
+    timestamp: Date.now(),
+    data: { roomId, messageId, url: `/#/room/${roomId}` },
   };
   event.waitUntil(
     self.clients
@@ -98,13 +107,31 @@ self.addEventListener('push', (event) => {
       .then((clients) => {
         // Any visible client suppresses the system notification.
         if (clients.some((c) => c.visibilityState === 'visible')) return;
-        return self.registration.showNotification(title, options);
+        return self.registration.showNotification(title, options).then(() =>
+          // Cap the stack at the newest 5 notifications for this room.
+          self.registration.getNotifications().then((all) => {
+            const mine = all
+              .filter((n) => n.tag && n.tag.startsWith(`room:${roomId}:`))
+              .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            // getNotifications may not include the just-shown one yet;
+            // keep 4 old + the new one = 5 visible at most.
+            const keep = mine.some((n) => n.tag === options.tag) ? 5 : 4;
+            mine.slice(keep).forEach((n) => n.close());
+          }).catch(() => {})
+        );
       })
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  // Clear the whole stack for that room once the user opens it.
+  const clickedRoom = event.notification.data && event.notification.data.roomId;
+  if (clickedRoom && self.registration.getNotifications) {
+    self.registration.getNotifications().then((all) =>
+      all.filter((n) => n.tag && n.tag.startsWith(`room:${clickedRoom}:`)).forEach((n) => n.close())
+    ).catch(() => {});
+  }
   const url = (event.notification.data && event.notification.data.url) || '/';
   const target = new URL(url, self.location.origin).href;
   event.waitUntil(
