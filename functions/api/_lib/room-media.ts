@@ -4,8 +4,10 @@
 // INSERT policy on bucket room-media allows the forward; membership is
 // enforced here before any byte reaches storage.
 import { isApprovedMemberOrCreator } from './membership.ts';
+import { resolveKv } from './kv-d1.ts';
 import {
   resolveChatStore,
+  sha256Hex,
   verifyCaller,
   type GuardDeps,
 } from './notify-guard.ts';
@@ -19,20 +21,34 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 
-// Extensions the bucket INSERT policy accepts.
-const ALLOWED: Record<string, { kind: 'image' | 'video' | 'audio'; max: number }> = {
-  png: { kind: 'image', max: MAX_IMAGE_BYTES },
-  jpg: { kind: 'image', max: MAX_IMAGE_BYTES },
-  jpeg: { kind: 'image', max: MAX_IMAGE_BYTES },
-  webp: { kind: 'image', max: MAX_IMAGE_BYTES },
-  gif: { kind: 'image', max: MAX_IMAGE_BYTES },
-  mp4: { kind: 'video', max: MAX_VIDEO_BYTES },
-  webm: { kind: 'video', max: MAX_VIDEO_BYTES },
-  mov: { kind: 'video', max: MAX_VIDEO_BYTES },
-  mp3: { kind: 'audio', max: MAX_AUDIO_BYTES },
-  ogg: { kind: 'audio', max: MAX_AUDIO_BYTES },
-  wav: { kind: 'audio', max: MAX_AUDIO_BYTES },
+// Extensions the bucket INSERT policy accepts. The stored
+// Content-Type is derived from this table server-side ONLY: the
+// client-supplied file type is ignored, so an allowed extension can
+// never be stored (and later served) as e.g. text/html.
+const ALLOWED: Record<
+  string,
+  { kind: 'image' | 'video' | 'audio'; max: number; contentType: string }
+> = {
+  png: { kind: 'image', max: MAX_IMAGE_BYTES, contentType: 'image/png' },
+  jpg: { kind: 'image', max: MAX_IMAGE_BYTES, contentType: 'image/jpeg' },
+  jpeg: { kind: 'image', max: MAX_IMAGE_BYTES, contentType: 'image/jpeg' },
+  webp: { kind: 'image', max: MAX_IMAGE_BYTES, contentType: 'image/webp' },
+  gif: { kind: 'image', max: MAX_IMAGE_BYTES, contentType: 'image/gif' },
+  mp4: { kind: 'video', max: MAX_VIDEO_BYTES, contentType: 'video/mp4' },
+  webm: { kind: 'video', max: MAX_VIDEO_BYTES, contentType: 'video/webm' },
+  mov: { kind: 'video', max: MAX_VIDEO_BYTES, contentType: 'video/quicktime' },
+  mp3: { kind: 'audio', max: MAX_AUDIO_BYTES, contentType: 'audio/mpeg' },
+  ogg: { kind: 'audio', max: MAX_AUDIO_BYTES, contentType: 'audio/ogg' },
+  wav: { kind: 'audio', max: MAX_AUDIO_BYTES, contentType: 'audio/wav' },
 };
+
+// Per-user upload cap. checkCoarseRateLimit's 2s spacing alone would
+// still allow ~1,800 uploads/hour of up to 10MB each, so uploads get
+// a fixed-window hourly counter in the same D1-backed KV store the
+// other limiters use. 20/hour covers normal use (a video message is
+// 2 uploads: clip + thumbnail) while bounding storage abuse.
+export const ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR = 20;
+const UPLOAD_WINDOW_MS = 60 * 60 * 1000;
 
 export interface RoomMediaDeps extends GuardDeps {
   fetchImpl?: typeof fetch;
@@ -57,6 +73,43 @@ export function supabaseStorageConfig(env: any): { url: string; anonKey: string 
   return { url, anonKey };
 }
 
+// Fixed-window hourly counter per user. Fail-open like every other
+// limiter here (SPEC-ROOMMSGS-1.0.0 §3.1): no KV bound, or any KV
+// error, allows the upload — a store outage must not brick media.
+// The attempt is counted before forwarding, so hammering a failing
+// storage endpoint still consumes quota. Get+put is not atomic
+// (same soft-guard trade-off as the message counters).
+async function checkUploadRateLimit(
+  env: any,
+  deps: RoomMediaDeps,
+  uid: string
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const kv = deps.kv ?? resolveKv(env);
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  const nowMs = deps.nowMs ?? Date.now();
+  const bucket = Math.floor(nowMs / UPLOAD_WINDOW_MS);
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil(((bucket + 1) * UPLOAD_WINDOW_MS - nowMs) / 1000)
+  );
+  try {
+    const key = `room-media-uploads:${await sha256Hex(`uid:${uid}`)}:${bucket}`;
+    const raw = await kv.get(key);
+    const count = raw ? Number(raw) || 0 : 0;
+    if (count >= ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR) {
+      return { allowed: false, retryAfterSeconds };
+    }
+    await kv.put(key, String(count + 1), {
+      expirationTtl: Math.max(60, retryAfterSeconds),
+    });
+    return { allowed: true, retryAfterSeconds: 0 };
+  } catch {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+}
+
 function sanitizeFileName(raw: string, ext: string): string {
   const stem = raw.replace(/\.[^.]*$/, '').toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'media';
@@ -67,7 +120,11 @@ export async function handleRoomMediaUpload(
   env: any,
   input: { authHeader: string | null | undefined; formData: FormData },
   deps: RoomMediaDeps = {}
-): Promise<{ status: number; payload: Record<string, unknown> }> {
+): Promise<{
+  status: number;
+  payload: Record<string, unknown>;
+  retryAfterSeconds?: number;
+}> {
   const roomId = String(input.formData.get('roomId') ?? '').trim();
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(roomId)) {
     return fail(400, 'معرّف الغرفة غير صالح.');
@@ -103,12 +160,27 @@ export async function handleRoomMediaUpload(
   }
   if (!member) return fail(403, 'لا يُسمح برفع الملفات إلا لأعضاء الغرفة المعتمدين.');
 
+  const rate = await checkUploadRateLimit(env, deps, caller.uid);
+  if (!rate.allowed) {
+    return {
+      status: 429,
+      payload: {
+        ok: false,
+        error: 'رفعت ملفات كثيرة في وقت قصير — انتظر قليلاً ثم حاول مرة أخرى.',
+        retryAfterSeconds: rate.retryAfterSeconds,
+      },
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+
   const cfg = supabaseStorageConfig(env);
   if (!cfg) return fail(503, 'خدمة تخزين الوسائط غير مهيأة حالياً.');
 
   const uuid = deps.uuid ? deps.uuid() : crypto.randomUUID();
   const path = `${roomId}/${uuid}-${sanitizeFileName(rawName, ext)}`;
-  const contentType = blob.type && blob.type.includes('/') ? blob.type : 'application/octet-stream';
+  // Server-derived from the allowed extension; blob.type (client
+  // supplied) is deliberately never read.
+  const contentType = rule.contentType;
   const fetchImpl = deps.fetchImpl ?? fetch;
   let res: Response;
   try {

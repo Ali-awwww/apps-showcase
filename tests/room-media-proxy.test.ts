@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { handleRoomMediaUpload } from '../functions/api/_lib/room-media.ts';
+import {
+  handleRoomMediaUpload,
+  ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR,
+} from '../functions/api/_lib/room-media.ts';
 import { MAX_IMAGE_WIDTH, DEFAULT_IMAGE_QUALITY } from '../src/lib/media.ts';
 
 const store = (member: boolean) => ({
@@ -90,6 +93,94 @@ describe('room media proxy', () => {
       fetchImpl: (async () => new Response('no', { status: 500 })) as any,
     });
     expect(failed.status).toBe(502);
+  });
+
+  test('stored Content-Type derives from extension, client type ignored', async () => {
+    const cases: Array<[string, string, string]> = [
+      // [fileName, client-supplied type, expected stored type]
+      ['photo.jpg', 'text/html', 'image/jpeg'],
+      ['photo.png', '', 'image/png'],
+      ['clip.mov', 'image/png', 'video/quicktime'],
+      ['voice.mp3', 'application/octet-stream', 'audio/mpeg'],
+      ['voice.wav', 'text/html; charset=utf-8', 'audio/wav'],
+    ];
+    for (const [name, clientType, expected] of cases) {
+      let seenType: string | undefined;
+      const res = await handleRoomMediaUpload(env, {
+        authHeader: 'Bearer idtoken',
+        formData: form(new File(['x'], name, { type: clientType })),
+      }, {
+        store: store(true),
+        verifyIdToken: async () => 'u1',
+        uuid: () => 'uuid-ct',
+        fetchImpl: (async (_url: string, init: any) => {
+          seenType = init.headers['Content-Type'];
+          return new Response('{}', { status: 200 });
+        }) as any,
+      });
+      expect(res.status).toBe(201);
+      expect(seenType).toBe(expected);
+    }
+  });
+
+  test('uploads are rate limited per user per hour', async () => {
+    const kvData = new Map<string, string>();
+    const kv = {
+      get: async (key: string) => kvData.get(key) ?? null,
+      put: async (key: string, value: string) => { kvData.set(key, value); },
+    };
+    let fetched = 0;
+    let uid = 'u1';
+    let n = 0;
+    const deps = {
+      store: store(true),
+      verifyIdToken: async () => uid,
+      uuid: () => `uuid-${++n}`,
+      kv,
+      nowMs: 1_700_000_000_000,
+      fetchImpl: (async () => {
+        fetched++;
+        return new Response('{}', { status: 200 });
+      }) as any,
+    };
+    for (let i = 0; i < ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR; i++) {
+      const res = await handleRoomMediaUpload(env, {
+        authHeader: 'Bearer idtoken',
+        formData: form(new File(['i'], 'a.jpg', { type: 'image/jpeg' })),
+      }, deps);
+      expect(res.status).toBe(201);
+    }
+    const over = await handleRoomMediaUpload(env, {
+      authHeader: 'Bearer idtoken',
+      formData: form(new File(['i'], 'a.jpg', { type: 'image/jpeg' })),
+    }, deps);
+    expect(over.status).toBe(429);
+    expect(over.retryAfterSeconds).toBeGreaterThan(0);
+    expect(fetched).toBe(ROOM_MEDIA_UPLOAD_LIMIT_PER_HOUR);
+    // A different user has their own quota.
+    uid = 'u2';
+    const other = await handleRoomMediaUpload(env, {
+      authHeader: 'Bearer idtoken',
+      formData: form(new File(['i'], 'a.jpg', { type: 'image/jpeg' })),
+    }, deps);
+    expect(other.status).toBe(201);
+  });
+
+  test('rate limiter fails open when the KV store errors', async () => {
+    const res = await handleRoomMediaUpload(env, {
+      authHeader: 'Bearer idtoken',
+      formData: form(new File(['i'], 'a.jpg', { type: 'image/jpeg' })),
+    }, {
+      store: store(true),
+      verifyIdToken: async () => 'u1',
+      uuid: () => 'uuid-open',
+      kv: {
+        get: async () => { throw new Error('kv down'); },
+        put: async () => { throw new Error('kv down'); },
+      },
+      fetchImpl: (async () => new Response('{}', { status: 200 })) as any,
+    });
+    expect(res.status).toBe(201);
   });
 
   test('image compression targets 1920px JPEG q0.85', () => {
