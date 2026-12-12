@@ -16,11 +16,21 @@ export interface PushFanOutDeps {
   nowMs?: number;
 }
 
+export interface PushFailureOutcome {
+  httpStatus: number | null;
+  reason: string;
+}
+
 export interface PushFanOutResult {
   attempted: number;
   sent: number;
   failed: number;
   expired: number;
+  // Why eligible-looking recipients got nothing, counted by reason
+  // (push-disabled / room-muted / no-subscription). Counts only —
+  // never endpoints, uids, or secrets leave this module.
+  skipped: Record<string, number>;
+  failures: PushFailureOutcome[];
 }
 
 function dayKey(prefix: string, nowMs: number): string {
@@ -58,7 +68,12 @@ export async function fanOutPushNotifications(
 ): Promise<PushFanOutResult> {
   const store = asStore(storeOrRest);
   const nowMs = deps.nowMs ?? Date.now();
-  const result: PushFanOutResult = { attempted: 0, sent: 0, failed: 0, expired: 0 };
+  const result: PushFanOutResult = {
+    attempted: 0, sent: 0, failed: 0, expired: 0, skipped: {}, failures: [],
+  };
+  const skip = (reason: string) => {
+    result.skipped[reason] = (result.skipped[reason] ?? 0) + 1;
+  };
   const members = await store.listRoomMembers(roomId);
   const recipientUids: string[] = [];
   const seenUids = new Set<string>();
@@ -73,15 +88,17 @@ export async function fanOutPushNotifications(
   // Per-recipient gates: the master switch, then this room's mute.
   const eligible: string[] = [];
   for (const uid of recipientUids) {
-    if ((await store.getPushSetting(uid)) === false) continue;
-    if ((await store.getPushMute(uid, roomId)) === true) continue;
+    if ((await store.getPushSetting(uid)) === false) { skip('push-disabled'); continue; }
+    if ((await store.getPushMute(uid, roomId)) === true) { skip('room-muted'); continue; }
     eligible.push(uid);
   }
   if (eligible.length === 0) return result;
   const subsByUid = await store.listPushSubscriptionsForUsers(eligible);
   const payload = buildPushPayload(roomId, message.id, message.senderName, roomName, message.text);
   for (const uid of eligible) {
-    for (const sub of subsByUid[uid] ?? []) {
+    const subs = subsByUid[uid] ?? [];
+    if (subs.length === 0) skip('no-subscription');
+    for (const sub of subs) {
       result.attempted++;
       const outcome = await sendWebPush(sub, payload, env, {
         fetchImpl: deps.deliverFetch,
@@ -89,15 +106,43 @@ export async function fanOutPushNotifications(
       });
       if (outcome.status === 'delivered') {
         result.sent++;
-      } else if (outcome.status === 'expired') {
-        result.expired++;
-        try {
-          await store.deletePushSubscription(sub.endpoint);
-        } catch {
-          // Best effort — the next send retries the delete.
-        }
       } else {
-        result.failed++;
+        // Never silent: record the outcome (status + reason only) and
+        // leave a developer_logs entry so a non-arriving notification
+        // is diagnosable after the fact. No endpoint/keys in either.
+        result.failures.push({ httpStatus: outcome.httpStatus, reason: outcome.reason });
+        try {
+          await store.createDeveloperLog(
+            `pushfail-${message.id}-${result.failures.length}-${nowMs}`,
+            {
+              developerUid: 'system',
+              developerUsername: 'push-fanout',
+              action: 'push-delivery-failed',
+              targetType: 'room',
+              targetId: roomId,
+              targetLabel: roomName,
+              details: JSON.stringify({
+                roomId,
+                messageId: message.id,
+                httpStatus: outcome.httpStatus,
+                reason: outcome.reason,
+              }),
+              ts: new Date(nowMs),
+            }
+          );
+        } catch {
+          // Best effort — logging must never fail the message.
+        }
+        if (outcome.status === 'expired') {
+          result.expired++;
+          try {
+            await store.deletePushSubscription(sub.endpoint);
+          } catch {
+            // Best effort — the next send retries the delete.
+          }
+        } else {
+          result.failed++;
+        }
       }
     }
   }

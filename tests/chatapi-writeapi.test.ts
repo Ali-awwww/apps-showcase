@@ -917,6 +917,9 @@ describe('WRITEAPI cases 14–15 — fan-out', () => {
     expect(webhooks.attempted).toBe(1);
     expect(webhooks.delivered).toBe(1);
     expect(webhooks.failed).toBe(0);
+    expect(typeof (res.payload as any).push.sent).toBe('number');
+    expect(typeof (res.payload as any).push.failed).toBe('number');
+    expect(typeof (res.payload as any).push.skipped).toBe('object');
     expect(delivered.length).toBe(1);
     const body = delivered[0].init.body as string;
     const payload = JSON.parse(body);
@@ -1203,7 +1206,7 @@ describe('WRITEAPI cases 21–22 — notify regression / KV failure', () => {
     expect((first.payload as any).webhooks.delivered).toBe(1);
     // SPEC-NOTIF-1.1.0 §9 F2 — the old fcm: not-built boundary is
     // replaced by the real push outcome (disabled here: the flag is off).
-    expect((first.payload as any).push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+    expect((first.payload as any).push).toEqual({ status: 'disabled', attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { 'push-disabled-flag': 1 }, failures: [] });
     expect((first.payload as any).fcm).toBeUndefined();
     expect(delivered.length).toBe(1);
     const pointer = JSON.parse(world.store.get('room-latest:room1') ?? 'null');

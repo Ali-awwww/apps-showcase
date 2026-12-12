@@ -62,8 +62,12 @@ export interface AfterMessageWrittenDeps {
 
 export interface PushStepResult {
   status: 'sent' | 'disabled' | 'skipped';
+  attempted: number;
   sent: number;
   failed: number;
+  expired: number;
+  skipped: Record<string, number>;
+  failures: Array<{ httpStatus: number | null; reason: string }>;
 }
 
 export interface AfterMessageWrittenResult {
@@ -72,7 +76,10 @@ export interface AfterMessageWrittenResult {
   push: PushStepResult;
 }
 
-const PUSH_SKIPPED: PushStepResult = { status: 'skipped', sent: 0, failed: 0 };
+const PUSH_SKIPPED: PushStepResult = {
+  status: 'skipped', attempted: 0, sent: 0, failed: 0, expired: 0,
+  skipped: { deduped: 1 }, failures: [],
+};
 
 export async function afterMessageWritten(
   storeOrRest: ChatStore | FirestoreRestDeps | any,
@@ -120,7 +127,10 @@ export async function afterMessageWritten(
   // the flag (absent = disabled); a push failure never propagates and
   // never fails the message — it is recorded and the step reports
   // 'skipped' with zero sends.
-  let push: PushStepResult = { status: 'disabled', sent: 0, failed: 0 };
+  let push: PushStepResult = {
+    status: 'disabled', attempted: 0, sent: 0, failed: 0, expired: 0,
+    skipped: { 'push-disabled-flag': 1 }, failures: [],
+  };
   if (await isChatApiFlagEnabled(store, 'pushEnabled')) {
     try {
       const fanout: PushFanOutResult = await fanOutPushNotifications(
@@ -132,9 +142,17 @@ export async function afterMessageWritten(
         displayMessage,
         { deliverFetch: deps.deliverFetch, nowMs }
       );
-      push = { status: 'sent', sent: fanout.sent, failed: fanout.failed };
+      push = {
+        status: 'sent',
+        attempted: fanout.attempted,
+        sent: fanout.sent,
+        failed: fanout.failed,
+        expired: fanout.expired,
+        skipped: fanout.skipped,
+        failures: fanout.failures,
+      };
     } catch {
-      push = PUSH_SKIPPED;
+      push = { ...PUSH_SKIPPED, skipped: { 'fanout-error': 1 } };
     }
   }
   return { deduped: false, webhooks, push };

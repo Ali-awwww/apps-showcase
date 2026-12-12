@@ -150,7 +150,7 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0 });
+      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0, skipped: {}, failures: [] });
       expect(calls.sort()).toEqual([
         'https://push.example.net/push/u2',
         'https://push.example.net/push/u3',
@@ -175,7 +175,7 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 0, sent: 0, failed: 0, expired: 0 });
+      expect(res).toEqual({ attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { 'push-disabled': 1, 'room-muted': 1 }, failures: [] });
       expect(calls).toEqual([]);
     } finally {
       d1.close();
@@ -195,7 +195,11 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 2, sent: 0, failed: 1, expired: 1 });
+      expect(res).toEqual({ attempted: 2, sent: 0, failed: 1, expired: 1, skipped: {}, failures: [{ httpStatus: 410, reason: 'expired-subscription' }, { httpStatus: 500, reason: 'http-error' }] });
+      const logs = await store.listDeveloperLogs(10);
+      expect(logs.map((l) => l.data.action)).toEqual(['push-delivery-failed', 'push-delivery-failed']);
+      expect(logs.map((l) => JSON.parse(l.data.details as string).httpStatus).sort()).toEqual([410, 500]);
+      expect(JSON.stringify(logs)).not.toContain('push.example.net');
       expect(await store.listPushSubscriptions('uid2')).toEqual([]);
       expect((await store.listPushSubscriptions('uid3')).length).toBe(1);
       const day = new Date(NOW).toISOString().slice(0, 10);
@@ -238,7 +242,7 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0 });
+      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0, skipped: {}, failures: [] });
       expect(calls.length).toBe(2);
       for (const call of calls) {
         expect(call.init.body instanceof Uint8Array).toBe(true);
@@ -264,7 +268,7 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0 });
+      expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0, skipped: {}, failures: [] });
       expect(calls.length).toBe(2);
       for (const call of calls) {
         const decoded = await decryptSentBody(call.init.body as Uint8Array);
@@ -288,7 +292,25 @@ describe('fanOutPushNotifications', () => {
         deliverFetch: fetchImpl,
         nowMs: NOW,
       });
-      expect(res).toEqual({ attempted: 0, sent: 0, failed: 0, expired: 0 });
+      expect(res).toEqual({ attempted: 0, sent: 0, failed: 0, expired: 0, skipped: {}, failures: [] });
+    } finally {
+      d1.close();
+    }
+  });
+
+  test('eligible member without subscription is counted as skipped, not silent', async () => {
+    const { d1, store } = await seed();
+    try {
+      await store.deletePushSubscription('https://push.example.net/push/u3');
+      const { kv } = makeFakeKv();
+      const env = await vapidEnv();
+      const { fetchImpl } = fetchFor({});
+      const res = await fanOutPushNotifications(store, kv, env, 'room1', 'غرفة الاختبار', MESSAGE, {
+        deliverFetch: fetchImpl,
+        nowMs: NOW,
+      });
+      expect(res.sent).toBe(1);
+      expect(res.skipped).toEqual({ 'no-subscription': 1 });
     } finally {
       d1.close();
     }

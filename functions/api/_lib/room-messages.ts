@@ -1018,6 +1018,7 @@ export async function handleSendMessage(
     let webhooks: FanOutResult | { skipped: true } | { status: 'error' } = {
       skipped: true,
     };
+    let push: unknown = { status: 'skipped', sent: 0, failed: 0, skipped: { 'fanout-error': 1 } };
     try {
       const after = await afterMessageWritten(
         store,
@@ -1045,6 +1046,7 @@ export async function handleSendMessage(
         { deliverFetch: deps.deliverFetch, sleep: deps.sleep, nowMs, env }
       );
       webhooks = after.webhooks;
+      push = after.push;
     } catch {
       webhooks = { status: 'error' };
     }
@@ -1056,6 +1058,7 @@ export async function handleSendMessage(
         roomName,
         message: publicMessage({ id: messageId, data: doc }),
         webhooks,
+        push,
       },
     };
   } catch (e) {

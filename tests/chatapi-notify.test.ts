@@ -103,7 +103,7 @@ describe('handleNotify', () => {
     expect(first.payload.ok).toBe(true);
     expect(first.payload.deduped).toBe(false);
     expect(first.payload.webhooks).toEqual({ skipped: true });
-    expect(first.payload.push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+    expect(first.payload.push).toEqual({ status: 'disabled', attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { 'push-disabled-flag': 1 }, failures: [] });
     expect(first.payload.fcm).toBeUndefined();
     expect(puts).toContain('room-latest:room1');
     const pointer = JSON.parse(store.get('room-latest:room1') ?? '{}');
@@ -115,7 +115,7 @@ describe('handleNotify', () => {
       deps
     );
     expect(second.payload.deduped).toBe(true);
-    expect(second.payload.push).toEqual({ status: 'skipped', sent: 0, failed: 0 });
+    expect(second.payload.push).toEqual({ status: 'skipped', attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { deduped: 1 }, failures: [] });
   });
 
   test('fans out to webhooks when webhooksEnabled, INCLUDING the sender (SPEC-FIX3 §4.1)', async () => {
@@ -267,7 +267,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
         sleep: async () => {},
       });
       expect(res.status).toBe(200);
-      expect(res.payload.push).toEqual({ status: 'sent', sent: 1, failed: 0 });
+      expect(res.payload.push).toEqual({ status: 'sent', attempted: 1, sent: 1, failed: 0, expired: 0, skipped: {}, failures: [] });
       expect(delivered).toEqual(['https://push.example.net/push/u2']);
     } finally {
       d1.close();
@@ -291,7 +291,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
         sleep: async () => {},
       });
       expect(res.status).toBe(200);
-      expect(res.payload.push).toEqual({ status: 'disabled', sent: 0, failed: 0 });
+      expect(res.payload.push).toEqual({ status: 'disabled', attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { 'push-disabled-flag': 1 }, failures: [] });
       expect(delivered).toEqual([]);
     } finally {
       d1.close();
@@ -312,7 +312,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
       });
       expect(res.status).toBe(200);
       expect(res.payload.ok).toBe(true);
-      expect(res.payload.push).toEqual({ status: 'sent', sent: 0, failed: 1 });
+      expect(res.payload.push).toEqual({ status: 'sent', attempted: 1, sent: 0, failed: 1, expired: 0, skipped: {}, failures: [{ httpStatus: 500, reason: 'http-error' }] });
     } finally {
       d1.close();
     }
@@ -344,7 +344,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
         sleep: async () => {},
       });
       expect(second.payload.deduped).toBe(true);
-      expect(second.payload.push).toEqual({ status: 'skipped', sent: 0, failed: 0 });
+      expect(second.payload.push).toEqual({ status: 'skipped', attempted: 0, sent: 0, failed: 0, expired: 0, skipped: { deduped: 1 }, failures: [] });
       expect(calls).toBe(1);
     } finally {
       d1.close();

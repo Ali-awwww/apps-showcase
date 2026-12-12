@@ -340,9 +340,18 @@ export function isPushExpiredStatus(status: number): boolean {
 
 export type SendWebPushStatus = 'delivered' | 'expired' | 'failed';
 
+export type SendWebPushReason =
+  | 'delivered'
+  | 'expired-subscription'
+  | 'http-error'
+  | 'transport-error'
+  | 'vapid-error'
+  | 'encryption-error';
+
 export interface SendWebPushResult {
   status: SendWebPushStatus;
   httpStatus: number | null;
+  reason: SendWebPushReason;
 }
 
 export interface SendWebPushDeps {
@@ -365,13 +374,13 @@ export async function sendWebPush(
       nowMs: deps.nowMs,
     });
   } catch {
-    return { status: 'failed', httpStatus: null };
+    return { status: 'failed', httpStatus: null, reason: 'vapid-error' };
   }
   let body: Uint8Array;
   try {
     body = (await encryptPushPayload(payload, sub)).body;
   } catch {
-    return { status: 'failed', httpStatus: null };
+    return { status: 'failed', httpStatus: null, reason: 'encryption-error' };
   }
   const fetchImpl = deps.fetchImpl ?? fetch;
   try {
@@ -391,10 +400,10 @@ export async function sendWebPush(
       body: body as unknown as BodyInit,
     });
     const status = (res as { status?: number }).status ?? 0;
-    if (status >= 200 && status < 300) return { status: 'delivered', httpStatus: status };
-    if (isPushExpiredStatus(status)) return { status: 'expired', httpStatus: status };
-    return { status: 'failed', httpStatus: status };
+    if (status >= 200 && status < 300) return { status: 'delivered', httpStatus: status, reason: 'delivered' };
+    if (isPushExpiredStatus(status)) return { status: 'expired', httpStatus: status, reason: 'expired-subscription' };
+    return { status: 'failed', httpStatus: status, reason: 'http-error' };
   } catch {
-    return { status: 'failed', httpStatus: null };
+    return { status: 'failed', httpStatus: null, reason: 'transport-error' };
   }
 }

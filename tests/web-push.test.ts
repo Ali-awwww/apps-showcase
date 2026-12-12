@@ -324,7 +324,7 @@ describe('sendWebPush', () => {
       { VAPID_PRIVATE_KEY: JSON.stringify(await vapidJwk()) },
       { fetchImpl, nowMs: 1780000000000 }
     );
-    expect(res).toEqual({ status: 'delivered', httpStatus: 201 });
+    expect(res).toEqual({ status: 'delivered', httpStatus: 201, reason: 'delivered' });
     expect(seen.length).toBe(1);
     expect(seen[0].url).toBe(sub.endpoint);
     const headers = seen[0].init.headers as Record<string, string>;
@@ -341,15 +341,15 @@ describe('sendWebPush', () => {
     const env = { VAPID_PRIVATE_KEY: JSON.stringify(await vapidJwk()) };
     expect(
       await sendWebPush(sub, new Uint8Array([1]), env, { fetchImpl: okFetch })
-    ).toEqual({ status: 'expired', httpStatus: 410 });
+    ).toEqual({ status: 'expired', httpStatus: 410, reason: 'expired-subscription' });
     const notFound = (async () => ({ status: 404 })) as unknown as typeof fetch;
     expect(
       await sendWebPush(sub, new Uint8Array([1]), env, { fetchImpl: notFound })
-    ).toEqual({ status: 'expired', httpStatus: 404 });
+    ).toEqual({ status: 'expired', httpStatus: 404, reason: 'expired-subscription' });
     const failing = (async () => ({ status: 500 })) as unknown as typeof fetch;
     expect(
       await sendWebPush(sub, new Uint8Array([1]), env, { fetchImpl: failing })
-    ).toEqual({ status: 'failed', httpStatus: 500 });
+    ).toEqual({ status: 'failed', httpStatus: 500, reason: 'http-error' });
     let calls = 0;
     const counting = (async () => {
       calls++;
@@ -357,7 +357,7 @@ describe('sendWebPush', () => {
     }) as unknown as typeof fetch;
     expect(
       await sendWebPush(sub, new Uint8Array([1]), {}, { fetchImpl: counting })
-    ).toEqual({ status: 'failed', httpStatus: null });
+    ).toEqual({ status: 'failed', httpStatus: null, reason: 'vapid-error' });
     expect(calls).toBe(0);
     expect(isPushExpiredStatus(410)).toBe(true);
     expect(isPushExpiredStatus(404)).toBe(true);

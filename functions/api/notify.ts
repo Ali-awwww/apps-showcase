@@ -138,7 +138,7 @@ export async function handleNotify(
     if (after.deduped) {
       return {
         status: 200,
-        payload: { ok: true, deduped: true, push: { status: 'skipped', sent: 0, failed: 0 } },
+        payload: { ok: true, deduped: true, push: after.push },
       };
     }
 
