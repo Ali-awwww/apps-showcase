@@ -120,9 +120,17 @@ export function RoomsPage({
     };
   }, [authSession.user?.uid, userRooms]);
 
+  // A room already listed under «غرفي» never repeats in the public list.
+  const myRoomIds = useMemo(
+    () => new Set(isAuthed ? userRooms.map((r) => r.roomId) : []),
+    [isAuthed, userRooms]
+  );
   const filteredRooms = useMemo(
-    () => filterRoomsByName(rooms, searchQuery),
-    [rooms, searchQuery]
+    () =>
+      filterRoomsByName(rooms, searchQuery).filter(
+        (room) => !myRoomIds.has(room.id)
+      ),
+    [rooms, searchQuery, myRoomIds]
   );
 
   const handleSearchSubmit = (e: FormEvent) => {
@@ -149,8 +157,8 @@ export function RoomsPage({
   }
 
   return (
-    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
-      <section className="cyber-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
+    <main className="w-full max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4">
+      <section className="cyber-card rounded-2xl p-4 sm:p-6 relative overflow-hidden">
         <div
           className="absolute top-0 inset-x-0 h-[1px] cyber-glow-line"
           aria-hidden="true"
@@ -322,7 +330,7 @@ export function RoomsPage({
       {isAuthed && resumeEntry && (
         <section
           aria-label="متابعة من حيث توقفت"
-          className="cyber-card rounded-2xl p-5 sm:p-6 space-y-3"
+          className="cyber-card rounded-2xl p-4 sm:p-5 space-y-2"
         >
           <h2 className="font-display text-lg font-bold text-white">
             متابعة من حيث توقفت
@@ -344,7 +352,7 @@ export function RoomsPage({
       {isAuthed && userRooms.length > 0 && (
         <section
           aria-label="غرفي المحفوظة"
-          className="cyber-card rounded-2xl p-5 sm:p-6 space-y-4"
+          className="cyber-card rounded-2xl p-4 sm:p-5 space-y-3"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-sky-400/15">
             <h2 className="font-display text-lg font-bold text-white">غرفي</h2>
@@ -353,7 +361,7 @@ export function RoomsPage({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-2.5">
             {userRooms.map((item) => {
               const unreadMentions = mentionCounts.get(item.roomId) ?? 0;
               return (
@@ -361,7 +369,7 @@ export function RoomsPage({
                 key={item.roomId}
                 type="button"
                 onClick={() => onOpenRoom(item.roomId)}
-                className="rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex items-center justify-between gap-3 transition-colors group"
+                className="w-full rounded-xl bg-[#050d20]/85 border border-sky-400/25 hover:border-[#00b4ff] p-4 text-right flex items-center justify-between gap-3 transition-colors group"
               >
                 <div className="space-y-1 min-w-0">
                   <p className="font-display font-bold text-sm sm:text-base text-white group-hover:text-sky-300 truncate flex items-center gap-2">
@@ -433,8 +441,8 @@ export function RoomsPage({
             <span>إنشاء غرفة</span>
           </button>
         </section>
-      ) : filteredRooms.length === 0 ? (
-        <section className="cyber-card rounded-2xl p-8 text-center space-y-4">
+      ) : filteredRooms.length === 0 && searchQuery.trim() === '' ? null : filteredRooms.length === 0 ? (
+        <section className="cyber-card rounded-2xl p-6 text-center space-y-4">
           <p className="text-slate-200 font-semibold text-base">
             لا توجد غرف مطابقة للاسم «{searchQuery.trim()}»
           </p>
@@ -447,13 +455,15 @@ export function RoomsPage({
           </button>
         </section>
       ) : (
-        <section aria-label="نتائج الغرف" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <section aria-label="نتائج الغرف" className="space-y-3">
+          <h2 className="font-display text-lg font-bold text-white px-1">غرف أخرى</h2>
+          <div className="grid grid-cols-1 gap-3">
           {filteredRooms.map((room) => (
             <button
               key={room.id}
               type="button"
               onClick={() => onOpenRoom(room.id)}
-              className="cyber-card rounded-2xl p-5 sm:p-6 text-right flex flex-col justify-between gap-4 group cursor-pointer"
+              className="cyber-card w-full rounded-2xl p-4 sm:p-5 text-right flex flex-col justify-between gap-3 group cursor-pointer"
             >
               <div className="space-y-2">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-white group-hover:text-sky-300 transition-colors">
@@ -472,6 +482,7 @@ export function RoomsPage({
               </div>
             </button>
           ))}
+          </div>
         </section>
       )}
     </main>
