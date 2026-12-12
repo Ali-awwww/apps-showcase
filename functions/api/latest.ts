@@ -8,7 +8,7 @@
 //   partialFailure, latest, apps: [...] }
 // (githubAuthenticated is deliberately NOT exposed: it only says whether
 // the server holds a token — an operational detail with no public use.)
-// Cached in KV for 5 minutes (see functions/api/_lib/latest.ts); the
+// Cached in KV, fresh for 10 minutes (see functions/api/_lib/latest.ts); the
 // endpoint itself is public and needs no quota. If GitHub cannot be
 // reached at all it still answers 200 with hasRelease:false items.
 

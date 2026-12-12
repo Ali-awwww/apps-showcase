@@ -7,7 +7,9 @@
 // GitHub fetch is authenticated when the GITHUB_TOKEN secret is set
 // (read-only token, public repos only); without it, it falls back to the
 // unauthenticated API (60 requests/hour) and to the KV cache.
-// Results are cached in the VISITS_KV namespace for 5 minutes.
+// Results are cached in the VISITS_KV namespace: fresh for 10 minutes,
+// stored for 7 days so a transient GitHub failure can always fall back
+// to the last known-good snapshot instead of erasing it (2026-12-12).
 
 export const GITHUB_OWNER = 'Ali-awwww';
 
@@ -281,7 +283,22 @@ export interface LatestSnapshot {
 }
 
 const LATEST_CACHE_KEY = 'latest:releases:v2';
-const LATEST_CACHE_TTL_SECONDS = 5 * 60;
+// Freshness window: inside it the cached snapshot is served as-is.
+// 10 minutes keeps unauthenticated GitHub use at 48 requests/hour
+// (8 apps), under the 60/hour unauthenticated limit, while a new
+// release still appears within ~10 minutes.
+const LATEST_CACHE_TTL_SECONDS = 10 * 60;
+// Storage TTL: how long KV keeps the snapshot at all. This must far
+// exceed the freshness window — when both were 5 minutes, the stale
+// fallback copy expired exactly when GitHub started failing, and a
+// partial snapshot overwrote the last good one (2026-12-12 outage:
+// 6 of 8 apps served fetchError/null, download buttons gone).
+const LATEST_CACHE_STORAGE_TTL_SECONDS = 7 * 24 * 60 * 60;
+// Small spacing between sequential GitHub calls (parallel bursts risk
+// GitHub secondary rate limits from shared Cloudflare egress IPs).
+const GITHUB_FETCH_SPACING_MS = 75;
+// Default backoff when GitHub rate-limits without usable headers.
+const RATE_LIMIT_DEFAULT_BACKOFF_MS = 5 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const damascusDateFmt = new Intl.DateTimeFormat('ar-u-nu-latn', {
@@ -511,22 +528,25 @@ export function parseReleaseRaw(
   };
 }
 
-async function fetchOneRelease(
-  repo: string,
-  token: string
-): Promise<LatestReleaseItem> {
-  const meta: {
-    repo: string;
-    name: string;
-    category: string;
-    webUrl?: string;
-    androidScheme?: string;
-  } = APPS.find((a) => a.repo === repo) ?? {
+interface FetchOneOutcome {
+  item: LatestReleaseItem;
+  // HTTP status when GitHub answered; null on network/parse failure.
+  status: number | null;
+  // True when GitHub says we are rate-limited (429, or 403 with
+  // x-ratelimit-remaining: 0 / a Retry-After header). Remaining apps
+  // would fail too, so the round stops and backs off.
+  rateLimited: boolean;
+  // Epoch ms before which GitHub should not be called again.
+  retryAfterUntil: number | null;
+}
+
+function emptyItemFor(repo: string): LatestReleaseItem {
+  const meta = APPS.find((a) => a.repo === repo) ?? {
     repo,
     name: repo,
     category: '',
   };
-  const empty: LatestReleaseItem = {
+  return {
     repo,
     name: meta.name,
     category: meta.category,
@@ -552,7 +572,18 @@ async function fetchOneRelease(
     isNew: false,
     fetchError: false,
   };
+}
 
+async function fetchOneRelease(
+  repo: string,
+  token: string | null
+): Promise<FetchOneOutcome> {
+  const empty = emptyItemFor(repo);
+  const meta = APPS.find((a) => a.repo === repo) ?? {
+    repo,
+    name: repo,
+    category: '',
+  };
   try {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
@@ -570,16 +601,47 @@ async function fetchOneRelease(
       // fetch failure (cycle 7, backlog 259). 403/429 = rate limit and
       // anything else is a real failure, so it counts towards
       // partialFailure.
-      return response.status === 404
-        ? empty
-        : { ...empty, fetchError: true };
+      const retryAfter = response.headers?.get?.('retry-after');
+      const remaining = response.headers?.get?.('x-ratelimit-remaining');
+      const rateLimited =
+        response.status === 429 ||
+        (response.status === 403 && (remaining === '0' || retryAfter != null));
+      let retryAfterUntil: number | null = null;
+      if (rateLimited) {
+        const reset = Number(response.headers?.get?.('x-ratelimit-reset'));
+        if (retryAfter != null && Number.isFinite(Number(retryAfter))) {
+          retryAfterUntil = Date.now() + Number(retryAfter) * 1000;
+        } else if (Number.isFinite(reset) && reset > 0) {
+          retryAfterUntil = reset * 1000;
+        } else {
+          retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
+        }
+      }
+      return {
+        item:
+          response.status === 404 ? empty : { ...empty, fetchError: true },
+        status: response.status,
+        rateLimited,
+        retryAfterUntil,
+      };
     }
     const raw = (await response.json()) as GitHubReleaseRaw;
     // A 200 without a usable release payload is a failure, not an
     // absence: GitHub answered, but with nothing we can use.
-    return parseReleaseRaw(raw, meta) ?? { ...empty, fetchError: true };
+    const parsed = parseReleaseRaw(raw, meta);
+    return {
+      item: parsed ?? { ...empty, fetchError: true },
+      status: response.status,
+      rateLimited: false,
+      retryAfterUntil: null,
+    };
   } catch {
-    return { ...empty, fetchError: true };
+    return {
+      item: { ...empty, fetchError: true },
+      status: null,
+      rateLimited: false,
+      retryAfterUntil: null,
+    };
   }
 }
 
@@ -786,7 +848,8 @@ export async function attachApkHashes(
   return out;
 }
 
-// Fetch (or read from the 5-minute KV cache) the latest release of each app.
+// Fetch (or read from the KV cache: fresh 10 minutes, stored 7 days)
+// the latest release of each app.
 // Never throws: on total failure it returns an "empty" snapshot whose items
 // all report hasRelease:false, so callers can fall back gracefully.
 export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
@@ -797,33 +860,43 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
       }
     | undefined;
   const token =
-    typeof env?.GITHUB_TOKEN === 'string' ? env.GITHUB_TOKEN.trim() : '';
+    typeof env?.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN
+      ? env.GITHUB_TOKEN
+      : null;
   const githubAuthenticated = Boolean(token);
 
-  // 1) Fresh KV cache (5 minutes).
+  interface CachedLatest {
+    fetchedAt: number;
+    items: LatestReleaseItem[];
+    githubAuthenticated: boolean;
+    partialFailure: boolean;
+    retryAfterUntil?: number | null;
+  }
+
+  // 1) Previous snapshot, fresh or stale. A fresh one is served as-is;
+  // a stale one is kept for per-app merge so a transient GitHub
+  // failure can never erase known data (2026-12-12).
+  let previous: CachedLatest | null = null;
   if (kv && typeof kv.get === 'function') {
     try {
       const cachedRaw = await kv.get(LATEST_CACHE_KEY);
       if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw) as {
-          fetchedAt: number;
-          items: LatestReleaseItem[];
-          githubAuthenticated: boolean;
-          partialFailure: boolean;
-        };
+        const cached = JSON.parse(cachedRaw) as CachedLatest;
         if (
           cached &&
           Array.isArray(cached.items) &&
-          typeof cached.fetchedAt === 'number' &&
-          Date.now() - cached.fetchedAt < LATEST_CACHE_TTL_SECONDS * 1000
+          typeof cached.fetchedAt === 'number'
         ) {
-          return buildSnapshot(
-            cached.items,
-            cached.fetchedAt,
-            'cache',
-            cached.githubAuthenticated,
-            cached.partialFailure
-          );
+          previous = cached;
+          if (Date.now() - cached.fetchedAt < LATEST_CACHE_TTL_SECONDS * 1000) {
+            return buildSnapshot(
+              cached.items,
+              cached.fetchedAt,
+              'cache',
+              cached.githubAuthenticated,
+              cached.partialFailure
+            );
+          }
         }
       }
     } catch {
@@ -831,42 +904,55 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
     }
   }
 
-  // 2) Live fetch from GitHub (authenticated when GITHUB_TOKEN is set).
+  // Rate-limit backoff: GitHub told us when to come back. Serve the
+  // last known snapshot without calling GitHub until then.
+  if (
+    previous &&
+    typeof previous.retryAfterUntil === 'number' &&
+    Date.now() < previous.retryAfterUntil
+  ) {
+    return buildSnapshot(
+      previous.items,
+      previous.fetchedAt,
+      previous.items.some((i) => i.hasRelease) ? 'stale-cache' : 'empty',
+      previous.githubAuthenticated,
+      true
+    );
+  }
+
+  // 2) Live fetch from GitHub, sequentially with small spacing
+  // (parallel bursts risk secondary rate limits). Authenticated when
+  // GITHUB_TOKEN is set; a rejected token (401) falls back to
+  // unauthenticated for the rest of the round instead of failing
+  // every app.
   const fetchedAtMs = Date.now();
-  const settled = await Promise.allSettled(
-    APPS.map((app) => fetchOneRelease(app.repo, token))
-  );
-  let items = settled.map((r, idx) =>
-    r.status === 'fulfilled'
-      ? r.value
-      : {
-          repo: APPS[idx].repo,
-          name: APPS[idx].name,
-          category: APPS[idx].category,
-          hasRelease: false,
-          tag: null,
-          publishedAt: null,
-          damascus: null,
-          damascusDate: null,
-          relative: null,
-          apkUrl: null,
-          apkName: null,
-          apkSizeBytes: null,
-          apkDownloadCount: null,
-          apkSha256: null,
-          downloadVerified: false,
-          deltaUrl: null,
-          deltaName: null,
-          deltaSizeBytes: null,
-          webUrl: APPS[idx].webUrl ?? null,
-          androidScheme: APPS[idx].androidScheme ?? null,
-          htmlUrl: null,
-          body: null,
-          isNew: false,
-          // A rejected fetch is a failure, never an absence.
-          fetchError: true,
-        }
-  );
+  const liveItems: LatestReleaseItem[] = [];
+  let tokenDead = false;
+  let retryAfterUntil: number | null = null;
+  for (let idx = 0; idx < APPS.length; idx++) {
+    if (idx > 0) {
+      await new Promise((r) => setTimeout(r, GITHUB_FETCH_SPACING_MS));
+    }
+    let outcome = await fetchOneRelease(
+      APPS[idx].repo,
+      tokenDead ? null : token
+    );
+    if (outcome.status === 401 && token && !tokenDead) {
+      tokenDead = true;
+      outcome = await fetchOneRelease(APPS[idx].repo, null);
+    }
+    liveItems.push(outcome.item);
+    if (outcome.rateLimited) {
+      retryAfterUntil = outcome.retryAfterUntil;
+      // Remaining apps would fail the same way; mark them failed so
+      // the merge below fills them from the previous snapshot.
+      for (let rest = idx + 1; rest < APPS.length; rest++) {
+        liveItems.push({ ...emptyItemFor(APPS[rest].repo), fetchError: true });
+      }
+      break;
+    }
+  }
+  let items = liveItems;
   // SECFIX-1 FIX-5: enrich with APK hashes on the live path only, and
   // only when KV exists to cache them — without a cache every refresh
   // would re-download every APK. The enrichment is sequential and
@@ -874,69 +960,109 @@ export async function getLatestReleases(env: any): Promise<LatestSnapshot> {
   if (kv && typeof kv.get === 'function') {
     items = await attachApkHashes(items, kv);
   }
+
   // Cycle 7 (backlog 259): only a real fetch failure counts towards
   // partialFailure. An app that legitimately has no release (404) is
-  // an absence, not a failure — it must not make the assistant claim
-  // that fetching "some versions" failed.
-  const anyRelease = items.some((i) => i.hasRelease);
+  // an absence, not a failure.
   const partialFailure = items.some((i) => i.fetchError);
+  const liveAnswered = items.some((i) => !i.fetchError);
 
-  if (anyRelease) {
-    // 3) Store in KV for the next 5 minutes (fail-open on KV errors).
-    if (kv && typeof kv.put === 'function') {
-      try {
-        await kv.put(
-          LATEST_CACHE_KEY,
-          JSON.stringify({
-            fetchedAt: fetchedAtMs,
-            items,
-            githubAuthenticated,
-            partialFailure,
-          }),
-          { expirationTtl: LATEST_CACHE_TTL_SECONDS }
-        );
-      } catch {
-        // Ignore KV write errors.
-      }
+  // 3) Merge per-app with the previous snapshot: a failed live item
+  // keeps its last known-good entry; a legit 404 still replaces it.
+  // A same-tag entry also keeps its known APK hash when this round
+  // could not hash (budget spent).
+  const previousByRepo = new Map(
+    (previous?.items ?? []).map((i) => [i.repo, i])
+  );
+  const merged = items.map((item) => {
+    const prev = previousByRepo.get(item.repo);
+    if (item.fetchError && prev && !prev.fetchError) return prev;
+    if (
+      !item.fetchError &&
+      item.hasRelease &&
+      !item.apkSha256 &&
+      prev &&
+      prev.tag === item.tag &&
+      prev.apkSha256
+    ) {
+      return {
+        ...item,
+        apkSha256: prev.apkSha256,
+        downloadVerified: prev.downloadVerified ?? item.downloadVerified,
+      };
     }
-    return buildSnapshot(items, fetchedAtMs, 'live', githubAuthenticated, partialFailure);
-  }
+    return item;
+  });
+  const anyRelease = merged.some((i) => i.hasRelease);
 
-  // 4) Total failure: fall back to any stale cache, however old —
-  // but ONLY when the live fetch actually failed (partialFailure).
-  // When GitHub answered "no releases anywhere" (all 404, so
-  // partialFailure is false), the fresh empty snapshot above is the
-  // truthful answer: serving stale entries as current would present
-  // old releases as if they were live, and the facts block would
-  // falsely claim fetching "some versions" failed (cycle 7 fix
-  // round, QA-7 F1). The stale fallback therefore also passes the
-  // computed partialFailure instead of a hardcoded true.
-  if (partialFailure && kv && typeof kv.get === 'function') {
+  async function storeSnapshot(
+    storeItems: LatestReleaseItem[],
+    storeFetchedAt: number,
+    storePartialFailure: boolean
+  ): Promise<void> {
+    if (!kv || typeof kv.put !== 'function') return;
     try {
-      const cachedRaw = await kv.get(LATEST_CACHE_KEY);
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw) as {
-          fetchedAt: number;
-          items: LatestReleaseItem[];
-          githubAuthenticated: boolean;
-          partialFailure: boolean;
-        };
-        if (cached && Array.isArray(cached.items)) {
-          return buildSnapshot(
-            cached.items,
-            cached.fetchedAt,
-            'stale-cache',
-            cached.githubAuthenticated,
-            partialFailure
-          );
-        }
-      }
+      await kv.put(
+        LATEST_CACHE_KEY,
+        JSON.stringify({
+          fetchedAt: storeFetchedAt,
+          items: storeItems,
+          githubAuthenticated: githubAuthenticated && !tokenDead,
+          partialFailure: storePartialFailure,
+          retryAfterUntil,
+        }),
+        { expirationTtl: LATEST_CACHE_STORAGE_TTL_SECONDS }
+      );
     } catch {
-      // Ignore cache read errors.
+      // Ignore KV write errors.
     }
   }
 
-  return buildSnapshot(items, fetchedAtMs, 'empty', githubAuthenticated, partialFailure);
+  if (liveAnswered) {
+    // GitHub answered for at least one app: the merged snapshot is
+    // the new truth and replaces the cache whole — merged, so failed
+    // apps keep their known entries instead of being erased.
+    // (All-404 lands here too: merged == fresh absences, source
+    // 'empty' when nothing has a release, partialFailure false.)
+    await storeSnapshot(merged, fetchedAtMs, partialFailure);
+    return buildSnapshot(
+      merged,
+      fetchedAtMs,
+      anyRelease ? 'live' : 'empty',
+      githubAuthenticated && !tokenDead,
+      partialFailure
+    );
+  }
+
+  // 4) Total failure (nothing answered): serve the previous snapshot
+  // as stale-cache with its real fetchedAt, and store the backoff so
+  // the next calls do not re-hammer GitHub. Without a previous
+  // snapshot there is nothing known to serve: empty + backoff stored
+  // so a rate limit is still honoured.
+  if (partialFailure) {
+    if (!retryAfterUntil) {
+      retryAfterUntil = Date.now() + RATE_LIMIT_DEFAULT_BACKOFF_MS;
+    }
+    if (previous) {
+      await storeSnapshot(previous.items, previous.fetchedAt, true);
+      return buildSnapshot(
+        previous.items,
+        previous.fetchedAt,
+        previous.items.some((i) => i.hasRelease) ? 'stale-cache' : 'empty',
+        previous.githubAuthenticated,
+        true
+      );
+    }
+    await storeSnapshot(merged, fetchedAtMs, true);
+  }
+
+  return buildSnapshot(
+    merged,
+    fetchedAtMs,
+    'empty',
+    githubAuthenticated && !tokenDead,
+    partialFailure
+  );
 }
 
 // Fetch (or read from the 5-minute KV cache) the release LIST of one
