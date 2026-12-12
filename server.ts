@@ -721,6 +721,9 @@ async function startServer() {
       '0012_room_chat_mode',
       '0013_kv_store',
       '0014_room_vip_until',
+      '0015_room_tasks',
+      '0016_room_budget',
+      '0017_room_daily_budget',
     ]
       .map((m) => fs.readFileSync(path.join(__dirname, 'migrations', `${m}.sql`), 'utf-8'))
       .join('\n');

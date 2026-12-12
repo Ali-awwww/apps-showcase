@@ -445,17 +445,40 @@ export async function fetchDeveloperReports(
 }
 
 // Global daily message limit + exempt accounts (developer only).
+export interface DeveloperRoomBudget {
+  roomId: string;
+  name: string;
+  dailyBudget: number | null;
+  effectiveBudget: number;
+  usedToday: number;
+}
+
 export interface DeveloperMessageLimitData {
   limit: number;
   exemptUids: string[];
+  rooms: DeveloperRoomBudget[];
 }
 
 function parseMessageLimit(payload: Record<string, unknown>): DeveloperMessageLimitData {
+  const rooms: DeveloperRoomBudget[] = Array.isArray(payload.rooms)
+    ? (payload.rooms as unknown[]).flatMap((r) => {
+        const row = r as Record<string, unknown> | null;
+        if (!row || typeof row.roomId !== 'string') return [];
+        return [{
+          roomId: row.roomId,
+          name: typeof row.name === 'string' ? row.name : row.roomId,
+          dailyBudget: typeof row.dailyBudget === 'number' ? row.dailyBudget : null,
+          effectiveBudget: typeof row.effectiveBudget === 'number' ? row.effectiveBudget : 2000,
+          usedToday: typeof row.usedToday === 'number' ? row.usedToday : 0,
+        }];
+      })
+    : [];
   return {
-    limit: typeof payload.limit === 'number' ? payload.limit : 1000,
+    limit: typeof payload.limit === 'number' ? payload.limit : 2000,
     exemptUids: Array.isArray(payload.exemptUids)
       ? payload.exemptUids.filter((x): x is string => typeof x === 'string')
       : [],
+    rooms,
   };
 }
 
@@ -466,13 +489,17 @@ export async function fetchDeveloperMessageLimit(
 }
 
 export async function updateDeveloperMessageLimit(
-  input: { limit: number; exemptUids: string[] },
+  input: {
+    limit: number;
+    exemptUids: string[];
+    roomBudgets?: Array<{ roomId: string; budget: number | null }>;
+  },
   deps?: ApiFetchDeps
 ): Promise<DeveloperMessageLimitData> {
   return parseMessageLimit(
     await apiFetch('/api/dev/message-limit', {
       method: 'PATCH',
-      body: { limit: input.limit, exemptUids: input.exemptUids },
+      body: { limit: input.limit, exemptUids: input.exemptUids, roomBudgets: input.roomBudgets },
       ...deps,
     })
   );

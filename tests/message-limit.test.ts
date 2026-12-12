@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { D1ChatStore } from '../functions/api/_lib/d1-store';
 import { createSqliteD1 } from '../functions/api/_lib/d1-sqlite-shim';
 import { getDevMessageLimit, updateDevMessageLimit } from '../functions/api/_lib/dev-api';
-import { parseDailyMessageLimitConfig } from '../functions/api/_lib/notify-guard';
+import { parseDailyMessageLimitConfig, resolveRoomDailyBudget } from '../functions/api/_lib/notify-guard';
 import { handleSendMessage } from '../functions/api/_lib/room-messages';
 import { updateRoomSettings } from '../functions/api/_lib/rooms-api';
 import { makeFakeKv } from './helpers/chatapi-fake';
@@ -175,5 +175,99 @@ describe('send enforcement', () => {
     await updateRoomSettings({}, 'room1', { memberLimitExemptUids: ['uid2'] }, 'Bearer x', deps('uid1'));
     expect((await send('uid2', 2)).status).toBe(201);
     expect((await send('uid2', 3)).status).toBe(201);
+  });
+});
+
+describe('per-room budget override', () => {
+  test('resolver: valid override wins, invalid/null falls back to global', () => {
+    expect(resolveRoomDailyBudget({ dailyBudget: 5 }, 2000)).toBe(5);
+    expect(resolveRoomDailyBudget({ dailyBudget: null }, 2000)).toBe(2000);
+    expect(resolveRoomDailyBudget({ dailyBudget: 0 }, 2000)).toBe(2000);
+    expect(resolveRoomDailyBudget({}, 2000)).toBe(2000);
+    expect(resolveRoomDailyBudget(null, 2000)).toBe(2000);
+  });
+
+  test('dev sets room budget, GET lists rooms with usage, clear restores global', async () => {
+    const { store, claims } = await seed({ roomDailyBudget: 100 });
+    const fake = makeFakeKv();
+    const deps = (uid: string) => ({ store, kv: fake.kv, nowMs: NOW, ...claims(uid) }) as any;
+
+    const before = await getDevMessageLimit({}, 'Bearer <redacted>', deps('uid3'));
+    expect(before.status).toBe(200);
+    const roomsBefore = before.payload.rooms as any[];
+    expect(roomsBefore).toHaveLength(1);
+    expect(roomsBefore[0].roomId).toBe('room1');
+    expect(roomsBefore[0].dailyBudget).toBeNull();
+    expect(roomsBefore[0].effectiveBudget).toBe(100);
+    expect(roomsBefore[0].usedToday).toBe(0);
+
+    // One real send -> usage shows in the rooms list.
+    const sent = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'أولى' }, 'Bearer <redacted>',
+      { store, kv: fake.kv, nowMs: NOW, ...claims('uid1') } as any
+    );
+    expect(sent.status).toBe(201);
+
+    const saved = await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'room1', budget: 1 }] }, 'Bearer <redacted>', deps('uid3')
+    );
+    expect(saved.status).toBe(200);
+    expect((saved.payload.rooms as any[])[0].dailyBudget).toBe(1);
+    expect((saved.payload.rooms as any[])[0].effectiveBudget).toBe(1);
+    expect((saved.payload.rooms as any[])[0].usedToday).toBe(1);
+
+    // Override 1 < global 100: room already used 1, next send capped.
+    const over = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'زائدة' }, 'Bearer <redacted>',
+      { store, kv: fake.kv, nowMs: NOW + 3000, ...claims('uid2') } as any
+    );
+    expect(over.status).toBe(429);
+    expect(String(over.payload.error)).toContain('(1 رسالة)');
+
+    // Invalid budget 400, unknown room 404, non-dev 403.
+    expect((await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'room1', budget: 0 }] }, 'Bearer <redacted>', deps('uid3')
+    )).status).toBe(400);
+    expect((await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'nope', budget: 5 }] }, 'Bearer <redacted>', deps('uid3')
+    )).status).toBe(404);
+    expect((await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'room1', budget: 5 }] }, 'Bearer <redacted>', deps('uid1')
+    )).status).toBe(403);
+
+    // Clear -> global applies again, sends flow.
+    const cleared = await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'room1', budget: null }] }, 'Bearer <redacted>', deps('uid3')
+    );
+    expect(cleared.status).toBe(200);
+    expect((cleared.payload.rooms as any[])[0].dailyBudget).toBeNull();
+    expect((cleared.payload.rooms as any[])[0].effectiveBudget).toBe(100);
+    const after = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'بعد المسح' }, 'Bearer <redacted>',
+      { store, kv: fake.kv, nowMs: NOW + 6000, ...claims('uid2') } as any
+    );
+    expect(after.status).toBe(201);
+  });
+
+  test('override above global raises the room cap', async () => {
+    const { store, claims } = await seed({ roomDailyBudget: 1 });
+    const fake = makeFakeKv();
+    const deps = (uid: string) => ({ store, kv: fake.kv, nowMs: NOW, ...claims(uid) }) as any;
+    await updateDevMessageLimit(
+      {}, { roomBudgets: [{ roomId: 'room1', budget: 3 }] }, 'Bearer <redacted>', deps('uid3')
+    );
+    for (let i = 0; i < 3; i++) {
+      const res = await handleSendMessage(
+        {}, { roomId: 'room1', text: `m${i}` }, 'Bearer <redacted>',
+        { store, kv: fake.kv, nowMs: NOW + i * 3000, ...claims('uid1') } as any
+      );
+      expect(res.status).toBe(201);
+    }
+    const over = await handleSendMessage(
+      {}, { roomId: 'room1', text: 'زائدة' }, 'Bearer <redacted>',
+      { store, kv: fake.kv, nowMs: NOW + 9000, ...claims('uid1') } as any
+    );
+    expect(over.status).toBe(429);
+    expect(String(over.payload.error)).toContain('(3 رسالة)');
   });
 });

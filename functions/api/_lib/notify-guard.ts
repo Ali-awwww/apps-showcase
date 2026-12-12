@@ -453,6 +453,21 @@ export function parseDailyMessageLimitConfig(
   return { limit, exemptUids };
 }
 
+// Effective budget for one room: the developer's per-room override
+// (rooms.daily_budget, migration 0017) when valid, else the global.
+export function resolveRoomDailyBudget(
+  roomData: Record<string, unknown> | null | undefined,
+  globalLimit: number
+): number {
+  const raw = roomData?.dailyBudget;
+  return typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= 1 &&
+    raw <= MAX_DAILY_MESSAGE_LIMIT
+    ? raw
+    : globalLimit;
+}
+
 export async function getDailyMessageLimitConfig(
   storeOrRest: ChatStore | FirestoreRestDeps
 ): Promise<DailyMessageLimitConfig> {

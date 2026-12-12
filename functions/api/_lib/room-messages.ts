@@ -22,6 +22,7 @@ import {
 import {
   checkCoarseRateLimit,
   getDailyMessageLimitConfig,
+  resolveRoomDailyBudget,
   isChatApiFlagEnabled,
   resolveChatStore,
   sha256Hex,
@@ -636,7 +637,7 @@ function damascusParts(nowMs: number) {
   };
 }
 
-function damascusDayString(nowMs: number): string {
+export function damascusDayString(nowMs: number): string {
   const p = damascusParts(nowMs);
   return `${p.year}-${p.month}-${p.day}`;
 }
@@ -788,10 +789,11 @@ async function beginWriteOp(
         try { const raw = await kv.get(key); return raw ? Number(raw) || 0 : 0; }
         catch { return 0; }
       };
+      const roomBudget = resolveRoomDailyBudget(room.data, limitConfig.limit);
       const roomCount = await readCount(roomKey);
-      if (roomCount >= limitConfig.limit) {
+      if (roomCount >= roomBudget) {
         return { ok: false, result: writeError(429,
-          `بلغت الغرفة ميزانيتها اليومية (${limitConfig.limit} رسالة). حاول غداً.`,
+          `بلغت الغرفة ميزانيتها اليومية (${roomBudget} رسالة). حاول غداً.`,
           secondsUntilDamascusMidnight(nowMs)) };
       }
       dailyCounters.push({ key: roomKey, count: roomCount });

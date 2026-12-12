@@ -4,7 +4,7 @@
 // users row, never a hard-coded uid).
 import { docTsMs, decodePageCursor, encodePageCursor, isStoreError } from './chat-store.ts';
 import { verifyDeveloperUid } from './dev-bot-tokens.ts';
-import { clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort } from './room-messages.ts';
+import { clearRoomLatestIfDeleted, bumpMessagesVersionBestEffort, damascusDayString } from './room-messages.ts';
 import { validMediaDurationSec } from './message-display.ts';
 import {
   deleteFirebaseAuthUser,
@@ -14,6 +14,7 @@ import {
 import {
   MAX_DAILY_MESSAGE_LIMIT,
   parseDailyMessageLimitConfig,
+  resolveRoomDailyBudget,
   resolveChatStore,
   verifyFirebaseIdToken,
   type GuardDeps,
@@ -297,7 +298,11 @@ export async function getDevDashboard(
 // Global daily message limit + exempt accounts (Ali, 2026-12-12),
 // developer only. Stored in platformConfig/chatapi beside the
 // kill-switches; PATCH merges so the flags are never wiped.
-async function messageLimitPayload(store: any): Promise<Record<string, unknown>> {
+async function messageLimitPayload(
+  store: any,
+  env?: any,
+  deps: DevApiDeps = {}
+): Promise<Record<string, unknown>> {
   const doc = await store.getPlatformConfig();
   const config = parseDailyMessageLimitConfig(doc?.data);
   const exempt = [];
@@ -310,7 +315,34 @@ async function messageLimitPayload(store: any): Promise<Record<string, unknown>>
         typeof user?.data?.displayName === 'string' ? user.data.displayName : '',
     });
   }
-  return { ok: true, limit: config.limit, exemptUids: config.exemptUids, exempt };
+  // Rooms are the main view (Ali): each room's own budget override
+  // (null = global) + today's usage from the room counter.
+  const kv = deps.kv ?? (env ? resolveKv(env) : null);
+  const day = damascusDayString(deps.nowMs ?? Date.now());
+  const rooms = [];
+  for (const room of await store.listRoomsAdmin(300)) {
+    let usedToday = 0;
+    if (kv) {
+      try {
+        const raw = await kv.get(`writes:room:${room.id}:${day}`);
+        usedToday = raw ? Number(raw) || 0 : 0;
+      } catch { usedToday = 0; }
+    }
+    const override =
+      typeof room.data.dailyBudget === 'number' &&
+      Number.isInteger(room.data.dailyBudget) &&
+      room.data.dailyBudget >= 1
+        ? room.data.dailyBudget
+        : null;
+    rooms.push({
+      roomId: room.id,
+      name: typeof room.data.name === 'string' ? room.data.name : room.id,
+      dailyBudget: override,
+      effectiveBudget: resolveRoomDailyBudget(room.data, config.limit),
+      usedToday,
+    });
+  }
+  return { ok: true, limit: config.limit, exemptUids: config.exemptUids, exempt, rooms };
 }
 
 export async function getDevMessageLimit(
@@ -321,7 +353,7 @@ export async function getDevMessageLimit(
   try {
     const dev = await requireDeveloper(env, authHeader, deps);
     if (!dev.ok) return dev.result;
-    return { status: 200, payload: await messageLimitPayload(dev.store) };
+    return { status: 200, payload: await messageLimitPayload(dev.store, env, deps) };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر تحميل حد الإرسال حالياً.');
     throw e;
@@ -338,7 +370,11 @@ export async function updateDevMessageLimit(
     const dev = await requireDeveloper(env, authHeader, deps);
     if (!dev.ok) return dev.result;
     const { store } = dev;
-    if (body?.limit === undefined && body?.exemptUids === undefined) {
+    if (
+      body?.limit === undefined &&
+      body?.exemptUids === undefined &&
+      body?.roomBudgets === undefined
+    ) {
       return err(400, 'لا يوجد ما يمكن تحديثه.');
     }
     const doc = await store.getPlatformConfig();
@@ -367,8 +403,41 @@ export async function updateDevMessageLimit(
       }
       next.dailyLimitExemptUids = [...new Set(body.exemptUids as string[])];
     }
+    // Per-room overrides: [{roomId, budget}] — budget null clears
+    // back to the global. Validate every room before applying any.
+    let roomBudgetPatches: Array<{ roomId: string; budget: number | null }> = [];
+    if (body?.roomBudgets !== undefined) {
+      if (!Array.isArray(body.roomBudgets) || body.roomBudgets.length > 300) {
+        return err(400, 'قائمة ميزانيات الغرف غير صالحة.');
+      }
+      const seen = new Set<string>();
+      for (const item of body.roomBudgets as unknown[]) {
+        const it = item as Record<string, unknown> | null;
+        const roomId = it?.roomId;
+        const budget = it?.budget;
+        if (
+          typeof roomId !== 'string' || !roomId || roomId.length > 128 ||
+          seen.has(roomId) ||
+          !(budget === null ||
+            (typeof budget === 'number' && Number.isInteger(budget) &&
+              budget >= 1 && budget <= MAX_DAILY_MESSAGE_LIMIT))
+        ) {
+          return err(400, 'قائمة ميزانيات الغرف غير صالحة.');
+        }
+        seen.add(roomId);
+        roomBudgetPatches.push({ roomId, budget: budget as number | null });
+      }
+      for (const patch of roomBudgetPatches) {
+        if (!(await store.getRoom(patch.roomId))) {
+          return err(404, 'إحدى الغرف غير موجودة.');
+        }
+      }
+    }
     await store.putPlatformConfig('chatapi', next, deps.nowMs ?? Date.now());
-    return { status: 200, payload: await messageLimitPayload(store) };
+    for (const patch of roomBudgetPatches) {
+      await store.patchRoom(patch.roomId, { dailyBudget: patch.budget });
+    }
+    return { status: 200, payload: await messageLimitPayload(store, env, deps) };
   } catch (e) {
     if (isStoreError(e)) return err(500, 'تعذر حفظ حد الإرسال حالياً.');
     throw e;

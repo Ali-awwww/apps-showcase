@@ -51,6 +51,7 @@ import {
   type DeveloperDashboardData,
   type DeveloperLogAction,
   type DeveloperReportsData,
+  type DeveloperRoomBudget,
   type DeveloperRoomSummary,
   type DeveloperUserSummary,
 } from '../services/developer';
@@ -156,8 +157,10 @@ export function DeveloperPage({
     useState<DeveloperReportsData | null>(null);
   const [reportsError, setReportsError] = useState<string | null>(null);
   // Global daily message limit + exempt accounts (developer-set).
-  const [limitInput, setLimitInput] = useState('1000');
+  const [limitInput, setLimitInput] = useState('2000');
   const [exemptUids, setExemptUids] = useState<string[]>([]);
+  const [budgetRooms, setBudgetRooms] = useState<DeveloperRoomBudget[]>([]);
+  const [roomBudgetInputs, setRoomBudgetInputs] = useState<Record<string, string>>({});
   const [limitError, setLimitError] = useState<string | null>(null);
   const [isSavingLimit, setIsSavingLimit] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -284,6 +287,15 @@ export function DeveloperPage({
       if (nextLimit) {
         setLimitInput(String(nextLimit.limit));
         setExemptUids(nextLimit.exemptUids);
+        setBudgetRooms(nextLimit.rooms);
+        setRoomBudgetInputs(
+          Object.fromEntries(
+            nextLimit.rooms.map((r) => [
+              r.roomId,
+              r.dailyBudget === null ? '' : String(r.dailyBudget),
+            ])
+          )
+        );
         setLimitError(null);
       }
       return true;
@@ -311,12 +323,35 @@ export function DeveloperPage({
       setLimitError('الحد اليومي يجب أن يكون عدداً بين 1 و100000.');
       return;
     }
+    const roomBudgets: Array<{ roomId: string; budget: number | null }> = [];
+    for (const room of budgetRooms) {
+      const raw = (roomBudgetInputs[room.roomId] ?? '').trim();
+      if (raw === '') {
+        if (room.dailyBudget !== null) roomBudgets.push({ roomId: room.roomId, budget: null });
+        continue;
+      }
+      const budget = Number(raw);
+      if (!Number.isInteger(budget) || budget < 1 || budget > 100000) {
+        setLimitError(`ميزانية غرفة «${room.name}» يجب أن تكون عدداً بين 1 و100000، أو فارغة للميزانية العامة.`);
+        return;
+      }
+      if (budget !== room.dailyBudget) roomBudgets.push({ roomId: room.roomId, budget });
+    }
     setIsSavingLimit(true);
     setLimitError(null);
     try {
-      const saved = await updateDeveloperMessageLimit({ limit, exemptUids });
+      const saved = await updateDeveloperMessageLimit({ limit, exemptUids, roomBudgets });
       setLimitInput(String(saved.limit));
       setExemptUids(saved.exemptUids);
+      setBudgetRooms(saved.rooms);
+      setRoomBudgetInputs(
+        Object.fromEntries(
+          saved.rooms.map((r) => [
+            r.roomId,
+            r.dailyBudget === null ? '' : String(r.dailyBudget),
+          ])
+        )
+      );
       setActionNotice({
         kind: 'success',
         text: `حُفظ حد الإرسال اليومي: ${saved.limit} رسالة، والمستثنون ${saved.exemptUids.length} حساب.`,
@@ -1559,6 +1594,52 @@ export function DeveloperPage({
               </div>
               <div className="space-y-2">
                 <h3 className="font-display text-base font-bold text-white">
+                  الغرف ({budgetRooms.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  ميزانية خاصة لكل غرفة، أو اتركها فارغة لتأخذ الميزانية العامة ({limitInput || '2000'}). الاستخدام محسوب من بداية اليوم.
+                </p>
+                {budgetRooms.length === 0 ? (
+                  <p className="text-sm text-slate-400">لا غرف بعد.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {budgetRooms.map((room) => (
+                      <li
+                        key={room.roomId}
+                        className="flex flex-wrap items-center gap-3 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20]/90 border border-sky-400/25"
+                      >
+                        <span className="font-bold text-white text-sm flex-1 min-w-[120px]">
+                          {room.name}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          اليوم: {room.usedToday} / {room.effectiveBudget} رسالة
+                          {room.dailyBudget === null ? ' (عامة)' : ' (خاصة)'}
+                        </span>
+                        <label className="sr-only" htmlFor={`room-budget-${room.roomId}`}>
+                          ميزانية غرفة {room.name}
+                        </label>
+                        <input
+                          id={`room-budget-${room.roomId}`}
+                          type="number"
+                          min={1}
+                          max={100000}
+                          placeholder={limitInput || '2000'}
+                          value={roomBudgetInputs[room.roomId] ?? ''}
+                          onChange={(e) =>
+                            setRoomBudgetInputs((prev) => ({
+                              ...prev,
+                              [room.roomId]: e.target.value,
+                            }))
+                          }
+                          className="w-28 min-h-[44px] px-3 py-2 rounded-xl bg-[#050d20] border border-sky-400/30 text-white text-sm focus:border-[#00b4ff] focus:outline-none"
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="space-y-2">
+                <h3 className="font-display text-base font-bold text-white">
                   الحسابات المستثناة ({exemptUids.length})
                 </h3>
                 <ul className="space-y-2">
@@ -1599,7 +1680,7 @@ export function DeveloperPage({
                   })}
                 </ul>
                 <p className="text-xs text-slate-500">
-                  علّم الحسابات ثم اضغط «حفظ» لتطبيق الحد والاستثناء معاً.
+                  علّم الحسابات وعدّل ميزانيات الغرف ثم اضغط «حفظ» لتطبيق الكل معاً.
                 </p>
               </div>
             </section>

@@ -128,6 +128,7 @@ function roomDoc(r: Record<string, unknown>): FirestoreDoc {
   // Room tasks (0015): designated task source uid, null = feature off
   // (also null on a pre-migration DB where the column is absent).
   data.taskSourceUid = typeof r.task_source_uid === 'string' && r.task_source_uid ? r.task_source_uid : null;
+  data.dailyBudget = typeof r.daily_budget === 'number' && Number.isInteger(r.daily_budget) ? r.daily_budget : null;
   data.memberMessageLimits = {};
   if (typeof r.member_message_limits === 'string' && r.member_message_limits) {
     try { const p = JSON.parse(r.member_message_limits); if (p && typeof p === 'object' && !Array.isArray(p)) data.memberMessageLimits = p; } catch {}
@@ -793,6 +794,7 @@ export class D1ChatStore implements ChatStore {
       vipSpeakers: ['vip_speakers', patch.vipSpeakers === undefined ? null : JSON.stringify(patch.vipSpeakers)],
       vipUntil: ['vip_until', int(patch.vipUntil)],
       taskSourceUid: ['task_source_uid', str(patch.taskSourceUid)],
+      dailyBudget: ['daily_budget', int(patch.dailyBudget)],
       memberMessageLimits: ['member_message_limits', patch.memberMessageLimits === undefined ? null : JSON.stringify(patch.memberMessageLimits)],
       memberLimitExemptUids: ['member_limit_exempt_uids', patch.memberLimitExemptUids === undefined ? null : JSON.stringify(patch.memberLimitExemptUids)],
     };
@@ -2357,6 +2359,7 @@ export class D1ChatStore implements ChatStore {
         vipSpeakers: ['vip_speakers', roomPatch.vipSpeakers === undefined ? null : JSON.stringify(roomPatch.vipSpeakers)],
         vipUntil: ['vip_until', int(roomPatch.vipUntil)],
         taskSourceUid: ['task_source_uid', str(roomPatch.taskSourceUid)],
+        dailyBudget: ['daily_budget', int(roomPatch.dailyBudget)],
         memberMessageLimits: ['member_message_limits', roomPatch.memberMessageLimits === undefined ? null : JSON.stringify(roomPatch.memberMessageLimits)],
         memberLimitExemptUids: ['member_limit_exempt_uids', roomPatch.memberLimitExemptUids === undefined ? null : JSON.stringify(roomPatch.memberLimitExemptUids)],
         updatedAt: ['updated_at', toMs(roomPatch.updatedAt)],
