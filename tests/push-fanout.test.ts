@@ -109,9 +109,9 @@ async function seed() {
   await store.putRoomMember('room1', 'mem4', { userId: null, status: 'approved', createdAt: new Date(1000) });
   await store.putRoomMember('room1', 'mem5', { userId: 'uid5', status: 'pending', createdAt: new Date(1000) });
   for (const [uid, ep] of [
-    ['uid1', 'https://push.example.net/push/sender'],
-    ['uid2', 'https://push.example.net/push/u2'],
-    ['uid3', 'https://push.example.net/push/u3'],
+    ['uid1', 'https://fcm.googleapis.com/fcm/send/sender'],
+    ['uid2', 'https://fcm.googleapis.com/fcm/send/u2'],
+    ['uid3', 'https://fcm.googleapis.com/fcm/send/u3'],
   ] as const) {
     await store.upsertPushSubscription({ endpoint: ep, uid, p256dh: P256DH, auth: AUTH }, 1000);
   }
@@ -152,8 +152,8 @@ describe('fanOutPushNotifications', () => {
       });
       expect(res).toEqual({ attempted: 2, sent: 2, failed: 0, expired: 0, skipped: {}, failures: [] });
       expect(calls.sort()).toEqual([
-        'https://push.example.net/push/u2',
-        'https://push.example.net/push/u3',
+        'https://fcm.googleapis.com/fcm/send/u2',
+        'https://fcm.googleapis.com/fcm/send/u3',
       ]);
       expect(await kv.get(`push-count:${new Date(NOW).toISOString().slice(0, 10)}`)).toBe('2');
     } finally {
@@ -188,8 +188,8 @@ describe('fanOutPushNotifications', () => {
       const { kv } = makeFakeKv();
       const env = await vapidEnv();
       const { fetchImpl } = fetchFor({
-        'https://push.example.net/push/u2': 410,
-        'https://push.example.net/push/u3': 500,
+        'https://fcm.googleapis.com/fcm/send/u2': 410,
+        'https://fcm.googleapis.com/fcm/send/u3': 500,
       });
       const res = await fanOutPushNotifications(store, kv, env, 'room1', 'غرفة الاختبار', MESSAGE, {
         deliverFetch: fetchImpl,
@@ -199,7 +199,7 @@ describe('fanOutPushNotifications', () => {
       const logs = await store.listDeveloperLogs(10);
       expect(logs.map((l) => l.data.action)).toEqual(['push-delivery-failed', 'push-delivery-failed']);
       expect(logs.map((l) => JSON.parse(l.data.details as string).httpStatus).sort()).toEqual([410, 500]);
-      expect(JSON.stringify(logs)).not.toContain('push.example.net');
+      expect(JSON.stringify(logs)).not.toContain('fcm.googleapis.com');
       expect(await store.listPushSubscriptions('uid2')).toEqual([]);
       expect((await store.listPushSubscriptions('uid3')).length).toBe(1);
       const day = new Date(NOW).toISOString().slice(0, 10);
@@ -301,7 +301,7 @@ describe('fanOutPushNotifications', () => {
   test('eligible member without subscription is counted as skipped, not silent', async () => {
     const { d1, store } = await seed();
     try {
-      await store.deletePushSubscription('https://push.example.net/push/u3');
+      await store.deletePushSubscription('https://fcm.googleapis.com/fcm/send/u3');
       const { kv } = makeFakeKv();
       const env = await vapidEnv();
       const { fetchImpl } = fetchFor({});

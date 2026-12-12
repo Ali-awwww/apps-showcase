@@ -6,6 +6,9 @@
 // only when it belongs to the caller (a foreign or missing endpoint
 // answers the same 404, so existence is never leaked).
 import { base64UrlDecode } from './_lib/web-push.ts';
+import { resolveKv } from './_lib/kv-d1.ts';
+import { sha256Hex } from './_lib/notify-guard.ts';
+import { isAllowedPushEndpoint } from './_lib/push-endpoint.ts';
 import {
   authenticatePushRoute,
   pushJsonResponse,
@@ -38,6 +41,10 @@ function validSubscription(body: {
     return null;
   }
   if (url.protocol !== 'https:') return null;
+  // SPEC-PUSHFIX-1.0.0: the server POSTs to this URL on every room
+  // message, so only known push-service hosts may register — an
+  // arbitrary https endpoint is a request amplifier, not a device.
+  if (!isAllowedPushEndpoint(endpoint)) return null;
   let p256dhBytes: Uint8Array;
   let authBytes: Uint8Array;
   try {
@@ -53,6 +60,48 @@ function validSubscription(body: {
   return { endpoint, p256dh: body.p256dh, auth: body.auth };
 }
 
+// SPEC-PUSHFIX-1.0.0 — registration rate limit. The legitimate client
+// re-saves its subscription once per app open (refreshPushSubscription),
+// so 20 valid registrations/hour per user is generous headroom while
+// bounding churn abuse. Fixed-window counter in the D1-backed KV store,
+// same shape as the room-media upload limit; fail-open like every other
+// limiter here (SPEC-ROOMMSGS-1.0.0 §3.1) — a store outage must not
+// brick notifications. The per-user subscription cap in the store is
+// the hard bound; this only slows rotation.
+export const PUSH_REGISTRATION_LIMIT_PER_HOUR = 20;
+const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
+
+async function checkRegistrationRateLimit(
+  env: any,
+  deps: PushSubscriptionDeps,
+  uid: string
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const kv = deps.kv ?? resolveKv(env);
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  const nowMs = deps.nowMs ?? Date.now();
+  const bucket = Math.floor(nowMs / REGISTRATION_WINDOW_MS);
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil(((bucket + 1) * REGISTRATION_WINDOW_MS - nowMs) / 1000)
+  );
+  try {
+    const key = `push-registrations:${await sha256Hex(`uid:${uid}`)}:${bucket}`;
+    const raw = await kv.get(key);
+    const count = raw ? Number(raw) || 0 : 0;
+    if (count >= PUSH_REGISTRATION_LIMIT_PER_HOUR) {
+      return { allowed: false, retryAfterSeconds };
+    }
+    await kv.put(key, String(count + 1), {
+      expirationTtl: Math.max(60, retryAfterSeconds),
+    });
+    return { allowed: true, retryAfterSeconds: 0 };
+  } catch {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+}
+
 export async function handlePushSubscriptionPost(
   env: any,
   body: { endpoint?: unknown; p256dh?: unknown; auth?: unknown },
@@ -64,6 +113,17 @@ export async function handlePushSubscriptionPost(
   const sub = validSubscription(body);
   if (!sub) {
     return { status: 400, payload: { ok: false, error: 'بيانات الاشتراك غير صالحة.' } };
+  }
+  const rate = await checkRegistrationRateLimit(env, deps, authed.uid);
+  if (!rate.allowed) {
+    return {
+      status: 429,
+      payload: {
+        ok: false,
+        error: 'سجّلت اشتراكات كثيرة في وقت قصير — انتظر قليلاً ثم حاول مرة أخرى.',
+        retryAfterSeconds: rate.retryAfterSeconds,
+      },
+    };
   }
   await authed.store.upsertPushSubscription(
     { endpoint: sub.endpoint, uid: authed.uid, p256dh: sub.p256dh, auth: sub.auth },

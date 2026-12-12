@@ -26,7 +26,7 @@ const SCHEMA = ['0001_init', '0002_messages_version', '0003_creator_uid_index', 
 const P256DH =
   'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
 const AUTH = 'BTBZMqHH6r4Tts7J_aSIgg';
-const ENDPOINT = 'https://push.example.net/push/aaa';
+const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/aaa';
 
 async function seededStore() {
   const d1 = createSqliteD1(SCHEMA);
@@ -126,7 +126,7 @@ describe('DELETE /api/push-subscriptions', () => {
       expect((await store.listPushSubscriptions('uid1')).length).toBe(1);
       const missing = await handlePushSubscriptionDelete(
         {},
-        { endpoint: 'https://push.example.net/push/nope' },
+        { endpoint: 'https://fcm.googleapis.com/fcm/send/nope' },
         'Bearer id-uid1',
         deps
       );

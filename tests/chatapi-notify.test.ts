@@ -244,7 +244,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
       1780000000000
     );
     await store.upsertPushSubscription(
-      { endpoint: 'https://push.example.net/push/u2', uid: 'uid2', p256dh: P256DH, auth: AUTH },
+      { endpoint: 'https://fcm.googleapis.com/fcm/send/u2', uid: 'uid2', p256dh: P256DH, auth: AUTH },
       1000
     );
     return { d1, store };
@@ -268,7 +268,7 @@ describe('handleNotify push (SPEC-NOTIF-1.1.0 §9 F2, D1-backed)', () => {
       });
       expect(res.status).toBe(200);
       expect(res.payload.push).toEqual({ status: 'sent', attempted: 1, sent: 1, failed: 0, expired: 0, skipped: {}, failures: [] });
-      expect(delivered).toEqual(['https://push.example.net/push/u2']);
+      expect(delivered).toEqual(['https://fcm.googleapis.com/fcm/send/u2']);
     } finally {
       d1.close();
     }

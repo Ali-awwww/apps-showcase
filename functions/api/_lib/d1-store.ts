@@ -18,6 +18,7 @@ import {
 import type { FirestoreDoc } from './firestore-rest.ts';
 import type { ChatStore, DeleteRoomCounts, DeleteUserCounts, MessagesPage, PushSubscriptionRecord, UserRoomLinkRow, UserRoomLinks } from './chat-store.ts';
 import { MAX_USER_ROOM_LINKS, decodePageCursor } from './chat-store.ts';
+import { MAX_PUSH_SUBSCRIPTIONS_PER_USER } from './push-endpoint.ts';
 
 function toMs(v: unknown): number | null {
   if (v instanceof Date) return v.getTime();
@@ -444,6 +445,25 @@ export class D1ChatStore implements ChatStore {
            last_seen_at = excluded.last_seen_at`
       )
       .bind(sub.endpoint, sub.uid, sub.p256dh, sub.auth, nowMs, nowMs)
+      .run();
+    // SPEC-PUSHFIX-1.0.0: per-user cap. Keep the most recently seen
+    // subscriptions (the client refreshes last_seen_at on every app
+    // open, so active devices survive) and trim the rest — one
+    // account can no longer accumulate unbounded endpoints for the
+    // fan-out to POST to. Also cleans up any pre-fix excess on the
+    // owner's next registration.
+    await this.db
+      .prepare(
+        `DELETE FROM push_subscriptions
+         WHERE uid = ?
+           AND endpoint NOT IN (
+             SELECT endpoint FROM push_subscriptions
+             WHERE uid = ?
+             ORDER BY last_seen_at DESC, created_at DESC, endpoint DESC
+             LIMIT ?
+           )`
+      )
+      .bind(sub.uid, sub.uid, MAX_PUSH_SUBSCRIPTIONS_PER_USER)
       .run();
   }
   async deletePushSubscription(endpoint: string): Promise<void> {

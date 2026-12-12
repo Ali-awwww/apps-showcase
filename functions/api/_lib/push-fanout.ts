@@ -8,6 +8,10 @@
 // push-failed:{date}); a missing KV binding degrades to no counting,
 // never to a failed message.
 import { asStore, type ChatStore } from './chat-store.ts';
+import {
+  isAllowedPushEndpoint,
+  MAX_PUSH_SUBSCRIPTIONS_PER_USER,
+} from './push-endpoint.ts';
 import type { FirestoreRestDeps } from './firestore-rest.ts';
 import { buildPushPayload, sendWebPush } from './web-push.ts';
 
@@ -96,7 +100,14 @@ export async function fanOutPushNotifications(
   const subsByUid = await store.listPushSubscriptionsForUsers(eligible);
   const payload = buildPushPayload(roomId, message.id, message.senderName, roomName, message.text);
   for (const uid of eligible) {
-    const subs = subsByUid[uid] ?? [];
+    // SPEC-PUSHFIX-1.0.0 defense in depth: registration now rejects
+    // non-push-service hosts and caps rows per user, but rows stored
+    // before that fix must not keep amplifying. Send only to allowed
+    // hosts, at most the cap, most recently seen first.
+    const subs = (subsByUid[uid] ?? [])
+      .filter((s) => isAllowedPushEndpoint(s.endpoint))
+      .sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs || b.createdAtMs - a.createdAtMs)
+      .slice(0, MAX_PUSH_SUBSCRIPTIONS_PER_USER);
     if (subs.length === 0) skip('no-subscription');
     for (const sub of subs) {
       result.attempted++;
