@@ -60,7 +60,14 @@
    sm+ keeps the container-query tiers (2 lines under a 430px content
    box, 3 under 266px). Mirrors the sm custom-variant conditions. */
 .meta-reserve {
-  min-height: calc(2lh + 4px);
+  /* Phone: tag+size fits one line from a 121px content box up;
+     reserve 2 lines only below that, else a dead blank line. */
+  min-height: 1lh;
+}
+@container (width < 121px) {
+  .meta-reserve {
+    min-height: calc(2lh + 4px);
+  }
 }
 @media (min-width: 640px) {
   html:not(.layout-phone) .meta-reserve {

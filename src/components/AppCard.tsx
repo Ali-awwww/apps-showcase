@@ -143,9 +143,11 @@ export function metaReservedLines(
   cardWidthPx: number,
   viewportWidthPx: number
 ): number {
-  // Phone: meta shows tag + size only and reserves exactly 2 lines
-  // (.meta-reserve in index.css) — the container tiers below are sm+.
-  if (viewportWidthPx < 640) return 2;
+  // Phone: meta shows tag + size only. It fits 1 line once the card
+  // content box reaches 121px (viewport 334); below that it wraps to
+  // 2. Reserve exactly that (.meta-reserve in index.css) — no dead
+  // line on normal phones (Ali, 2026-12-12: blank gaps in cards).
+  if (viewportWidthPx < 640) return cardWidthPx - 2 * 12 < 121 ? 2 : 1;
   const contentBox = cardWidthPx - 2 * 24;
   if (contentBox < META_LINE_THREE_LINE_MAX_PX) return 3;
   if (contentBox < META_LINE_NARROW_CARD_MAX_PX) return 2;
@@ -469,14 +471,14 @@ export function AppCard({
       onKeyDown={handleCardKeyDown}
       tabIndex={0}
       aria-label={`عرض تفاصيل ${app.name}`}
-      className="@container cyber-card rounded-xl p-3 sm:p-6 flex flex-col justify-between gap-3 sm:gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
+      className="@container cyber-card rounded-xl p-3 sm:p-6 flex flex-col justify-start sm:justify-between gap-2 sm:gap-5 cursor-pointer relative overflow-hidden focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2"
     >
-      <div className="space-y-2.5 sm:space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex flex-col sm:flex-row items-start gap-2 sm:gap-3.5 min-w-0">
+      <div className="sm:space-y-4">
+        <div className="flex items-start justify-center sm:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-start gap-1.5 sm:gap-3.5 min-w-0 w-full sm:w-auto">
             <AppGeometricIcon iconId={app.iconId} size="md" />
             <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center justify-center sm:justify-start gap-2.5 flex-wrap">
                 <h2 className="font-display text-[15px] sm:text-xl font-bold text-white leading-snug">
                   <a
                     href={`#/app/${encodeURIComponent(getAppRouteSlug(app.repo))}`}
@@ -514,7 +516,7 @@ export function AppCard({
                   tiers match, the narrower (3-line) one must win — the
                   built CSS order decides that; tests/meta-line.test.ts
                   pins the class strings and the sweep pins the bands. */}
-              <div className="meta-reserve flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
+              <div className="meta-reserve flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1 text-xs sm:text-[13px] text-slate-400">
                 <span className="hidden sm:inline text-slate-300 font-medium">{app.category}</span>
                 <span aria-hidden="true" className="hidden sm:inline">·</span>
                 {renderReleaseMeta()}
@@ -540,7 +542,7 @@ export function AppCard({
           widths). It lives in its own full-width ghost row below, so it
           can never orphan. See the model in the showOpenApp comment
           above for the new wrap states. */}
-      <div className="pt-3 sm:pt-4 border-t border-sky-400/15 space-y-2">
+      <div className="pt-2 sm:pt-4 border-t border-sky-400/15 space-y-2">
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch gap-2 sm:gap-2.5">
         {hasDownloadableApk && release?.apkUrl ? (
           <a

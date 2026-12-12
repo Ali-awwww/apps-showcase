@@ -118,7 +118,7 @@ function renderCard(release: ParsedRelease): string {
 
 /** Inner text of the meta-line <div> (the flex-wrap row under the app name). */
 function metaLineText(html: string): string {
-  const marker = 'flex flex-wrap items-center gap-x-2 gap-y-1';
+  const marker = 'flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1';
   const markerAt = html.indexOf(marker);
   expect(markerAt).toBeGreaterThan(-1);
   const openAt = html.lastIndexOf('<div', markerAt);

@@ -109,9 +109,11 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // sm+ (p-6) and a 470px card below sm (p-5).
     expect(metaReservedLines(477, 1024)).toBe(2);
     expect(metaReservedLines(478, 1024)).toBe(1);
-    // Phone (<640): tag+size only, exactly 2 lines reserved.
-    expect(metaReservedLines(158, 360)).toBe(2);
-    expect(metaReservedLines(470, 320)).toBe(2);
+    // Phone (<640): tag+size only, 1 line reserved from a 121px
+    // content box up (viewport 334), 2 below it — no dead line.
+    expect(metaReservedLines(158, 360)).toBe(1);
+    expect(metaReservedLines(144, 333)).toBe(2);
+    expect(metaReservedLines(145, 334)).toBe(1);
     // 3-line tier boundary: the tier is EXCLUSIVE, like the
     // container query it models (`not (width >= 266px)` — verified in
     // the built CSS). Content-box 265.67px (a 313.67px card, viewport
@@ -121,7 +123,7 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     expect(metaReservedLines(313, 1053)).toBe(3);
     expect(metaReservedLines(314, 1054)).toBe(2);
     expect(metaReservedLines(315, 1054)).toBe(2);
-    expect(metaReservedLines(288, 320)).toBe(2);
+    expect(metaReservedLines(138, 320)).toBe(2);
   });
 
   test('the reserve is not a blanket 2 lines', () => {
@@ -132,7 +134,7 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     // content box 416px < 430).
     expect(metaReservedLines(568, 700)).toBe(1);
     expect(metaReservedLines(464, 1000)).toBe(2);
-    expect(metaReservedLines(158, 360)).toBe(2);
+    expect(metaReservedLines(158, 360)).toBe(1);
   });
 
   test('the reserved lines always cover the loaded lines, 320–1920', () => {
@@ -172,7 +174,7 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
     expect(metaLinesForItems(vibe12, 321.0)).toBe(2);
   });
 
-  test('the reserve covers the loaded lines, and the dead bands are exactly 334–639 and 979–1023', () => {
+  test('the reserve covers the loaded lines, and the only dead band is 979–1023', () => {
     // Cycle 26, item 399: metaReservedLines IS the runtime reserve now
     // (content-box model — see the MODEL NOTE above), so this sweep
     // proves the real reserve. The dead bands (reserve > needed) are
@@ -207,12 +209,9 @@ describe('metaReservedLines (item 334 — width-aware reserve)', () => {
       if (last && vw === last[1] + 1) last[1] = vw;
       else ranges.push([vw, vw]);
     }
-    // Phone-layout cycle: phone meta (tag+size) fits 1 line from
-    // viewport 334, reserve stays 2 (no jump) — dead band 334–639.
-    expect(ranges).toEqual([
-      [334, 639],
-      [979, 1023],
-    ]);
+    // Card-center cycle: phone reserve is width-aware (2 lines only
+    // below a 121px content box), so the phone dead band is gone.
+    expect(ranges).toEqual([[979, 1023]]);
   });
 
   test('the source wires the container query', () => {

@@ -24,7 +24,7 @@ describe('phone layout (compact 2-col, tablet/laptop unchanged)', () => {
 
   test('card compact + stacked header on phone, restored at sm', () => {
     expect(CARD.includes('p-3 sm:p-6')).toBe(true);
-    expect(CARD.includes('flex flex-col sm:flex-row items-start')).toBe(true);
+    expect(CARD.includes('flex flex-col sm:flex-row items-center sm:items-start')).toBe(true);
     expect(CARD.includes('text-[15px] sm:text-xl')).toBe(true);
   });
 
