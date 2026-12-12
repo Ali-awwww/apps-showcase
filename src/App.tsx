@@ -29,6 +29,7 @@ import { TermsPage } from './pages/TermsPage';
 import { TutorialsPage } from './pages/TutorialsPage';
 import { WhatsNewPage } from './pages/WhatsNewPage';
 import {
+  handleGoogleRedirectResult,
   isDeveloperSession,
   isSuspendedSession,
   logoutAccount,
@@ -492,6 +493,10 @@ export default function App() {
     profile: null,
   });
   const [userRooms, setUserRooms] = useState<UserRoomRecord[]>([]);
+  const [googleRedirectNotice, setGoogleRedirectNotice] = useState<{
+    status: 'success' | 'error' | 'cancelled';
+    message: string;
+  } | null>(null);
   const [createdRoom, setCreatedRoom] = useState<CreatedRoomPayload | null>(null);
   const [releases, setReleases] = useState<ReleasesMap>(() =>
     createInitialLoadingState(APPS_CATALOG)
@@ -595,6 +600,25 @@ export default function App() {
 
   useEffect(() => {
     return subscribeAuthSession(setAuthSession);
+  }, []);
+
+  // Google redirect return (sign-in / account link): complete the
+  // stored intent once on load and show the Arabic outcome.
+  useEffect(() => {
+    let cancelled = false;
+    void handleGoogleRedirectResult()
+      .then((outcome) => {
+        if (!cancelled && outcome) {
+          setGoogleRedirectNotice({
+            status: outcome.status,
+            message: outcome.message,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // SPEC-NOTIF-1.1.0 §9 F3 — when the service worker reports a rotated
@@ -1086,6 +1110,25 @@ export default function App() {
           layoutMode={layoutMode}
           onLayoutModeChange={setLayoutMode}
         />
+      )}
+      {googleRedirectNotice && (
+        <div
+          role="alert"
+          className={`mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-xl border p-3.5 text-sm flex items-start justify-between gap-3 ${
+            googleRedirectNotice.status === 'success'
+              ? 'bg-emerald-950/60 border-emerald-400/45 text-emerald-100'
+              : 'bg-rose-950/60 border-rose-400/45 text-rose-100'
+          }`}
+        >
+          <p>{googleRedirectNotice.message}</p>
+          <button
+            type="button"
+            onClick={() => setGoogleRedirectNotice(null)}
+            className="shrink-0 min-h-[32px] px-2 rounded-lg border border-current/30 text-xs font-bold"
+          >
+            إغلاق
+          </button>
+        </div>
       )}
       <div
         className={

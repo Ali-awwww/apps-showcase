@@ -1,10 +1,11 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   GoogleAuthProvider,
-  linkWithPopup,
+  linkWithRedirect,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type Unsubscribe,
@@ -530,6 +531,32 @@ export function mapFirebaseAuthError(error: unknown): {
       break;
     case 'auth/network-request-failed':
       message = NETWORK_ERROR_PLAIN_MESSAGE;
+      break;
+    case 'auth/internal-error':
+      message =
+        'حدث خطأ داخلي في خدمة تسجيل الدخول. حاول مرة أخرى، وإن تكرر الخطأ أوقف VPN مؤقتاً ثم حاول.';
+      break;
+    case 'auth/unauthorized-domain':
+      message =
+        'نطاق هذا الموقع غير مصرّح به لتسجيل الدخول بـGoogle. أخبر المطوّر ليضيفه في إعدادات Firebase.';
+      break;
+    case 'auth/credential-already-in-use':
+    case 'auth/account-exists-with-different-credential':
+      message =
+        'حساب Google هذا مرتبط بحساب آخر في المنصة. استخدم حساب Google آخر.';
+      break;
+    case 'auth/provider-already-linked':
+      message = 'حساب Google مرتبط بحسابك أصلاً.';
+      break;
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+    case 'auth/user-cancelled':
+      message = 'أُلغي تسجيل الدخول بـGoogle قبل اكتماله. حاول مرة أخرى.';
+      break;
+    case 'auth/web-storage-unsupported':
+    case 'auth/operation-not-supported-in-this-environment':
+      message =
+        'متصفحك يحجب التخزين اللازم لتسجيل الدخول بـGoogle. اسمح بملفات تعريف الارتباط لهذا الموقع ثم حاول.';
       break;
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
@@ -1642,21 +1669,139 @@ function googleUsernameCandidates(email: string | null, displayName: string | nu
   return out;
 }
 
-// Human sign-in. Existing profile returns as-is; a first Google
-// sign-in claims a username derived from the email and creates the
-// profile (display name from Google).
-export async function loginWithGoogle(
-  deps?: LoginAccountDeps
-): Promise<UserProfileRecord> {
-  let credUser: User;
+// --- Google redirect flow (Ali, 2026-12-12) ------------------------------
+// Popup flow failed on Ali's phone with auth/internal-error (popup
+// blocked / third-party storage partitioned on mobile). Redirect flow
+// navigates the whole page to Google and back; the intent + return
+// hash are stored first, and handleGoogleRedirectResult() completes
+// the sign-in/link on the next app load.
+export type GoogleRedirectIntent = 'signin' | 'link';
+
+export interface GoogleRedirectStore {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+}
+
+export interface GoogleRedirectDeps {
+  store?: GoogleRedirectStore | null;
+  now?: () => number;
+  currentHash?: () => string;
+  restoreHash?: (hash: string) => void;
+  startSignInRedirect?: () => Promise<void>;
+  startLinkRedirect?: (user: User) => Promise<void>;
+  getResult?: () => Promise<{ user: User } | null>;
+  currentUser?: () => User | null;
+  fetchImpl?: ApiFetchDeps['fetchImpl'];
+  getIdToken?: ApiFetchDeps['getIdToken'];
+  probeDeps?: ProbeAuthConnectivityDeps;
+}
+
+export interface GoogleRedirectOutcome {
+  intent: GoogleRedirectIntent;
+  status: 'success' | 'error' | 'cancelled';
+  message: string;
+  profile?: UserProfileRecord;
+}
+
+export const GOOGLE_REDIRECT_INTENT_KEY =
+  'apps-showcase:google-redirect-intent';
+const GOOGLE_REDIRECT_INTENT_MAX_AGE_MS = 30 * 60 * 1000;
+
+interface StoredGoogleIntent {
+  intent: GoogleRedirectIntent;
+  returnHash: string;
+  startedAt: number;
+}
+
+function defaultGoogleRedirectStore(): GoogleRedirectStore | null {
   try {
-    const cred = await signInWithPopup(auth, new GoogleAuthProvider());
-    credUser = cred.user;
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function readGoogleIntent(
+  deps?: GoogleRedirectDeps
+): StoredGoogleIntent | null {
+  const store = deps?.store ?? defaultGoogleRedirectStore();
+  if (!store) return null;
+  try {
+    const raw = store.getItem(GOOGLE_REDIRECT_INTENT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredGoogleIntent>;
+    if (parsed.intent !== 'signin' && parsed.intent !== 'link') return null;
+    return {
+      intent: parsed.intent,
+      returnHash: typeof parsed.returnHash === 'string' ? parsed.returnHash : '',
+      startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGoogleIntent(
+  intent: GoogleRedirectIntent,
+  deps?: GoogleRedirectDeps
+): void {
+  const store = deps?.store ?? defaultGoogleRedirectStore();
+  if (!store) return;
+  try {
+    const record: StoredGoogleIntent = {
+      intent,
+      returnHash:
+        deps?.currentHash?.() ??
+        (typeof window !== 'undefined' ? window.location.hash : ''),
+      startedAt: deps?.now?.() ?? Date.now(),
+    };
+    store.setItem(GOOGLE_REDIRECT_INTENT_KEY, JSON.stringify(record));
+  } catch {
+    // Storage blocked: redirect still proceeds; the result handler
+    // infers a sign-in completion when no intent is stored.
+  }
+}
+
+function clearGoogleIntent(deps?: GoogleRedirectDeps): void {
+  const store = deps?.store ?? defaultGoogleRedirectStore();
+  try {
+    store?.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+// Human sign-in start. Navigates away to Google; resolves null when
+// the redirect has been initiated (the profile arrives after return,
+// via handleGoogleRedirectResult). Throws an Arabic error only when
+// the redirect itself cannot start.
+export async function loginWithGoogle(
+  deps?: GoogleRedirectDeps
+): Promise<null> {
+  writeGoogleIntent('signin', deps);
+  try {
+    if (deps?.startSignInRedirect) {
+      await deps.startSignInRedirect();
+    } else {
+      await signInWithRedirect(auth, new GoogleAuthProvider());
+    }
   } catch (err) {
+    clearGoogleIntent(deps);
     throw await toAuthOperationError(err, deps?.probeDeps);
   }
+  return null;
+}
+
+// Completes a Google sign-in after return: existing profile as-is; a
+// first Google sign-in claims a username derived from the email and
+// creates the profile (display name from Google).
+async function completeGoogleSignIn(
+  credUser: User,
+  deps?: GoogleRedirectDeps
+): Promise<UserProfileRecord> {
   clearRoomLocalStorageCaches();
-  const existing = await fetchUserProfile(credUser.uid).catch(() => null);
+  const existing = await fetchUserProfile(credUser.uid, deps).catch(() => null);
   if (existing) {
     if (existing.status === 'suspended') {
       await signOut(auth).catch(() => undefined);
@@ -1691,7 +1836,7 @@ export async function loginWithGoogle(
         getIdToken: deps?.getIdToken,
       }).catch(() => undefined);
     }
-    const profile = await fetchUserProfile(credUser.uid);
+    const profile = await fetchUserProfile(credUser.uid, deps);
     if (profile) return profile;
     break;
   }
@@ -1699,22 +1844,113 @@ export async function loginWithGoogle(
 }
 
 // Link Google to the CURRENT account (Ali's existing username
-// account keeps uid, powers, rooms and history). After linking,
-// sign-in provider becomes google.com = human.
-export async function linkGoogleToCurrentAccount(): Promise<void> {
-  const user = auth.currentUser;
+// account keeps uid, powers, rooms and history). Navigates away to
+// Google and back. Returns true when already linked (no redirect),
+// false when the redirect has been initiated.
+export async function linkGoogleToCurrentAccount(
+  deps?: GoogleRedirectDeps
+): Promise<boolean> {
+  const user = deps?.currentUser ? deps.currentUser() : auth.currentUser;
   if (!user) throw new AuthOperationError('يلزم تسجيل الدخول أولاً.');
-  if (hasGoogleLinked(user)) return;
+  if (hasGoogleLinked(user)) return true;
+  writeGoogleIntent('link', deps);
   try {
-    await linkWithPopup(user, new GoogleAuthProvider());
-    await user.getIdToken(true);
-  } catch (err) {
-    const code = (err as { code?: string })?.code ?? '';
-    if (code.includes('credential-already-in-use') || code.includes('email-already-in-use')) {
-      throw new AuthOperationError('حساب Google هذا مرتبط بحساب آخر في المنصة. استخدم حساب Google آخر.');
+    if (deps?.startLinkRedirect) {
+      await deps.startLinkRedirect(user);
+    } else {
+      await linkWithRedirect(user, new GoogleAuthProvider());
     }
-    throw await toAuthOperationError(err);
+  } catch (err) {
+    clearGoogleIntent(deps);
+    throw await toAuthOperationError(err, deps?.probeDeps);
   }
+  return false;
+}
+
+let googleRedirectResultPromise: Promise<GoogleRedirectOutcome | null> | null =
+  null;
+
+// Call once on app load. Returns null on an ordinary load (no Google
+// return pending). On return from Google it completes the stored
+// intent and reports an Arabic outcome for the UI banner. Errors
+// with no stored intent are ignored silently so ordinary visitors
+// never see a banner.
+export function handleGoogleRedirectResult(
+  deps?: GoogleRedirectDeps
+): Promise<GoogleRedirectOutcome | null> {
+  if (!deps && googleRedirectResultPromise) {
+    return googleRedirectResultPromise;
+  }
+  const run = (async (): Promise<GoogleRedirectOutcome | null> => {
+    const stored = readGoogleIntent(deps);
+    const now = deps?.now?.() ?? Date.now();
+    const fresh =
+      stored !== null &&
+      now - stored.startedAt <= GOOGLE_REDIRECT_INTENT_MAX_AGE_MS;
+    let result: { user: User } | null;
+    try {
+      result = deps?.getResult
+        ? await deps.getResult()
+        : await getRedirectResult(auth);
+    } catch (err) {
+      clearGoogleIntent(deps);
+      if (!fresh || !stored) return null;
+      const mapped = await toAuthOperationError(err, deps?.probeDeps);
+      return { intent: stored.intent, status: 'error', message: mapped.message };
+    }
+    if (!result?.user) {
+      clearGoogleIntent(deps);
+      if (!fresh || !stored) return null;
+      return {
+        intent: stored.intent,
+        status: 'cancelled',
+        message:
+          stored.intent === 'link'
+            ? 'لم يكتمل ربط Google. حاول مرة أخرى.'
+            : 'لم يكتمل تسجيل الدخول بـGoogle. حاول مرة أخرى.',
+      };
+    }
+    clearGoogleIntent(deps);
+    const intent: GoogleRedirectIntent = fresh && stored ? stored.intent : 'signin';
+    if (fresh && stored?.returnHash) {
+      try {
+        if (deps?.restoreHash) deps.restoreHash(stored.returnHash);
+        else if (
+          typeof window !== 'undefined' &&
+          window.location.hash !== stored.returnHash
+        ) {
+          window.location.hash = stored.returnHash;
+        }
+      } catch {
+        // Hash restore is best effort.
+      }
+    }
+    try {
+      if (intent === 'link') {
+        await result.user.getIdToken(true).catch(() => undefined);
+        return {
+          intent,
+          status: 'success',
+          message: 'تم ربط Google بحسابك. حسابك الآن إنسان بكل صلاحياته كما هي.',
+        };
+      }
+      const profile = await completeGoogleSignIn(result.user, deps);
+      return {
+        intent,
+        status: 'success',
+        message: 'تم تسجيل الدخول بـGoogle بنجاح.',
+        profile,
+      };
+    } catch (err) {
+      const mapped =
+        err instanceof AuthOperationError
+          ? err
+          : await toAuthOperationError(err, deps?.probeDeps);
+      return { intent, status: 'error', message: mapped.message };
+    }
+  })();
+  if (!deps) googleRedirectResultPromise = run;
+  return run;
 }
 
 export interface LogoutAccountDeps {

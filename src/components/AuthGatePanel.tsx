@@ -145,8 +145,10 @@ export function AuthGatePanel({
     setIsBusy(true);
     clearErrorState();
     try {
-      const profile = await loginWithGoogle();
-      onSuccess?.(profile);
+      // Redirect flow: page navigates to Google and back; completion
+      // is handled on return by handleGoogleRedirectResult (App).
+      await loginWithGoogle();
+      setNoticeMsg('جاري تحويلك إلى Google لإتمام تسجيل الدخول...');
     } catch (err) {
       setErrorMsg(err instanceof Error && err.message ? err.message : 'تعذر تسجيل الدخول بـGoogle حالياً.');
     } finally {

@@ -73,8 +73,12 @@ export function AccountPage({
     setIsLinking(true);
     setLinkState(null);
     try {
-      await linkGoogleToCurrentAccount();
-      setLinkState('تم ربط Google بحسابك. حسابك الآن إنسان بكل صلاحياته كما هي.');
+      const alreadyLinked = await linkGoogleToCurrentAccount();
+      setLinkState(
+        alreadyLinked
+          ? 'حساب Google مرتبط بحسابك أصلاً.'
+          : 'جاري تحويلك إلى Google لإتمام الربط، وستعود إلى هنا تلقائياً...'
+      );
     } catch (err) {
       setLinkState(err instanceof Error && err.message ? err.message : 'تعذر ربط Google حالياً.');
     } finally {
